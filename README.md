@@ -2,7 +2,9 @@
 
 頭にそっと触れて「こんにちは」。スタックチャンがこちらを向いて、日本語で返事をします。M5Stack StackChan K151 の内蔵マイクとスピーカーを使い、聞き取りから返事の生成、読み上げまで ESP32-S3 上で動きます。書き込みが済めば、Wi-Fi・APIキー・PCは不要です。
 
-![待ち受け中のスタックチャンの表情](stackchan/images/idle.gif)
+[![話しかけられて返事を考えているスタックチャンの実機映像](media/stackchan-conversation.jpg)](media/stackchan-conversation.mp4)
+
+[実機デモを見る（約12秒・音声なし）](media/stackchan-conversation.mp4)　頭をタップしてから「こんにちは」に返事をするまでを撮影しました。
 
 ## 実機で使う
 
