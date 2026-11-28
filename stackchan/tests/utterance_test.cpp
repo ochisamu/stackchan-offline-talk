@@ -1,0 +1,72 @@
+// Host regression for turn timing, retained ASR context and stereo/DC handling.
+// Pass the prepared testaudio blob (uint32 sample count, followed by mono float32 at 16 kHz).
+#include "../main/utterance.hpp"
+#include <array>
+#include <cassert>
+#include <cstdio>
+#include <vector>
+
+using Frame = std::array<int16_t, Utterance::samples * 2>;
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    FILE *file = std::fopen(argv[1], "rb");
+    assert(file);
+    uint32_t size = 0;
+    assert(std::fread(&size, sizeof(size), 1, file) == 1 && size == 80000);
+    std::vector<float> fixture(size);
+    assert(std::fread(fixture.data(), sizeof(float), size, file) == size);
+    std::fclose(file);
+
+    auto frame = [&](int index) {
+        Frame data{};
+        for (int i = 0; i < Utterance::samples; ++i) {
+            data[2*i] = 1234;  // Disconnected channel with DC bias.
+            data[2*i + 1] = int16_t(std::lround(32767 * fixture[index * Utterance::samples + i]));
+        }
+        return data;
+    };
+    auto check = [&](int wait, int gap, int repetitions, Utterance::Result expected, int lowMs, int highMs, int speechBegin = 147) {
+        Utterance vad;
+        assert(vad.init());
+        std::vector<Frame> input;
+        auto room = [&](int n) {
+            for (int i = 0; i < n; ++i) input.push_back(frame(i % 15));
+        };
+        room(wait);
+        for (int repeat = 0; repeat < repetitions; ++repeat) {
+            // Known speech region of "きょーわつかれました".
+            for (int i = speechBegin; i < 220; ++i) {
+                if (i == 185) room(gap);
+                input.push_back(frame(i));
+            }
+        }
+        room(60);
+        // The live path calibrates on the same four frames it keeps for ASR.
+        std::array<int16_t, 4 * Utterance::samples * 2> prefix;
+        for (int i = 0; i < 4; ++i)
+            std::copy(input[i].begin(), input[i].end(), prefix.begin() + i * input[i].size());
+        vad.calibrate(prefix.data(), 4);
+        for (const auto &data : input) {
+            auto result = vad.push(data.data());
+            if (result == Utterance::Result::More) continue;
+            assert(result == expected && vad.analyzedMs() >= lowMs && vad.analyzedMs() <= highMs);
+            if (result != Utterance::Result::Silence) {
+                assert(vad.endSample() > vad.firstSample());
+                if (wait <= 8) {
+                    assert(vad.firstSample() == 0);
+                    assert(vad.padSamples() > 0);
+                }
+            }
+            return;
+        }
+        assert(false && "no endpoint");
+    };
+    check(200, 0, 0, Utterance::Result::Silence, 4000, 4000);
+    check(0, 0, 1, Utterance::Result::End, 1500, 2400);
+    check(0, 0, 1, Utterance::Result::End, 1300, 2300, 157);  // Already voiced during calibration.
+    check(4, 0, 1, Utterance::Result::End, 1500, 2500);  // Speech at the ready cue.
+    check(12, 15, 1, Utterance::Result::End, 2100, 2800);
+    check(184, 0, 1, Utterance::Result::End, 5100, 6050);
+    check(0, 0, 8, Utterance::Result::Limit, 10000, 10600);
+}

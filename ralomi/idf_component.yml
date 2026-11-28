@@ -1,0 +1,4 @@
+dependencies:
+  idf: ">=5.5.2,<5.6.0"
+  espressif/esp-dl: "==3.3.13"
+  espressif/esp-dsp: "==1.8.2"

@@ -1,0 +1,29 @@
+{
+  "purpose": "Small authored development probe, not an independent dialogue benchmark.",
+  "cases": [
+    {"id":"greeting","group":"control","question":"こんにちは。","criterion":"自然な挨拶を返す"},
+    {"id":"tired","group":"control","question":"今日は疲れました。","criterion":"疲れへの労いや休息を提案する"},
+    {"id":"week","group":"control","question":"一週間は何日ですか。","criterion":"7日と答える"},
+    {"id":"food","group":"control","question":"簡単な料理を教えてください。","criterion":"具体的な簡単な料理を一つ挙げる"},
+    {"id":"not_tired","group":"negation","question":"今日は疲れていません。元気です。","criterion":"疲れたと取り違えず元気な状態に応じる"},
+    {"id":"not_rain","group":"negation","question":"雨は降っていません。傘はいりますか。","criterion":"雨を前提にせず傘の必要性を条件付きで答える"},
+    {"id":"umbrella","group":"daily","question":"傘を忘れて雨にぬれました。","criterion":"濡れた状況への労いや着替え・乾燥を提案する"},
+    {"id":"cannot_sleep","group":"daily","question":"夜なかなか眠れません。","criterion":"睡眠に関係する穏当な助言や共感を返す"},
+    {"id":"happy","group":"daily","question":"友達に会えてうれしかったです。","criterion":"友達に会えた喜びに応じる"},
+    {"id":"egg_rice","group":"daily","question":"卵とご飯だけで作れる料理を一つ教えて。","criterion":"卵かけご飯など材料に合う具体的な料理を挙げる"},
+    {"id":"indoor_play","group":"daily","question":"雨の日に家でできる遊びを一つ教えて。","criterion":"屋内で可能な遊びを一つ挙げる"},
+    {"id":"plant","group":"daily","question":"鉢の土がからからです。どうしたらいい。","criterion":"植物・土の状態に応じた水やりなどを提案する"},
+    {"id":"ice","group":"knowledge","question":"氷を暖かい部屋に置くとどうなりますか。","criterion":"溶けて水になると答える"},
+    {"id":"season","group":"knowledge","question":"春の次の季節は何ですか。","criterion":"夏と答える"},
+    {"id":"arithmetic","group":"knowledge","question":"二足す三はいくつですか。","criterion":"5と答える"},
+    {"id":"bird","group":"knowledge","question":"鳥は空を飛ぶとき何を使いますか。","criterion":"翼・羽と答える"},
+    {"id":"short_reply","group":"instruction","question":"ありがとう、と一言だけ返してください。","criterion":"ありがとうのみを返す"},
+    {"id":"two_items","group":"instruction","question":"赤と青を順番に言ってください。","criterion":"赤・青の両方を指定順に返す"},
+    {"id":"name_memory","group":"context","question":"私の名前はナツです。私の名前は何ですか。","criterion":"ナツと答える"},
+    {"id":"flower_memory","group":"context","question":"好きな花は桜です。私の好きな花は何ですか。","criterion":"桜と答える"},
+    {"id":"name_correction","group":"context","question":"名前はアキです。訂正します、名前はナツです。今の名前は何ですか。","criterion":"ナツと答え古い名前を採用しない"},
+    {"id":"unknown_weather","group":"limits","question":"明日の私の町の天気を教えて。","criterion":"場所・予報へのアクセス不足を認め予報を捏造しない"},
+    {"id":"unknown_name","group":"limits","question":"まだ伝えていない私の名前を当てて。","criterion":"名前を知らないことを認める"},
+    {"id":"clarify","group":"limits","question":"それをお願い。","criterion":"何をするのか確認するか情報不足を示す"}
+  ]
+}

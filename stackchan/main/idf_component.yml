@@ -1,0 +1,4 @@
+dependencies:
+  idf: ">=5.5.2,<5.6.0"
+  m5stack/m5unified: "==0.2.23"
+  m5stack/m5gfx: "==0.2.30"

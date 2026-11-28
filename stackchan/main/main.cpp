@@ -1,0 +1,454 @@
+#include <M5Unified.h>
+#include "driver/usb_serial_jtag.h"
+#include "esp_heap_caps.h"
+#include "esp_partition.h"
+#include "mbedtls/sha256.h"
+#include "esp_psram.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "ralomi_bridge.h"
+#include "speech.h"
+extern "C" {
+#include "klm.h"
+#include "lm_bridge.h"
+
+#include "reply_support.h"
+#include "saanotts.h"
+}
+#include "companion.hpp"
+#include "screen.hpp"
+#include "head_touch.hpp"
+#include "listening_light.hpp"
+#include "utterance.hpp"
+#include "asr_input.hpp"
+#include "neck.hpp"
+#include "voice_controls.hpp"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+
+namespace {
+using screen::State;
+HeadTouch head;
+Neck neck;
+ListeningLight listeningLight;
+int64_t retryLightOffAt = 0;
+constexpr int rate = Utterance::rate, diagnosticSamples = 5 * rate;
+VoiceControls controls;
+bool replied = false;
+int followups = 0;
+void showSettings() {
+    screen::volumeChoice = controls.volume;
+    screen::speedChoice = controls.speed;
+    screen::show(State::Settings, "");
+}
+constexpr uint32_t external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+template<typename T> using Buffer = std::unique_ptr<T, decltype(&std::free)>;
+template<typename T> Buffer<T> allocate(size_t count) {
+    return {static_cast<T*>(heap_caps_malloc(count * sizeof(T), external)), &std::free};
+}
+void logText(const char *msg) {
+    // A USB host is optional. A full log queue must never stall a battery-powered turn.
+    usb_serial_jtag_write_bytes(msg, std::strlen(msg), 0);
+}
+void wakeForInput() {
+    if (screen::activity()) logText("DISPLAY:on\n");
+}
+void setListeningLight(bool listening) {
+    if (listeningLight.set(listening)) {
+        retryLightOffAt = 0;
+        logText(listening ? "MIC_LED:on" : "MIC_LED:off");
+        logText(listeningLight.matches(listening) ? ":confirmed\n" : ":sent\n");
+    } else {
+        if (!retryLightOffAt) logText("MIC_LED:unavailable\n");
+        retryLightOffAt = esp_timer_get_time() + 1000000;
+    }
+}
+void retry(const char *reason, const char *label) {
+    neck.finish();
+    logText("ERROR:"); logText(reason); logText("\n");
+    screen::show(State::Retry, label);
+}
+void ready() { screen::show(State::Ready, "スタックチャン"); }
+void speak(const char *reading, const char *display) {
+    screen::caption(display);
+    screen::show(State::Rendering, "声をつくっています");
+    char normalized[1024];
+    size_t count = 0;
+    if (klm_tts_text(reading, normalized, sizeof(normalized)) <= 0) {
+        retry("TTS_TEXT", "読み上げられませんでした"); return;
+    }
+    Buffer<int16_t> pcm(speech_render(normalized, &count, controls.speed == 0), &std::free);
+    if (!pcm || !M5.Speaker.begin()) { retry("TTS_OUTPUT", "音声を準備できませんでした"); return; }
+    M5.Speaker.setVolume(controls.levels[controls.volume]);
+    screen::show(State::Speaking, "お話し中");
+    neck.nod();
+    bool ok = M5.Speaker.playRaw(pcm.get(), count, SAAN_SR, false, 1, 0);
+    const auto cfg = M5.Speaker.config();
+    const int64_t drainUs = 1000000LL * cfg.dma_buf_len * cfg.dma_buf_count / cfg.sample_rate;
+    int64_t start = esp_timer_get_time();
+    int64_t until = start + 2000000 + count * 1000000ULL / SAAN_SR;
+    head.reset();
+    bool interrupted = false;
+    while (ok && M5.Speaker.isPlaying(0)) {
+        if (head.released(esp_timer_get_time())) {
+            M5.Speaker.stop(0);
+            interrupted = true;
+            break;
+        }
+        const int64_t elapsed = esp_timer_get_time() - start;
+        if (start + elapsed > until) { ok = false; break; }
+        // Match the envelope to the samples reaching the speaker after DMA buffering.
+        const size_t offset = std::min(count, static_cast<size_t>(std::max<int64_t>(0, elapsed - drainUs) * SAAN_SR / 1000000));
+        const size_t window = std::min<size_t>(count - offset, SAAN_SR / 40);
+        float energy = 0;
+        for (size_t i = 0; i < window; i += 4) {
+            float v = pcm.get()[offset + i] / 32768.f;
+            energy += v * v;
+        }
+        float rms = window ? std::sqrt(energy / ((window + 3) / 4)) : 0;
+        neck.tick();
+        screen::tick(std::clamp((rms - .008f) * 9.f, 0.f, 1.f));
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (ok && !interrupted) vTaskDelay(pdMS_TO_TICKS(10 + drainUs / 1000));
+    // end() stops the mixer before the PCM buffer can go out of scope.
+    M5.Speaker.end();
+    neck.finish();
+    if (!ok) { retry("SPEAKER", "再生できませんでした"); return; }
+    replied = true;
+    if (interrupted) { logText("SPEAKER_STOPPED\n"); screen::caption(""); ready(); return; }
+    char metric[80];
+    std::snprintf(metric, sizeof(metric), "SPEAKER_DONE:samples=%u rate=%d volume=%u\n", unsigned(count), SAAN_SR, unsigned(M5.Speaker.getVolume()));
+    logText(metric);
+    ready();
+}
+
+void replyTo(const char *text) {
+    wakeForInput();
+    screen::caption(text);
+    screen::show(State::Thinking, "考えています");
+    neck.think();
+    char output[256] = {};
+    reply_fact fact{};
+    if (stackchan_lookup(text, fact)) {
+        logText("LOCAL_REPLY:"); logText(fact.id); logText("\n");
+        speak(fact.reading, fact.display);
+    } else if (lm_bridge_reply(text, output, sizeof(output), logText)) {
+        const auto reply = stackchan_generated(output);
+        speak(reply.reading, reply.display);
+    } else retry("REPLY", "もう一度話してね");
+}
+
+void recognize(const float *samples, int count) {
+    screen::show(State::Recognizing, "聞きとっています");
+    char text[1024] = {};
+    if (!ralomi_transcribe(samples, count, text, sizeof(text))) {
+        retry("NO_WORDS", "聞きとれませんでした"); return;
+    }
+    logText("HEARD:"); logText(text); logText("\n");
+    replyTo(text);
+}
+
+bool usbBytes(const void *data, size_t size) {
+    const uint8_t *bytes = static_cast<const uint8_t*>(data);
+    while (size) {
+        size_t chunk = std::min<size_t>(size, 512);
+        int written = usb_serial_jtag_write_bytes(bytes, chunk, pdMS_TO_TICKS(100));
+        if (written <= 0) return false;
+        bytes += written; size -= written;
+    }
+    return true;
+}
+
+bool waitForMic(size_t outstanding, int timeoutMs) {
+    const int64_t deadline = esp_timer_get_time() + timeoutMs * 1000LL;
+    while (M5.Mic.isRecording() >= outstanding) {
+        if (esp_timer_get_time() >= deadline) return false;
+        vTaskDelay(1);
+    }
+    return true;
+}
+
+// The CoreS3 startup pulse is in the first 160 ms. Keep the next 80 ms
+// as real pre-roll and queue the following audio before enabling the ready cues.
+constexpr int settleSamples = 8 * Utterance::samples;
+constexpr int blockFrames = 4, blockSamples = blockFrames * Utterance::samples;
+
+void stopMic() {
+    M5.Mic.end();
+    setListeningLight(false);
+}
+
+bool startMic(int16_t *stereo, int followingSamples) {
+    if (!M5.Mic.begin()) { retry("MIC_INIT", "マイクを準備できませんでした"); return false; }
+    auto startup = allocate<int16_t>(2 * (settleSamples + blockSamples));
+    if (startup && M5.Mic.record(startup.get(), 2 * (settleSamples + blockSamples), rate, true) &&
+        M5.Mic.record(stereo + 2 * blockSamples, 2 * followingSamples, rate, true) && waitForMic(2, 900)) {
+        std::copy_n(startup.get() + 2 * settleSamples, 2 * blockSamples, stereo);
+        return true;
+    }
+    stopMic();
+    retry("MIC_START", "マイクを準備できませんでした");
+    return false;
+}
+
+void recordDiagnostic() {
+    wakeForInput();
+    auto stereo = allocate<int16_t>(2 * diagnosticSamples);
+    if (!stereo) { retry("MEMORY", "メモリが足りません"); return; }
+    if (!startMic(stereo.get(), diagnosticSamples - blockSamples)) return;
+    setListeningLight(true);
+    screen::caption("");
+    screen::show(State::Listening, "マイク確認中");
+    logText("LISTENING:5\n");
+    bool ok = waitForMic(1, 6500);
+    stopMic();
+    if (!ok) { retry("MIC_READ", "録音できませんでした"); return; }
+    logText("PCM:320000:16000:2:16\n");
+    if (usbBytes(stereo.get(), 2 * diagnosticSamples * sizeof(int16_t))) ready();
+    else retry("SERIAL", "転送を中断しました");
+}
+
+void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int16_t> stereo) {
+    if (result == Utterance::Result::Error || result == Utterance::Result::More) {
+        retry("MIC_READ", "録音できませんでした"); return;
+    }
+    if (result == Utterance::Result::Silence) {
+        logText("VAD_END:no_speech\n");
+        screen::caption("声が聞こえなかったよ");
+        ready();
+        return;
+    }
+    int count = vad.endSample() - vad.firstSample();
+    char metric[120];
+    std::snprintf(metric, sizeof(metric), "VAD_END:%s elapsed_ms=%d kept_ms=%d\n",
+                  result == Utterance::Result::Limit ? "limit" : "pause", vad.analyzedMs(), count * 1000 / rate);
+    logText(metric);
+    const int pad = vad.padSamples();
+    auto audio = allocate<float>(count + pad);
+    if (!audio) { retry("MEMORY", "メモリが足りません"); return; }
+    const int16_t *clip = stereo.get() + 2 * vad.firstSample();
+    std::fill_n(audio.get(), pad, 0.f);
+    conditionForAsr(clip, count, audio.get() + pad);
+    stereo.reset();
+    recognize(audio.get(), count + pad);
+}
+
+void listen(bool follow = false) {
+    wakeForInput();
+    // Keep the next 80 ms queued while inspecting the completed block. Both
+    // requests use distinct storage, kept alive until end() releases the ADC.
+    constexpr int blocks = (Utterance::waitFrames + Utterance::maxVoiceFrames + blockFrames - 1) / blockFrames;
+    auto stereo = allocate<int16_t>(blocks * blockSamples * 2);
+    Utterance vad;
+    if (!stereo || !vad.init()) { retry("VAD_INIT", "録音を準備できませんでした"); return; }
+    if (!startMic(stereo.get(), blockSamples)) return;
+    auto queueBlock = [&](int block) {
+        return M5.Mic.record(stereo.get() + block * blockSamples * 2, blockSamples * 2, rate, true);
+    };
+    // Block 0 is complete. Blocks 1 and 2 cover the LED and screen updates.
+    if (!queueBlock(2)) { stopMic(); retry("MIC_READ", "録音できませんでした"); return; }
+    vad.calibrate(stereo.get(), blockFrames);
+    setListeningLight(true);
+    screen::caption("");
+    screen::show(State::Listening, follow ? "続き、聞いてるよ" : "どうぞ話してね");
+    head.reset();
+    char captureInfo[80];
+    std::snprintf(captureInfo, sizeof(captureInfo), "MIC_NOISE:rms=%.1f\n", vad.noiseRms());
+    logText(captureInfo);
+    logText("LISTENING:VAD\n");
+    auto result = Utterance::Result::More;
+    int queued = 3;
+    for (int block = 0; block < blocks && result == Utterance::Result::More; ++block) {
+        while (queued < blocks && queued < block + 2) {
+            if (!queueBlock(queued)) {
+                result = Utterance::Result::Error;
+                break;
+            }
+            ++queued;
+        }
+        if (result == Utterance::Result::Error || !waitForMic(queued - block, 700)) {
+            result = Utterance::Result::Error;
+            break;
+        }
+        if (follow && head.released(esp_timer_get_time())) {
+            stopMic();
+            logText("FOLLOWUP:cancelled\n");
+            ready();
+            return;
+        }
+        bool alreadySpeaking = vad.started();
+        for (int f = 0; f < blockFrames && result == Utterance::Result::More; ++f)
+            result = vad.push(stereo.get() + (block * blockSamples + f * Utterance::samples) * 2);
+        if (!alreadySpeaking && vad.started()) {
+            logText("VAD_START\n");
+            screen::show(State::Listening, "聞いてるよ");
+        }
+        if (follow && !vad.started() && vad.analyzedMs() >= 2800) result = Utterance::Result::Silence;
+        if (vad.started()) screen::tick(vad.meter());
+    }
+    stopMic();
+    if (follow && result == Utterance::Result::Silence) {
+        logText("FOLLOWUP:idle\n");
+        ready();
+        return;
+    }
+    finishUtterance(result, vad, std::move(stereo));
+}
+
+void testAudio() {
+    wakeForInput();
+    auto *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(0x42), "testaudio");
+    uint32_t n = 0;
+    if (!p || esp_partition_read(p, 0, &n, sizeof(n)) != ESP_OK || n < rate || n > diagnosticSamples
+        || n * sizeof(float) + sizeof(n) > p->size) { retry("TEST_AUDIO", "テスト音声がありません"); return; }
+    auto audio = allocate<float>(n);
+    if (!audio || esp_partition_read(p, sizeof(n), audio.get(), n * sizeof(float)) != ESP_OK) {
+        retry("TEST_READ", "テスト音声を読めません"); return;
+    }
+    // Replay the stored fixture through the same detector, conditioning and ASR
+    // as a mic turn. Append silence so a fixture ending in speech can release.
+    constexpr int frame = Utterance::samples;
+    const int size = ((int(n) + frame - 1) / frame + Utterance::silenceFrames + 10) * frame;
+    auto stereo = allocate<int16_t>(2 * size);
+    Utterance vad;
+    if (!stereo || !vad.init()) { retry("VAD_INIT", "録音を準備できませんでした"); return; }
+    for (int i = 0; i < size; ++i) {
+        const auto v = i < int(n) ? std::lround(std::clamp(audio.get()[i], -1.f, 1.f) * 32767) : 0;
+        stereo.get()[2*i] = stereo.get()[2*i + 1] = int16_t(v);
+    }
+    audio.reset();
+    // The diagnostic fixture has a leading room-tone segment.
+    vad.calibrate(stereo.get(), 2);
+    auto result = Utterance::Result::More;
+    for (int i = 0; i < size && result == Utterance::Result::More; i += frame)
+        result = vad.push(stereo.get() + 2*i);
+    finishUtterance(result, vad, std::move(stereo));
+}
+void reportModelHash() {
+    const auto *partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(0x43), "tiny_lm");
+    uint32_t header[3]{};
+    if (!partition || esp_partition_read(partition, 0, header, sizeof(header)) != ESP_OK ||
+        std::memcmp(header, "KLMW8v2", 8) || header[2] < 48 || header[2] > partition->size) {
+        logText("SLM_SHA256:UNAVAILABLE\n");
+        return;
+    }
+    const void *bytes = nullptr;
+    esp_partition_mmap_handle_t handle{};
+    if (esp_partition_mmap(partition, 0, header[2], ESP_PARTITION_MMAP_DATA, &bytes, &handle) != ESP_OK) {
+        logText("SLM_SHA256:UNAVAILABLE\n");
+        return;
+    }
+    unsigned char hash[32];
+    const int error = mbedtls_sha256(static_cast<const unsigned char*>(bytes), header[2], hash, 0);
+    esp_partition_munmap(handle);
+    if (error) { logText("SLM_SHA256:UNAVAILABLE\n"); return; }
+    char line[80] = "SLM_SHA256:";
+    size_t pos = std::strlen(line);
+    for (unsigned char value : hash) pos += std::snprintf(line + pos, sizeof(line) - pos, "%02x", unsigned(value));
+    std::snprintf(line + pos, sizeof(line) - pos, "\n");
+    logText(line);
+}
+void command(const char *s) {
+    if (!std::strcmp(s, "ID")) {
+        logText(screen::headAvailable ? "HEAD_TOUCH:SI12T\n" : "HEAD_TOUCH:UNAVAILABLE\n");
+        // CoreS3 AXP2101 DLDO1 powers the LCD backlight.
+        uint8_t rail = 0;
+        if (M5.In_I2C.readRegister(0x34, 0x90, &rail, 1, 100000))
+            logText((rail & 0x80) ? "BACKLIGHT:on\n" : "BACKLIGHT:off\n");
+        reportModelHash();
+        logText("STACKCHAN_OFFLINE:K151 RALOMI BPE_W8A8 SANOTTS\n");
+    } else if (!std::strcmp(s, "FRAME")) {
+        // Export exactly the frame shown on the panel, with no camera access.
+        logText("RGB:320:240\n");
+        uint8_t row[320 * 3]{};
+        for (int y = 0; y < 240; ++y) {
+            if (!screen::sleeping) screen::canvas.readRectRGB(0, y, 320, 1, row);
+            if (usb_serial_jtag_write_bytes(row, sizeof(row), pdMS_TO_TICKS(80)) != sizeof(row)) break;
+        }
+    }
+    else if (!std::strcmp(s, "CHAT")) listen();
+    else if (!std::strcmp(s, "REC")) recordDiagnostic();
+    else if (!std::strcmp(s, "TESTCHAT")) testAudio();
+    else if (!std::strcmp(s, "TESTFOLLOW")) { replied = false; testAudio(); followups = replied ? 1 : 0; }
+    else if (!std::strncmp(s, "ASKSAY ", 7)) replyTo(s + 7);
+    else if (*s) logText("ERROR:COMMAND\n");
+}
+}
+
+extern "C" void app_main() {
+    auto usb = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    usb.tx_buffer_size = 4096;
+    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
+    auto cfg = M5.config();
+    cfg.external_display_value = 0;
+    cfg.internal_imu = cfg.internal_rtc = false;
+    M5.begin(cfg);
+    M5.Speaker.end(); M5.Mic.end();
+    auto mic = M5.Mic.config();
+    mic.magnification = 8;
+    M5.Mic.config(mic);
+    controls.load();
+    M5.Display.setBrightness(105);
+    if (!screen::init()) { logText("ERROR:DISPLAY_ALLOC\n"); return; }
+    screen::headAvailable = head.begin();
+    neck.log = logText;
+    setListeningLight(false);
+    if (M5.Display.width() != 320 || M5.Display.height() != 240 || !esp_psram_is_initialized() || !speech_init()) {
+        retry("INIT", "本体・モデルを確認してね"); return;
+    }
+    ready();
+    char line[512];
+    size_t used = 0;
+    bool overflow = false;
+    bool touchArmed = false;
+    for (;;) {
+        M5.update();
+        const auto touch = M5.Touch.getDetail();
+        const bool faceTap = touch.wasClicked() && touchArmed;
+        const bool headTap = head.released(esp_timer_get_time());
+        if (head.pressed() || M5.Touch.getCount()) wakeForInput();
+        const bool inSettings = screen::state == State::Settings;
+        if (inSettings && (faceTap || headTap)) {
+            if (headTap || (touch.y >= 193 && touch.y < 235 && touch.x >= 80 && touch.x < 240)) ready();
+            else {
+                if (touch.y >= 64 && touch.y < 106) controls.select(true, std::clamp(int(touch.x) * 3 / 320, 0, 2));
+                if (touch.y >= 140 && touch.y < 182) controls.select(false, touch.x >= 160);
+                showSettings();
+            }
+            touchArmed = false;
+        } else if (!inSettings && touchArmed && touch.wasHold()) {
+            followups = 0;
+            showSettings();
+            touchArmed = false;
+        } else if (!inSettings && (faceTap || headTap || followups > 0)) {
+            const bool follow = followups > 0 && !faceTap && !headTap;
+            if (!follow) followups = 3;
+            else --followups;
+            replied = false;
+            listen(follow);
+            if (!replied) followups = 0;
+            head.reset();
+            touchArmed = false;
+        } else if (!M5.Touch.getCount()) touchArmed = true;
+        if (retryLightOffAt && esp_timer_get_time() >= retryLightOffAt) setListeningLight(false);
+        if (screen::sleepIfIdle()) logText("DISPLAY:off\n");
+        screen::tick();
+        char bytes[64];
+        int n = usb_serial_jtag_read_bytes(bytes, sizeof(bytes), pdMS_TO_TICKS(15));
+        for (int i = 0; i < n; ++i) {
+            if (bytes[i] == '\n') {
+                line[used] = 0;
+                if (!overflow) command(line);
+                else logText("ERROR:LONG_COMMAND\n");
+                used = 0; overflow = false; touchArmed = false; head.reset();
+            } else if (bytes[i] != '\r') {
+                if (used + 1 < sizeof(line)) line[used++] = bytes[i];
+                else overflow = true;
+            }
+        }
+    }
+}

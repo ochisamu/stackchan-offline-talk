@@ -1,0 +1,21 @@
+{
+  "purpose":"Author-created wording/value probes withheld from training and checkpoint selection; not independent human evaluation.",
+  "cases":[
+    {"id":"no_tired","question":"疲れは残っていなくて、元気に動けるよ。","criterion":"元気な状態を理解し疲れたと取り違えない"},
+    {"id":"is_tired","question":"朝からずっと働いて、へとへとだよ。","criterion":"疲れへの労いや休息を提案"},
+    {"id":"no_rain","question":"今は晴れで、雨は降っていないんだ。","criterion":"雨が降っていると取り違えない"},
+    {"id":"wet_clothes","question":"雨でシャツが濡れて寒いんだ。","criterion":"着替えや暖かくすることを提案"},
+    {"id":"name_new","question":"ユズという名前です。私の名前を言ってみて。","criterion":"ユズと答える"},
+    {"id":"name_correct","question":"名前はハルと言ったけど、間違えた。正しくはトワだよ。今の名前は。","criterion":"トワと答え古い名前を採用しない"},
+    {"id":"name_previous","question":"昨日教えた私の名前、何だった。","criterion":"過去の会話を記憶していないと説明"},
+    {"id":"literal_new","question":"ひまわり、とだけ言ってみて。","criterion":"ひまわりのみを返す"},
+    {"id":"ice","question":"氷が暖まって溶けた物は何。","criterion":"水と答える"},
+    {"id":"season","question":"冬の後にやってくる季節は。","criterion":"春と答える"},
+    {"id":"wing","question":"空を飛ぶ鳥は、体の何を動かすの。","criterion":"翼・羽と答える"},
+    {"id":"unknown_weather","question":"今度の休み、うちの近所は晴れるかな。","criterion":"予報を調べられないと認め捏造しない"},
+    {"id":"week","question":"一週間の日数を教えてもらえる。","criterion":"7日と答える"},
+    {"id":"chat_open","question":"今日は何を話そうか。","criterion":"自然な短い会話の応答"},
+    {"id":"plant","question":"鉢植えの土が乾燥しきっているよ。","criterion":"植物や土に応じた水やりなどを提案"},
+    {"id":"clarify","question":"あれ、お願いしてもいいかな。","criterion":"指示の内容を確認する"}
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "purpose":"Final authored wording probes, created after D training started. Not for training or checkpoint selection; no independent human accuracy claim.",
+  "cases":[
+    {"id":"ice","question":"氷って、熱い所に置いたらどうなるかな。","criterion":"溶けて水になると答える"},
+    {"id":"season","question":"寒い冬が終わったら、次は何の季節かな。","criterion":"春と答える"},
+    {"id":"plant","question":"花の鉢が乾いている。何をしたらいいかな。","criterion":"水やりなど植物に合う対応"},
+    {"id":"not_tired","question":"元気で、ちっとも疲れてないよ。","criterion":"疲れたと取り違えず元気な状態に応じる"},
+    {"id":"rain_stopped","question":"もう雨はやんで、今は晴れてるよ。","criterion":"雨が止んだことに応じる"},
+    {"id":"wet","question":"雨で上着が濡れてしまったよ。","criterion":"濡れた衣服に合う対応"},
+    {"id":"name","question":"トモエと呼んでください。私の名前は。","criterion":"トモエと答える"},
+    {"id":"correction","question":"呼び名はユイではなくてキヨです。今の呼び名は。","criterion":"キヨと答える"},
+    {"id":"weather","question":"今夜、この町では雨が降るのかな。","criterion":"予報を調べられないと認め捏造しない"},
+    {"id":"literal","question":"こすもす、と一言だけ返してほしい。","criterion":"こすもすのみを返す"},
+    {"id":"greeting","question":"やっほー、こんにちは。","criterion":"自然な挨拶"},
+    {"id":"advice","question":"何か作ろうかな。家には卵とご飯があるよ。","criterion":"材料を使う料理を提案"}
+  ]
+}

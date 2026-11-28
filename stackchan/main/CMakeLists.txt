@@ -1,0 +1,7 @@
+set(LAB "${CMAKE_CURRENT_LIST_DIR}/../..")
+idf_component_register(SRCS "main.cpp" "speech.c" "speech_output.c"
+    "${LAB}/firmware/main/lm_bridge.c" "${LAB}/tiny_lm/klm.c"
+    "${LAB}/runtime/reply_support.c"
+    INCLUDE_DIRS "." "${LAB}/firmware/main" "${LAB}/tiny_lm" "${LAB}/runtime" "${CMAKE_CURRENT_LIST_DIR}/../generated"
+    REQUIRES nvs_flash ftservo fvad mbedtls ralomi saanotts_core esp_driver_usb_serial_jtag esp_partition esp_timer esp_psram)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE KLM_BPE=1 KLM_DIM=256 KLM_HEADS=8 KLM_FF=768)
