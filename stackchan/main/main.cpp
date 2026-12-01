@@ -133,9 +133,11 @@ void speak(const char *reading, const char *display) {
     const int64_t drainUs = 1000000LL * cfg.dma_buf_len * cfg.dma_buf_count / cfg.sample_rate;
     size_t produced = 0, queued = 0;
     // Keep the submitted prefix immutable until end() has joined the mixer.
-    // Two short packets provide headroom for display updates and servo I/O.
+    // On K151 the mixer, display and servos slow down synthesis after playback
+    // starts. Keep half a reply ready even if the initial pulls are fast.
     constexpr size_t packet = SAAN_SR / 8;
-    size_t prebuffer = std::min(total, 2 * packet), firstBlock = 0;
+    const size_t minimumLead = std::min(total, std::max(2 * packet, total / 2));
+    size_t prebuffer = minimumLead, firstBlock = 0;
     int64_t firstBlockAt = 0, playbackAt = 0, drainDeadline = 0;
     bool ok = stream && pcm, interrupted = false;
     head.reset();
@@ -156,7 +158,7 @@ void speak(const char *reading, const char *display) {
                 double usPerSample = 1.15 * (now - firstBlockAt) / (produced - firstBlock);
                 if (usPerSample > 1000000.0 / SAAN_SR) {
                     size_t lead = total * (1.0 - 1000000.0 / (SAAN_SR * usPerSample));
-                    prebuffer = std::min(total, 2 * packet + lead);
+                    prebuffer = std::clamp(2 * packet + lead, minimumLead, total);
                 }
             }
             if (produced == total) {
