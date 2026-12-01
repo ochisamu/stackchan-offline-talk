@@ -98,64 +98,116 @@ void retry(const char *reason, const char *label) {
     screen::show(State::Retry, label);
 }
 void ready() { screen::show(State::Ready, "スタックチャン"); }
+void logDuration(const char *name, int64_t start) {
+    char line[72];
+    std::snprintf(line, sizeof(line), "%s:%lld\n", name, static_cast<long long>((esp_timer_get_time() - start) / 1000));
+    logText(line);
+}
+
+float speechLevel(const int16_t *pcm, size_t samples) {
+    float energy = 0;
+    for (size_t i = 0; i < samples; i += 4) {
+        float v = pcm[i] / 32768.f;
+        energy += v * v;
+    }
+    float rms = samples ? std::sqrt(energy / ((samples + 3) / 4)) : 0;
+    return std::clamp((rms - .008f) * 9.f, 0.f, 1.f);
+}
+
 void speak(const char *reading, const char *display) {
     pollPowerButton();
+    const int64_t renderAt = esp_timer_get_time();
     screen::caption(display);
     screen::show(State::Rendering, "声をつくっています");
     char normalized[1024];
-    size_t count = 0;
     if (klm_tts_text(reading, normalized, sizeof(normalized)) <= 0) {
         retry("TTS_TEXT", "読み上げられませんでした"); return;
     }
-    Buffer<int16_t> pcm(speech_render(normalized, &count, controls.speed == 0), &std::free);
-    pollPowerButton();
-    if (!pcm || !M5.Speaker.begin()) { retry("TTS_OUTPUT", "音声を準備できませんでした"); return; }
+    if (!M5.Speaker.begin()) { retry("TTS_OUTPUT", "音声を準備できませんでした"); return; }
     M5.Speaker.setVolume(controls.levels[controls.volume]);
-    screen::show(State::Speaking, "お話し中");
-    neck.nod();
-    bool ok = M5.Speaker.playRaw(pcm.get(), count, SAAN_SR, false, 1, 0);
+    size_t total = 0;
+    std::unique_ptr<SpeechStream, decltype(&speech_close)> stream(
+        speech_open(normalized, controls.speed == 0, &total), &speech_close);
+    auto pcm = allocate<int16_t>(total);
     const auto cfg = M5.Speaker.config();
     const int64_t drainUs = 1000000LL * cfg.dma_buf_len * cfg.dma_buf_count / cfg.sample_rate;
-    int64_t start = esp_timer_get_time();
-    int64_t until = start + 2000000 + count * 1000000ULL / SAAN_SR;
+    size_t produced = 0, queued = 0;
+    // Keep the submitted prefix immutable until end() has joined the mixer.
+    // Two short packets provide headroom for display updates and servo I/O.
+    constexpr size_t packet = SAAN_SR / 8;
+    size_t prebuffer = std::min(total, 2 * packet), firstBlock = 0;
+    int64_t firstBlockAt = 0, playbackAt = 0, drainDeadline = 0;
+    bool ok = stream && pcm, interrupted = false;
     head.reset();
-    bool interrupted = false;
-    while (ok && M5.Speaker.isPlaying(0)) {
+    while (ok && (queued < total || M5.Speaker.isPlaying(0))) {
         pollPowerButton();
-        if (head.released(esp_timer_get_time())) {
-            M5.Speaker.stop(0);
-            interrupted = true;
-            break;
+        if (head.released(esp_timer_get_time())) { interrupted = true; break; }
+        if (produced < total) {
+            int n = speech_next(stream.get(), pcm.get() + produced, total - produced);
+            if (n <= 0) { ok = false; break; }
+            produced += n;
+            const int64_t now = esp_timer_get_time();
+            if (!firstBlockAt) {
+                firstBlockAt = now;
+                firstBlock = produced;
+            } else if (!queued && produced >= 2 * packet) {
+                // Exclude the first pull's decoder warmup. On a slow render,
+                // accumulate enough audio to cover the estimated remaining work.
+                double usPerSample = 1.15 * (now - firstBlockAt) / (produced - firstBlock);
+                if (usPerSample > 1000000.0 / SAAN_SR) {
+                    size_t lead = total * (1.0 - 1000000.0 / (SAAN_SR * usPerSample));
+                    prebuffer = std::min(total, 2 * packet + lead);
+                }
+            }
+            if (produced == total) {
+                stream.reset();
+                logDuration("TTS_ALL_PCM_MS", renderAt);
+                drainDeadline = now + 2000000 + total * 1000000LL / SAAN_SR;
+            }
         }
-        const int64_t elapsed = esp_timer_get_time() - start;
-        if (start + elapsed > until) { ok = false; break; }
-        // Match the envelope to the samples reaching the speaker after DMA buffering.
-        const size_t offset = std::min(count, static_cast<size_t>(std::max<int64_t>(0, elapsed - drainUs) * SAAN_SR / 1000000));
-        const size_t window = std::min<size_t>(count - offset, SAAN_SR / 40);
-        float energy = 0;
-        for (size_t i = 0; i < window; i += 4) {
-            float v = pcm.get()[offset + i] / 32768.f;
-            energy += v * v;
+        size_t slots = M5.Speaker.isPlaying(0);
+        if (produced >= prebuffer && slots < 2 && queued < produced &&
+            (produced == total || produced - queued >= packet)) {
+            // Submit all available samples. Restricting the packet size here
+            // can starve the mixer even with a large synthesized backlog.
+            size_t n = produced - queued;
+            if (!M5.Speaker.playRaw(pcm.get() + queued, n, SAAN_SR, false, 1, 0)) { ok = false; break; }
+            if (!queued) {
+                playbackAt = esp_timer_get_time();
+                logDuration("TTS_FIRST_QUEUE_MS", renderAt);
+                screen::show(State::Speaking, "お話し中");
+                neck.nod();
+            } else if (!slots) {
+                // Re-anchor the face if synthesis fell behind actual playback.
+                playbackAt = esp_timer_get_time() - queued * 1000000LL / SAAN_SR;
+                logText("SPEAKER:queue_empty\n");
+            }
+            queued += n;
         }
-        float rms = window ? std::sqrt(energy / ((window + 3) / 4)) : 0;
-        neck.tick();
-        screen::tick(std::clamp((rms - .008f) * 9.f, 0.f, 1.f));
-        vTaskDelay(pdMS_TO_TICKS(10));
+        if (queued) {
+            const int64_t elapsed = std::max<int64_t>(0, esp_timer_get_time() - playbackAt - drainUs);
+            size_t offset = std::min(queued, size_t(elapsed * SAAN_SR / 1000000));
+            neck.tick();
+            screen::tick(speechLevel(pcm.get() + offset, std::min(queued - offset, size_t(SAAN_SR / 40))));
+        }
+        if (drainDeadline && esp_timer_get_time() > drainDeadline) { ok = false; break; }
+        vTaskDelay(1);
     }
-    if (ok && !interrupted) vTaskDelay(pdMS_TO_TICKS(10 + drainUs / 1000));
-    // end() stops the mixer before the PCM buffer can go out of scope.
+    if (!ok || interrupted) M5.Speaker.stop(0);
+    else vTaskDelay(pdMS_TO_TICKS(10 + drainUs / 1000));
     M5.Speaker.end();
     neck.finish();
-    if (!ok) { retry("SPEAKER", "再生できませんでした"); return; }
+    if (!ok) { retry("TTS_OUTPUT", "音声を再生できませんでした"); return; }
     replied = true;
     if (interrupted) { logText("SPEAKER_STOPPED\n"); screen::caption(""); ready(); return; }
     char metric[80];
-    std::snprintf(metric, sizeof(metric), "SPEAKER_DONE:samples=%u rate=%d volume=%u\n", unsigned(count), SAAN_SR, unsigned(M5.Speaker.getVolume()));
+    std::snprintf(metric, sizeof(metric), "SPEAKER_DONE:samples=%u rate=%d volume=%u\n", unsigned(total), SAAN_SR, unsigned(controls.levels[controls.volume]));
     logText(metric);
     ready();
 }
 
 void replyTo(const char *text) {
+    const int64_t started = esp_timer_get_time();
     pollPowerButton();
     wakeForInput();
     screen::caption(text);
@@ -165,20 +217,24 @@ void replyTo(const char *text) {
     reply_fact fact{};
     if (stackchan_lookup(text, fact)) {
         logText("LOCAL_REPLY:"); logText(fact.id); logText("\n");
+        logDuration("REPLY_MS", started);
         speak(fact.reading, fact.display);
     } else if (lm_bridge_reply(text, output, sizeof(output), logText)) {
         const auto reply = stackchan_generated(output);
+        logDuration("REPLY_MS", started);
         speak(reply.reading, reply.display);
     } else retry("REPLY", "もう一度話してね");
 }
 
 void recognize(const float *samples, int count) {
+    const int64_t started = esp_timer_get_time();
     pollPowerButton();
     screen::show(State::Recognizing, "聞きとっています");
     char text[1024] = {};
     if (!ralomi_transcribe(samples, count, text, sizeof(text))) {
         retry("NO_WORDS", "聞きとれませんでした"); return;
     }
+    logDuration("ASR_MS", started);
     logText("HEARD:"); logText(text); logText("\n");
     replyTo(text);
 }

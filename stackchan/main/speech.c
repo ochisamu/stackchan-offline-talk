@@ -2,8 +2,6 @@
 #include "speech_output.h"
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "g2p.h"
 #include "saanotts_stream.h"
 #include <math.h>
@@ -23,51 +21,58 @@ bool speech_init(void) {
     return false;
 }
 
-int16_t *speech_render(const char *text, size_t *samples, bool slow) {
-    *samples = 0;
-    int32_t ids[350], count = 0;
-    if (saan_g2p(text, strlen(text), ids, 350, &count, NULL) != SAAN_G2P_OK || count <= 3)
-        return NULL;
-    const size_t arena_bytes = 208 * 1024;
-    const uint32_t external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
-    void *work = heap_caps_aligned_alloc(16, arena_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!work) work = heap_caps_aligned_alloc(16, arena_bytes, external);
-    float *chunk = heap_caps_malloc(SAAN_CHUNK * SAAN_HOP * sizeof(float), external);
-    int16_t *pcm = NULL;
-    bool complete = false;
-    if (!work || !chunk) goto done;
+struct SpeechStream {
+    saan_stream model;
     saan_arena arena;
-    saan_stream stream;
-    saan_arena_init(&arena, work, arena_bytes);
-    if (saan_stream_init(&stream, &weights, &arena, ids, count, SAAN_S_V * (slow ? STACKCHAN_SPEECH_DURATION : 1.23f)) != SAAN_OK)
-        goto done;
-    if (stream.n_frames <= 0 || stream.n_frames > 29 * SAAN_SR / SAAN_HOP) goto done;
-    size_t capacity = (size_t)stream.n_frames * SAAN_HOP;
-    pcm = heap_caps_malloc(capacity * sizeof(*pcm), external);
-    if (!pcm) goto done;
-    size_t used = 0;
-    while (true) {
-        int32_t frames = 0;
-        if (saan_stream_pull(&stream, chunk, &frames) != SAAN_OK || frames < 0 || frames > SAAN_CHUNK)
-            break;
-        if (!frames) {
-            complete = used == capacity;
-            if (complete) *samples = used;
-            break;
-        }
-        size_t n = frames * SAAN_HOP;
-        if (n > capacity - used) break;
-        for (size_t i = 0; i < n; ++i) {
-            if (!isfinite(chunk[i])) goto done;
-            float v = fmaxf(-0.999f, fminf(0.999f, chunk[i]));
-            pcm[used++] = (int16_t)lrintf(v * 32767.0f);
-        }
-        vTaskDelay(1);
+    int32_t ids[350];
+    void *work;
+    float chunk[SAAN_CHUNK * SAAN_HOP];
+    SpeechCleaner cleaner;
+    size_t produced, total;
+};
+
+void speech_close(SpeechStream *s) {
+    if (!s) return;
+    free(s->work);
+    free(s);
+}
+
+SpeechStream *speech_open(const char *text, bool slow, size_t *total) {
+    *total = 0;
+    const uint32_t external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    SpeechStream *s = heap_caps_calloc(1, sizeof(*s), external);
+    if (!s) return NULL;
+    int32_t count = 0;
+    if (saan_g2p(text, strlen(text), s->ids, 350, &count, NULL) != SAAN_G2P_OK || count <= 3)
+        goto fail;
+    const size_t bytes = 208 * 1024;
+    s->work = heap_caps_aligned_alloc(16, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!s->work) s->work = heap_caps_aligned_alloc(16, bytes, external);
+    if (!s->work) goto fail;
+    saan_arena_init(&s->arena, s->work, bytes);
+    if (saan_stream_init(&s->model, &weights, &s->arena, s->ids, count,
+                         SAAN_S_V * (slow ? STACKCHAN_SPEECH_DURATION : 1.23f)) != SAAN_OK)
+        goto fail;
+    if (s->model.n_frames <= 0 || s->model.n_frames > 29 * SAAN_SR / SAAN_HOP) goto fail;
+    *total = s->total = (size_t)s->model.n_frames * SAAN_HOP;
+    return s;
+fail:
+    speech_close(s);
+    return NULL;
+}
+
+int speech_next(SpeechStream *s, int16_t *out, size_t remaining) {
+    int32_t frames = 0;
+    if (saan_stream_pull(&s->model, s->chunk, &frames) != SAAN_OK ||
+        frames <= 0 || frames > SAAN_CHUNK) return -1;
+    size_t n = (size_t)frames * SAAN_HOP;
+    if (n > remaining || n > s->total - s->produced) return -1;
+    for (size_t i = 0; i < n; ++i) {
+        if (!isfinite(s->chunk[i])) return -1;
+        float v = fmaxf(-.999f, fminf(.999f, s->chunk[i]));
+        out[i] = (int16_t)lrintf(v * 32767.f);
     }
-done:
-    free(chunk);
-    free(work);
-    if (!complete) { free(pcm); return NULL; }
-    stackchan_clean_speech(pcm, *samples);
-    return pcm;
+    stackchan_clean_chunk(&s->cleaner, out, n, s->produced, s->total);
+    s->produced += n;
+    return (int)n;
 }

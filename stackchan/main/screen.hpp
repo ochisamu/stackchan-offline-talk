@@ -3,6 +3,7 @@
 #include "esp_timer.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,41 @@ inline void settingsButton(int x, int y, int width, const char *label, bool sele
     canvas.setTextColor(selected ? bg : ink);
     canvas.drawString(label, x + width / 2, y + 21);
 }
+static int16_t batteryPercent = -1;
+static bool charging = false;
+static int64_t batteryDue = 0;
+
+inline void updateBattery(int64_t now) {
+    if (now < batteryDue) return;
+    batteryDue = now + 5000000;
+    // Read with error reporting: a bus failure must not appear as 0% charge.
+    uint8_t status[2]{}, percent = 0;
+    const bool valid = M5.In_I2C.readRegister(0x34, 0x00, status, 2, 100000) &&
+                       (status[0] & 0x08) &&
+                       M5.In_I2C.readRegister(0x34, 0xA4, &percent, 1, 100000) && percent <= 100;
+    batteryPercent = valid ? percent : -1;
+    charging = valid && (status[1] & 0x60) == 0x20;
+}
+
+inline void drawBattery() {
+    const uint32_t color = charging ? mint : batteryPercent >= 0 && batteryPercent <= 15 ? coral : 0xABB7B7;
+    char label[8] = "--";
+    if (batteryPercent >= 0) std::snprintf(label, sizeof(label), "%d%%", batteryPercent);
+    canvas.setTextDatum(textdatum_t::middle_right);
+    canvas.setTextColor(color, bg);
+    canvas.drawString(label, 286, 17);
+    canvas.drawRoundRect(290, 11, 22, 12, 2, color);
+    canvas.fillRect(312, 15, 2, 4, color);
+    if (batteryPercent > 0)
+        canvas.fillRect(292, 13, std::max(1, 18 * batteryPercent / 100), 8, color);
+    if (charging) {
+        canvas.fillRect(297, 12, 9, 10, bg);
+        canvas.drawFastHLine(298, 17, 7, color);
+        canvas.drawLine(298, 17, 303, 12, color);
+        canvas.drawLine(304, 17, 299, 22, color);
+    }
+}
+
 inline void drawSettings() {
     canvas.fillScreen(bg);
     canvas.setTextDatum(textdatum_t::middle_center);
@@ -62,9 +98,11 @@ inline void drawSettings() {
     settingsButton(0, 140, 160, "ゆっくり", speedChoice == 0);
     settingsButton(160, 140, 160, "ふつう", speedChoice == 1);
     settingsButton(80, 193, 160, "完了", false);
+    drawBattery();
     canvas.pushSprite(0, 0);
 }
 inline void draw(int64_t now) {
+    updateBattery(now);
     if (state == State::Settings) { drawSettings(); painted = now; return; }
     const int64_t ms = (now - entered) / 1000;
     const bool idle = state == State::Ready, listening = state == State::Listening;
@@ -123,6 +161,7 @@ inline void draw(int64_t now) {
                                  std::abs(i) <= lit ? mint : 0x363E40);
         }
     }
+    drawBattery();
     canvas.pushSprite(0, 0);
     painted = now;
 }
@@ -132,6 +171,7 @@ inline bool activity() {
     if (!sleeping) return false;
     M5.Display.wakeup();
     sleeping = false;
+    batteryDue = 0;
     draw(lastActivity);
     return true;
 }
@@ -153,7 +193,8 @@ inline void show(State next, const char *label) {
 }
 inline void tick(float voice = 0) {
     int64_t now = esp_timer_get_time();
-    if (sleeping || state == State::Settings || now - painted < 50000) return;
+    if (sleeping || now - painted < 50000) return;
+    if (state == State::Settings && now < batteryDue) return;
     mouth = voice > mouth ? voice : .40f * mouth + .60f * voice;
     draw(now);
 }

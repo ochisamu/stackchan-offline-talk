@@ -1,7 +1,8 @@
 #include "speech_output.h"
 #include <math.h>
+#include <string.h>
 
-enum { STEP = 128, DECIM = 4, WINDOW = 96, MIN_LAG = 9, MAX_LAG = 38 };
+enum { STEP = CLEAN_STEP, DECIM = 4, WINDOW = 96, MIN_LAG = 9, MAX_LAG = 38 };
 typedef struct { int period; float mix; float gain; } VoiceFrame;
 
 static float block_power(const int16_t *pcm, size_t n) {
@@ -69,34 +70,34 @@ static float periodic_component(const int16_t *pcm, size_t i, VoiceFrame f) {
     return f.mix * (history - pcm[i]);
 }
 
-void stackchan_clean_speech(int16_t *pcm, size_t count) {
-    if (!pcm || !count) return;
-    float peak_power = 1;
+void stackchan_clean_chunk(SpeechCleaner *state, int16_t *pcm, size_t count,
+                           size_t offset, size_t total) {
     for (size_t pos = 0; pos < count; pos += STEP) {
         size_t n = count - pos < STEP ? count - pos : STEP;
-        peak_power = fmaxf(peak_power, block_power(pcm + pos, n));
-    }
-    // Work backwards: each delayed sample and each analysis window still
-    // contains the original PCM. No second recording buffer is needed.
-    VoiceFrame right = estimate(pcm, count, peak_power);
-    size_t end = count;
-    while (end) {
-        size_t begin = ((end - 1) / STEP) * STEP;
-        VoiceFrame left = estimate(pcm, begin, peak_power);
-        size_t n = end - begin;
-        for (size_t i = end; i-- > begin;) {
-            float u = (i-begin)/(float)n;
-            float x = pcm[i];
-            float a = periodic_component(pcm, i, left);
-            float b = periodic_component(pcm, i, right);
-            float gain = left.gain + u*(right.gain-left.gain);
-            float v = (x + a + u*(b-a)) * gain;
-            // Short edge fades avoid an impulse when DMA starts or stops.
-            if (i < 64) v *= i/64.f;
-            if (count-i < 65) v *= (count-i-1)/64.f;
-            pcm[i] = (int16_t)lrintf(v);
+        size_t begin = state->history, end = begin + n;
+        int16_t *raw = state->raw;
+        memcpy(raw + begin, pcm + pos, n * sizeof(*raw));
+        state->peak_power = fmaxf(fmaxf(1, state->peak_power), block_power(raw + begin, n));
+        VoiceFrame left = estimate(raw, begin, state->peak_power);
+        VoiceFrame right = estimate(raw, end, state->peak_power);
+        for (size_t j = 0; j < n; ++j) {
+            size_t i = begin + j, t = offset + pos + j;
+            float u = j / (float)n;
+            float a = periodic_component(raw, i, left);
+            float b = periodic_component(raw, i, right);
+            float gain = left.gain + u * (right.gain - left.gain);
+            float v = (raw[i] + a + u * (b - a)) * gain;
+            if (t < 64) v *= t / 64.f;
+            if (total - t < 65) v *= (total - t - 1) / 64.f;
+            pcm[pos + j] = (int16_t)lrintf(v);
         }
-        end = begin;
-        right = left;
+        state->history = end < CLEAN_HISTORY ? end : CLEAN_HISTORY;
+        if (end > CLEAN_HISTORY)
+            memmove(raw, raw + end - CLEAN_HISTORY, CLEAN_HISTORY * sizeof(*raw));
     }
+}
+
+void stackchan_clean_speech(int16_t *pcm, size_t count) {
+    SpeechCleaner state = {0};
+    if (pcm) stackchan_clean_chunk(&state, pcm, count, 0, count);
 }
