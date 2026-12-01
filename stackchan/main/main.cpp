@@ -66,6 +66,32 @@ void setListeningLight(bool listening) {
         retryLightOffAt = esp_timer_get_time() + 1000000;
     }
 }
+void pollPowerButton() {
+    static int64_t nextPoll = 0;
+    const int64_t now = esp_timer_get_time();
+    if (now < nextPoll) return;
+    nextPoll = now + 50000;
+    // The AXP2101 latches a short press until getKeyState() reads it.
+    constexpr uint8_t shortPress = 2;
+    if (!(M5.Power.getKeyState() & shortPress)) return;
+    logText("POWER:off\n");
+    M5.Speaker.stop();
+    M5.Speaker.end();
+    M5.Mic.end();
+    setListeningLight(false);
+    neck.releaseForPowerOff();
+    M5.Display.setBrightness(0);
+    M5.Power.powerOff();
+}
+
+[[noreturn]] void waitForPowerOff() {
+    M5.Power.getKeyState(); // Discard the startup event on the error screen as well.
+    for (;;) {
+        pollPowerButton();
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
 void retry(const char *reason, const char *label) {
     neck.finish();
     logText("ERROR:"); logText(reason); logText("\n");
@@ -73,6 +99,7 @@ void retry(const char *reason, const char *label) {
 }
 void ready() { screen::show(State::Ready, "スタックチャン"); }
 void speak(const char *reading, const char *display) {
+    pollPowerButton();
     screen::caption(display);
     screen::show(State::Rendering, "声をつくっています");
     char normalized[1024];
@@ -81,6 +108,7 @@ void speak(const char *reading, const char *display) {
         retry("TTS_TEXT", "読み上げられませんでした"); return;
     }
     Buffer<int16_t> pcm(speech_render(normalized, &count, controls.speed == 0), &std::free);
+    pollPowerButton();
     if (!pcm || !M5.Speaker.begin()) { retry("TTS_OUTPUT", "音声を準備できませんでした"); return; }
     M5.Speaker.setVolume(controls.levels[controls.volume]);
     screen::show(State::Speaking, "お話し中");
@@ -93,6 +121,7 @@ void speak(const char *reading, const char *display) {
     head.reset();
     bool interrupted = false;
     while (ok && M5.Speaker.isPlaying(0)) {
+        pollPowerButton();
         if (head.released(esp_timer_get_time())) {
             M5.Speaker.stop(0);
             interrupted = true;
@@ -127,6 +156,7 @@ void speak(const char *reading, const char *display) {
 }
 
 void replyTo(const char *text) {
+    pollPowerButton();
     wakeForInput();
     screen::caption(text);
     screen::show(State::Thinking, "考えています");
@@ -143,6 +173,7 @@ void replyTo(const char *text) {
 }
 
 void recognize(const float *samples, int count) {
+    pollPowerButton();
     screen::show(State::Recognizing, "聞きとっています");
     char text[1024] = {};
     if (!ralomi_transcribe(samples, count, text, sizeof(text))) {
@@ -166,6 +197,7 @@ bool usbBytes(const void *data, size_t size) {
 bool waitForMic(size_t outstanding, int timeoutMs) {
     const int64_t deadline = esp_timer_get_time() + timeoutMs * 1000LL;
     while (M5.Mic.isRecording() >= outstanding) {
+        pollPowerButton();
         if (esp_timer_get_time() >= deadline) return false;
         vTaskDelay(1);
     }
@@ -385,6 +417,7 @@ extern "C" void app_main() {
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
     auto cfg = M5.config();
     cfg.external_display_value = 0;
+    cfg.pmic_button = false; // pollPowerButton is the sole consumer of latched key events.
     cfg.internal_imu = cfg.internal_rtc = false;
     M5.begin(cfg);
     M5.Speaker.end(); M5.Mic.end();
@@ -393,19 +426,22 @@ extern "C" void app_main() {
     M5.Mic.config(mic);
     controls.load();
     M5.Display.setBrightness(105);
-    if (!screen::init()) { logText("ERROR:DISPLAY_ALLOC\n"); return; }
+    if (!screen::init()) { logText("ERROR:DISPLAY_ALLOC\n"); waitForPowerOff(); }
     screen::headAvailable = head.begin();
     neck.log = logText;
     setListeningLight(false);
     if (M5.Display.width() != 320 || M5.Display.height() != 240 || !esp_psram_is_initialized() || !speech_init()) {
-        retry("INIT", "本体・モデルを確認してね"); return;
+        retry("INIT", "本体・モデルを確認してね");
+        waitForPowerOff();
     }
+    M5.Power.getKeyState(); // Discard the press that powered the device on.
     ready();
     char line[512];
     size_t used = 0;
     bool overflow = false;
     bool touchArmed = false;
     for (;;) {
+        pollPowerButton();
         M5.update();
         const auto touch = M5.Touch.getDetail();
         const bool faceTap = touch.wasClicked() && touchArmed;

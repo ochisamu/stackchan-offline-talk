@@ -53,6 +53,10 @@ public:
         returnAt = settleAt = 0;
     }
 
+    void releaseForPowerOff() {
+        if (prepared) relax();
+    }
+
     void (*log)(const char *) = nullptr;
 
 private:
