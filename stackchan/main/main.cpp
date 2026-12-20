@@ -223,7 +223,7 @@ void replyTo(const char *text) {
     wakeForInput();
     screen::caption(text);
     screen::show(State::Thinking, "考えています");
-    neck.think();
+    neck.think(useChibi);
     char output[256] = {};
     reply_fact fact{};
     if (stackchan_lookup(text, fact)) {
@@ -476,13 +476,14 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
     logText("CHIBI:start\nVOICE:kohaku-int4\n");
     auto progress = [](const char *stage) {
         pollPowerButton();
+        neck.pollStart();
         if (stage) {
             logText(stage);
             logText("\n");
             if (!std::strncmp(stage, "YOMI:", 5))
                 screen::show(State::Rendering, "声をつくっています");
         }
-        if (esp_timer_get_time() - screen::painted >= 950000) screen::tick();
+        if (esp_timer_get_time() - screen::painted >= 1750000) screen::tick();
         return !head.released(esp_timer_get_time());
     };
     bool rendered = pcm && chibi::synthesize(text, pcm.get(), samples, progress, display, conversation && controls.speed == 0 ? .93f : 1.f);
@@ -531,7 +532,10 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
         logText(header);
         if (!usbBytes(pcm.get(), samples * sizeof(int16_t))) logText("ERROR:USB_PCM\n");
     }
-    logText(stopped ? "CHIBI:stopped\n" : "CHIBI:done\n");
+    if (exportAudio && !stopped)
+        usbBytes("CHIBI:done\n", sizeof("CHIBI:done\n") - 1);
+    else
+        logText(stopped ? "CHIBI:stopped\n" : "CHIBI:done\n");
     head.reset();
     ready();
 }
@@ -593,6 +597,7 @@ extern "C" void app_main() {
         retry("INIT", "本体・モデルを確認してね");
         waitForPowerOff();
     }
+    if(!chibi::verifyWeights()) logText("CHIBI:bad_weights\n");
     M5.Power.getKeyState(); // Discard the press that powered the device on.
     ready();
     char line[512];

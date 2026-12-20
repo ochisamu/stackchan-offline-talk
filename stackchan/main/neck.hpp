@@ -9,20 +9,39 @@
 // K151 body VM enable is PY32 pin 0. Position units are 0.3125 degrees.
 class Neck {
 public:
-    void think() {
+    void think(bool defer = false) {
         bool available = body.setDirection(0, true) && body.setPullMode(0, body.pull_up) &&
                     body.digitalWrite(0, true) && bus.begin(UART_NUM_1, 1000000, 6, 7);
         if (!available) return;
+        if (defer) {
+            // The bus can power up while the LM and TTS run on the same main task.
+            bootUntil = esp_timer_get_time() + 900000;
+            return;
+        }
         const int64_t deadline = esp_timer_get_time() + 900000;
         while (bus.Ping(1) < 0 && esp_timer_get_time() < deadline)
             vTaskDelay(pdMS_TO_TICKS(25));
 
+        startMotion();
+    }
+
+    void pollStart() {
+        if (bootUntil && esp_timer_get_time() >= bootUntil) {
+            bootUntil = 0;
+            startMotion();
+        }
+    }
+
+private:
+    int64_t bootUntil = 0;
+    void startMotion() {
         prepared = true;
         prepare(yaw);
         prepare(pitch);
         move(yaw, yaw.target);
     }
 
+public:
     void nod() {
         if (!prepared) return;
         report("think");
@@ -36,6 +55,12 @@ public:
     }
 
     void finish() {
+        if (bootUntil) {
+            bootUntil = 0;
+            bus.end();
+            gpio_reset_pin(GPIO_NUM_6);
+            gpio_reset_pin(GPIO_NUM_7);
+        }
         if (!prepared) return;
         if (returnAt) returnHome();
         if (yaw.moved && !returned) {

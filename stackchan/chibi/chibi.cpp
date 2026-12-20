@@ -36,6 +36,11 @@ struct Region {
 };
 #include "chibi_layout.inc"
 
+// RoPE factors are independent of the spoken text and the layer.
+#ifdef ESP_PLATFORM
+static float *phaseTable;
+static int computed;
+#endif
 static const uint8_t *data[std::size(regions)];
 static Progress notify;
 static bool cancelled;
@@ -66,6 +71,10 @@ struct Mapping {
     vector<uint8_t> files[std::size(regions)];
 #endif
     bool open() {
+#ifdef ESP_PLATFORM
+        // These flash regions are immutable until the next boot.
+        static bool verified = false;
+#endif
         for (size_t i = 0; i < std::size(regions); ++i) {
             auto r = regions[i];
 #ifdef ESP_PLATFORM
@@ -76,6 +85,8 @@ struct Mapping {
                 return false;
             ++mapped;
             data[i] = static_cast<const uint8_t *>(ptr) + pad;
+            if (verified)
+                continue;
             auto sum = esp_rom_crc32_le(0, data[i], r.size);
 #else
             char file[32];
@@ -89,9 +100,17 @@ struct Mapping {
             if (sum != r.crc)
                 return false;
         }
+#ifdef ESP_PLATFORM
+        verified = true;
+#endif
         return true;
     }
 };
+
+bool verifyWeights() {
+    Mapping map;
+    return map.open();
+}
 
 static float half(const uint8_t *p) {
     unsigned bits = p[0] | (unsigned(p[1]) << 8);
@@ -241,7 +260,7 @@ class Worker {
     }
 };
 static Worker *worker;
-extern "C" int32_t chibi_dot16(const int16_t *, const int16_t *, int);
+extern "C" void chibi_dot16_tile(const int16_t *, const int16_t *, int, int, int32_t *);
 static float quantize(const float *a, int16_t *out, int width) {
     float peak = 1e-10f;
     for (int k = 0; k < width; k++)
@@ -264,48 +283,66 @@ static Vec linear(const Vec &x, const string &name) {
     if (name != "yembed.1")
         tensor(name + (proj ? "_bias" : ".bias")).row(0, bias.data());
 #ifdef ESP_PLATFORM
-    if (w.width % 8 == 0 && w.width <= 1024 && n > 0) {
+    if (w.width % 32 == 0 && w.width <= 1024 && n > 0) {
         int capacity = int(arenaBytes / sizeof(int16_t));
         if (arena && n <= maxFrames) {
-            alignas(16) float factors[maxFrames], scales[128];
+            alignas(16) float factors[maxFrames], scales[2][128];
             bool resident = (n + min(w.rows, 16)) * w.width <= capacity;
-            int cols = min(128, (capacity - (resident ? n * w.width : 0)) / w.width);
+            const int available = (capacity - (resident ? n * w.width : 0)) / w.width;
+            // Decode the next tile on CPU1 while CPU0 processes the current
+            // tile. Both tasks join before the buffers swap roles.
+            const bool overlap = resident && n >= 64 && available >= 32 && w.rows >= min(128, available);
+            int banks = overlap ? 2 : 1;
+            int cols = min(128, available / banks);
             vector<int16_t> ext(resident ? 0 : n * w.width);
             auto rows = static_cast<int16_t *>(arena);
-            auto acts = resident ? rows + cols * w.width : ext.data();
+            auto acts = resident ? rows + banks * cols * w.width : ext.data();
             worker->split(n, [&](int lo, int hi) {
                 for (int j = lo; j < hi; ++j)
                     factors[j] = quantize(x.data() + j * w.width, acts + j * w.width, w.width);
             });
-            for (int first = 0; first < w.rows; first += cols) {
-                int count = min(cols, w.rows - first);
-                if (checkpoint())
-                    return y;
-                {
-
-                    worker->split(count, [&](int lo, int hi) {
-                        alignas(16) float unpacked[1024];
-                        for (int i = lo; i < hi; ++i) {
-                            w.row(first + i, unpacked);
-                            scales[i] = quantize(unpacked, rows + i * w.width, w.width);
-                        }
-                    });
+            auto decode = [&](int bank, int first, int lo, int hi) {
+                alignas(16) float unpacked[1024];
+                for (int i = lo; i < hi; i++) {
+                    w.row(first + i, unpacked);
+                    scales[bank][i] = quantize(unpacked, rows + (bank * cols + i) * w.width, w.width);
                 }
-                // Parallel ACCX products were not reproducible on K151.
-                // Keep the products on the main task, parallelize conversion above.
+            };
+            auto product = [&](int bank, int first, int count) {
                 alignas(16) int16_t local[1024];
+                int32_t dots[128];
+                auto weights = rows + bank * cols * w.width;
                 for (int j = 0; j < n; ++j) {
                     auto a = acts + j * w.width;
                     if (!resident) {
                         memcpy(local, a, w.width * sizeof(int16_t));
                         a = local;
                     }
-                    for (int i = 0; i < count; ++i) {
-                        int32_t dot = chibi_dot16(a, rows + i * w.width, w.width);
-                        y[j * w.rows + first + i] =
-                            bias[first + i] + (128.f * float(dot)) * scales[i] * factors[j];
-                    }
+                    chibi_dot16_tile(a, weights, w.width, count, dots);
+                    auto out = y.data() + j * w.rows + first;
+                    auto b = bias.data() + first;
+                    const float scale = factors[j];
+                    for (int i = 0; i < count; ++i)
+                        out[i] = b[i] + (128.f * float(dots[i])) * scales[bank][i] * scale;
                 }
+            };
+            int bank = 0;
+            for (int first = 0; first < w.rows; first += cols) {
+                if (checkpoint())
+                    return y;
+                int count = min(cols, w.rows - first);
+                if (!overlap || first == 0)
+                    worker->split(count, [&](int lo, int hi) { decode(bank, first, lo, hi); });
+                if (overlap && first + cols < w.rows) {
+                    worker->split(2, [&](int lo, int hi) {
+                        if (lo == 0)
+                            product(bank, first, count);
+                        if (hi == 2)
+                            decode(bank ^ 1, first + cols, 0, min(cols, w.rows - first - cols));
+                    });
+                    bank ^= 1;
+                } else
+                    product(bank, first, count);
             }
             return y;
         }
@@ -340,19 +377,26 @@ static void norm(Vec &x, const string &name) {
     Vec w(d), b(d);
     scale.row(0, w.data());
     tensor(name + ".bias").row(0, b.data());
-    for (size_t i = 0; i < x.size(); i += d) {
-        float mean = 0, var = 0;
-        for (int k = 0; k < d; ++k)
-            mean += x[i + k];
-        mean /= d;
-        for (int k = 0; k < d; ++k) {
-            float v = x[i + k] - mean;
-            var += v * v;
+    auto run = [&](int start, int end) {
+        for (int i = start * d; i < end * d; i += d) {
+            float mean = 0, var = 0;
+            for (int k = 0; k < d; ++k)
+                mean += x[i + k];
+            mean /= d;
+            for (int k = 0; k < d; ++k) {
+                float v = x[i + k] - mean;
+                var += v * v;
+            }
+            float inv = 1.f / sqrtf(var / d + 1e-5f);
+            for (int k = 0; k < d; ++k)
+                x[i + k] = (x[i + k] - mean) * inv * w[k] + b[k];
         }
-        float inv = 1.f / sqrtf(var / d + 1e-5f);
-        for (int k = 0; k < d; ++k)
-            x[i + k] = (x[i + k] - mean) * inv * w[k] + b[k];
-    }
+    };
+#ifdef ESP_PLATFORM
+    worker->split(x.size() / d, run);
+#else
+    run(0, x.size() / d);
+#endif
 }
 #ifdef ESP_PLATFORM
 // Evaluate exp(x) for x <= 0 via 2^(-k) and a polynomial on [-ln2, 0].
@@ -379,10 +423,33 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
     {
         const Vec &kv = memory ? cross : q;
         if (speech) {
+#ifdef ESP_PLATFORM
+
+            if (phaseTable && n <= maxFrames && computed < n) {
+                for (int k = 0; k < h; k += 2) {
+                    float freq = powf(1e4f, -float(k) / h);
+                    for (int i = computed; i < n; ++i) {
+                        phaseTable[i * h + k] = cosf(i * freq);
+                        phaseTable[i * h + k + 1] = sinf(i * freq);
+                    }
+                }
+                computed = n;
+            }
+#endif
             for (int i = 0; i < n; ++i)
                 for (int k = 0; k < h; k += 2) {
-                    float angle = i * powf(1e4f, -float(k) / h);
-                    float c = cosf(angle), s = sinf(angle);
+                    float c, s;
+#ifdef ESP_PLATFORM
+                    if (phaseTable && n <= maxFrames) {
+                        c = phaseTable[i * h + k];
+                        s = phaseTable[i * h + k + 1];
+                    } else
+#endif
+                    {
+                        float angle = i * powf(1e4f, -float(k) / h);
+                        c = cosf(angle);
+                        s = sinf(angle);
+                    }
                     for (int j = 0; j < 2 * d; j += h) {
                         float *p = q.data() + i * 3 * d + j + k;
                         float a = p[0], b = p[1];
@@ -517,16 +584,19 @@ static void activate(Vec &x, bool speech) {
                 lut[i] = .5f * a * (1.f + erff(a * .70710678f));
             }
         }
-        for (float &v : x) {
-            float t = fabsf(v) * 256.f;
-            if (t >= 1280)
-                v = max(v, 0.f);
-            else {
-                int i = int(t);
-                float a = lut[i] + (t - i) * (lut[i + 1] - lut[i]);
-                v = v < 0 ? a + v : a;
+        worker->split(x.size(), [&](int lo, int hi) {
+            for (int j = lo; j < hi; ++j) {
+                float &v = x[j];
+                float t = fabsf(v) * 256.f;
+                if (t >= 1280)
+                    v = max(v, 0.f);
+                else {
+                    int i = int(t);
+                    float a = lut[i] + (t - i) * (lut[i + 1] - lut[i]);
+                    v = v < 0 ? a + v : a;
+                }
             }
-        }
+        });
         return;
     }
 #endif
@@ -541,15 +611,22 @@ static Vec depthwise(const Vec &x, const string &name) {
     float taps[192][7];
     for (int i = 0; i < 192; ++i)
         w.row(i, taps[i]);
-    for (int j = 0; j < int(x.size()); j += 192) {
-        int lo = max(-3, -j / 192), hi = min(3, (int(x.size()) - j) / 192 - 1);
-        for (int i = 0; i < 192; ++i) {
-            float v = b[i];
-            for (int k = lo; k <= hi; ++k)
-                v += x[j + i + k * 192] * taps[i][k + 3];
-            y[j + i] = v;
+    auto channels = [&](int start, int end) {
+        for (int j = start * 192; j < end * 192; j += 192) {
+            int lo = max(-3, -j / 192), hi = min(3, (int(x.size()) - j) / 192 - 1);
+            for (int i = 0; i < 192; ++i) {
+                float v = b[i];
+                for (int k = lo; k <= hi; ++k)
+                    v += x[j + i + k * 192] * taps[i][k + 3];
+                y[j + i] = v;
+            }
         }
-    }
+    };
+#ifdef ESP_PLATFORM
+    worker->split(x.size() / 192, channels);
+#else
+    channels(0, x.size() / 192);
+#endif
     return y;
 }
 static void stack(Vec &x, const string &name, int layers, const Vec *memory = nullptr) {
@@ -977,6 +1054,15 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     samples = 0;
 #ifdef ESP_PLATFORM
     Scratch scratch;
+    unique_ptr<float, decltype(&free)> phases(
+        static_cast<float *>(
+            heap_caps_malloc(maxFrames * 48 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
+        &free);
+    phaseTable = phases.get();
+    computed = 0;
+    struct ResetTable {
+        ~ResetTable() { phaseTable = nullptr; }
+    } reset;
     Worker aux;
     worker = &aux;
     struct ResetWorker {
@@ -1016,7 +1102,8 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
         float &v = audio[i];
         if (!isfinite(v))
             return false;
-        v *= rise(i / (64.f * spec.lead)) * rise((audio.size() - i) / (64.f * spec.trail));
+        if (i < 128u * spec.lead || audio.size() - i < 128u * spec.trail)
+            v *= rise(i / (64.f * spec.lead)) * rise((audio.size() - i) / (64.f * spec.trail));
         peak = max(peak, fabsf(v));
     }
     if (peak < .001f)
