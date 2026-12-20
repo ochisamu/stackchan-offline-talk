@@ -1,6 +1,7 @@
 // K151 short-utterance port of Simulacra chibi-runtime (Apache-2.0).
 // Q3 block reader, bounded buffers and native ESP32-S3 inference.
 #include "chibi.hpp"
+#include "acoustic_plan.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -114,7 +115,13 @@ static bool checkpoint(const char *stage = nullptr) {
         return cancelled;
     next = now + 80000;
 
-    vTaskDelay(1);
+    // Poll head and power as often as before. Give the idle task a
+    // chance to run periodically, separate from the UI update rate.
+    static int64_t nextYield;
+    if (now >= nextYield) {
+        nextYield = now + 240000;
+        vTaskDelay(1);
+    }
 #endif
     if (!cancelled && notify && !notify(stage))
         cancelled = true;
@@ -576,6 +583,10 @@ static bool streamGelu(const Vec &x, T *acts, float *factors, int n) {
 }
 
 extern "C" void chibi_tap(float *, const float *, const float *);
+extern "C" uint32_t chibi_sum192(float *, const float *);
+extern "C" uint32_t chibi_center192(float *, const float *);
+extern "C" void chibi_affine192(float *, const float *, const float *, const float *);
+
 struct SpeechRows {
     float scale[192], offset[192], taps[7][192], bias[192];
     bool filter;
@@ -609,7 +620,15 @@ struct SpeechRows {
             const int left = max(0, j - radius), right = min(n - 1, j + radius);
             for (; next <= right; ++next) {
                 float *row = ring[next % 7];
-                memcpy(row, x.data() + next * 192, 192 * sizeof(float));
+                const float *src = x.data() + next * 192;
+                if (((uintptr_t(src) | uintptr_t(scale)) & 15) == 0) {
+                    float mean = fromBits(chibi_sum192(row, src)) / 192;
+                    float var = fromBits(chibi_center192(row, &mean));
+                    float inv = 1.f / sqrtf(var / 192 + 1e-5f);
+                    chibi_affine192(row, scale, offset, &inv);
+                    continue;
+                }
+                memcpy(row, src, 192 * sizeof(float));
                 float mean = 0, var = 0;
                 for (int i = 0; i < 192; ++i)
                     mean += row[i];
@@ -652,9 +671,19 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
         // Borrow the unused space after both normalization rings until
         // the weight decode starts. Keep filter taps resident in SRAM.
         constexpr int occupied = 2 * ringFloats * sizeof(float);
-        if (prep->filter && size_t(banks * cols * w.width) * sizeof(T) >= occupied + sizeof(SpeechRows)) {
+        if (size_t(banks * cols * w.width) * sizeof(T) >= occupied + sizeof(SpeechRows)) {
             auto local = reinterpret_cast<SpeechRows *>(static_cast<uint8_t *>(arena) + occupied);
-            prep = ::new (local) SpeechRows(*prep);
+            if (prep->filter) {
+                prep = ::new (local) SpeechRows(*prep);
+            } else {
+                // Do not copy unused depthwise taps. Keep normalization
+                // coefficients aligned in SRAM for both workers.
+                ::new (local) SpeechRows;
+                local->filter = false;
+                memcpy(local->scale, prep->scale, sizeof(local->scale));
+                memcpy(local->offset, prep->offset, sizeof(local->offset));
+                prep = local;
+            }
         }
         worker->split(n, [&](int lo, int hi) {
             prep->pack(x, acts, factors, lo, hi, static_cast<float *>(arena) + (lo ? ringFloats : 0));
@@ -1664,7 +1693,7 @@ static bool predict(const Input &in, Spectrum &spec, float speed, bool streaming
         melody[3 * i + 2] = clamp(melody[3 * i + 2], -4.5f, 3.f);
     }
     add(x, linear(melody, "tprosody_projection"));
-    bool split = streaming && owner.size() >= 90 && owner.size() <= 280;
+    bool split = streaming && owner.size() >= 90 && owner.size() <= maxFrames;
     stack(x, "tacoustic_stack", 5, nullptr, split ? &spec.pending : nullptr);
     if (checkpoint(spec.pending.x.empty() ? "CHIBI:acoustic" : "CHIBI:acoustic_stream"))
         return false;
@@ -1687,11 +1716,7 @@ static bool extendSpectrum(Spectrum &s, int frames, int needed) {
     int start = s.harmonic.size() / 98;
     if (start == frames)
         return true;
-    // Use whole six-frame chunks plus two rows for interpolation.
-    const int batch = frames > 200 ? 78 : 60;
-    int end = start + batch + (start ? 0 : 2);
-    if (end + 20 > frames)
-        end = frames;
+    const int end = acousticPlan(frames).end(start, frames);
     // The seven-tap depthwise filter reads three neighbours on either side.
     const int lo = max(0, start - 3), hi = min(frames, end + 3);
     if (hi > tail.attended) {
@@ -1988,9 +2013,7 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
 #ifdef ESP_PLATFORM
         const int needed = min(frames, ready + 2);
         const int available = spec.harmonic.size() / 98;
-        const int advance = frames > 200 ? 18 : 6;
-        if (!spec.pending.x.empty() && available < frames &&
-            (available < needed || available == needed + advance)) {
+        if (!spec.pending.x.empty() && acousticPlan(frames).due(available, needed, frames)) {
             if (!extendSpectrum(spec, frames, needed))
                 return false;
             // Projection tiles reuse the FFT scratch, including its twiddles.

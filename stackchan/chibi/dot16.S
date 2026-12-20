@@ -2,15 +2,21 @@
 // Calling convention: activation, row data, width, row count, output.
 // Each dot product fits ACCX since 1024 * 16000^2 < 2^39.
     .section .iram1,"ax"
-// For 192-wide speech projections, the first four 128-bit vectors stay
+// For wide projections, the first four 128-bit vectors stay
 // in registers across output rows. Stream the remaining pairs, with the
 // final two MACs deliberately issuing no load past the end of the row.
-    .macro dot192 kind, repeats, last
+// For 192 inputs unroll all middle pairs and loop over output rows.
+// With repeats=0, a4 counts middle pairs for the hardware loop instead.
+    .macro dotWide kind, repeats, last
     ee.vld.128.ip q0,a2,16
     ee.vld.128.ip q1,a2,16
     ee.vld.128.ip q2,a2,16
     ee.vld.128.ip q3,a2,16
+    .if \repeats
     loopnez a5,\last
+    .else
+\last:
+    .endif
         mov.n a8,a2
         ee.zero.accx
         ee.vld.128.ip q4,a3,16
@@ -21,12 +27,19 @@
         ee.vld.128.ip q6,a8,16
         ee.vmulas.\kind\().accx.ld.ip q5,a3,16,q3,q5
         ee.vld.128.ip q7,a8,16
-        .rept \repeats
+        .if \repeats
+        .set .Lpairs\@, \repeats
+        .else
+        .set .Lpairs\@, 1
+        loopnez a4,.Ltail\@
+        .endif
+        .rept .Lpairs\@
         ee.vmulas.\kind\().accx.ld.ip q4,a3,16,q6,q4
         ee.vld.128.ip q6,a8,16
         ee.vmulas.\kind\().accx.ld.ip q5,a3,16,q7,q5
         ee.vld.128.ip q7,a8,16
         .endr
+.Ltail\@:
         ee.vmulas.\kind\().accx q6,q4
         ee.vmulas.\kind\().accx q7,q5
     .endm
@@ -39,7 +52,7 @@ chibi_dot16_tile:
     ssai 7
     movi a8,192
     bne a4,a8,.L16generic
-    dot192 s16, 9, .L16end
+    dotWide s16, 9, .L16end
         rur.accx_0 a9
         rur.accx_1 a10
         src a9,a10,a9
@@ -48,6 +61,21 @@ chibi_dot16_tile:
 .L16end:
     retw.n
 .L16generic:
+    // The 256- and 640-channel rows are too large to fully unroll.
+    // Consume four vectors up front and leave two for the final MACs.
+    blti a4,64,.L16small
+    srli a4,a4,4
+    addi.n a4,a4,-3
+    dotWide s16, 0, .L16wide
+        rur.accx_0 a9
+        rur.accx_1 a10
+        src a9,a10,a9
+        s32i.n a9,a6,0
+        addi.n a6,a6,4
+        addi.n a5,a5,-1
+        bnez a5,.L16wide
+    retw.n
+.L16small:
     srli a4,a4,4
     addi a4,a4,-1
 .Lrow:
@@ -292,13 +320,24 @@ chibi_dot8_tile:
     movi.n a7,0
     movi a8,192
     bne a4,a8,.L8generic
-    dot192 s8, 3, .L8end
+    dotWide s8, 3, .L8end
         ee.srs.accx a9,a7,0
         s32i.n a9,a6,0
         addi.n a6,a6,4
 .L8end:
     retw.n
 .L8generic:
+    blti a4,128,.L8small
+    srli a4,a4,5
+    addi.n a4,a4,-3
+    dotWide s8, 0, .L8wide
+        ee.srs.accx a9,a7,0
+        s32i.n a9,a6,0
+        addi.n a6,a6,4
+        addi.n a5,a5,-1
+        bnez a5,.L8wide
+    retw.n
+.L8small:
     srli a4,a4,5
     addi.n a4,a4,-1
 .L8row:
@@ -529,4 +568,75 @@ chibi_rotate_pair48:
         ee.stf.128.ip f13,f12,f9,f8,a2,16
         ee.stf.128.ip f15,f14,f11,f10,a8,16
 .LrotPairEnd:
+    retw.n
+
+// Copy one aligned speech row and sum in input order. Return the bits
+// through a2 to match the integer ABI used by chibi_peak.
+    .align 4
+    .global chibi_sum192
+    .type chibi_sum192,@function
+chibi_sum192:
+    entry a1,16
+    movi.n a4,48
+    const.s f4,0
+    loopnez a4,.Lsum192End
+        ee.ldf.128.ip f3,f2,f1,f0,a3,16
+        add.s f4,f4,f0
+        add.s f4,f4,f1
+        ee.stf.128.ip f3,f2,f1,f0,a2,16
+        add.s f4,f4,f2
+        add.s f4,f4,f3
+.Lsum192End:
+    rfr a2,f4
+    retw.n
+
+// Center the SRAM copy in place. The following pass consumes exactly
+// these rounded differences, without another subtraction.
+    .align 4
+    .global chibi_center192
+    .type chibi_center192,@function
+chibi_center192:
+    entry a1,16
+    movi.n a4,48
+    lsi f5,a3,0
+    mov.n a6,a2
+    const.s f4,0
+    loopnez a4,.LvarEnd
+        ee.ldf.128.ip f3,f2,f1,f0,a2,16
+        sub.s f0,f0,f5
+        sub.s f1,f1,f5
+        sub.s f2,f2,f5
+        sub.s f3,f3,f5
+        madd.s f4,f0,f0
+        madd.s f4,f1,f1
+        ee.stf.128.ip f3,f2,f1,f0,a6,16
+        madd.s f4,f2,f2
+        madd.s f4,f3,f3
+.LvarEnd:
+    rfr a2,f4
+    retw.n
+
+// row[i] = (centered[i] * inv) * scale[i] + offset[i]
+    .align 4
+    .global chibi_affine192
+    .type chibi_affine192,@function
+chibi_affine192:
+    entry a1,16
+    movi.n a6,48
+    lsi f12,a5,0
+    mov.n a7,a2
+    loopnez a6,.LaffineEnd
+        ee.ldf.128.ip f3,f2,f1,f0,a2,16
+        ee.ldf.128.ip f7,f6,f5,f4,a3,16
+        mul.s f0,f0,f12
+        mul.s f1,f1,f12
+        mul.s f2,f2,f12
+        mul.s f3,f3,f12
+        ee.ldf.128.ip f11,f10,f9,f8,a4,16
+        madd.s f8,f0,f4
+        madd.s f9,f1,f5
+        madd.s f10,f2,f6
+        madd.s f11,f3,f7
+        ee.stf.128.ip f11,f10,f9,f8,a7,16
+.LaffineEnd:
     retw.n

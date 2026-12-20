@@ -33,10 +33,13 @@ EXTENDED = {
 }
 
 
-# Longer than the streaming acoustic tail limit. Check the full-layer path
-# with a separate streaming reference from the same K151 on 60edca2.
+# Long replies. The 309-frame case dates to 60edca2. All four hashes
+# were verified on K151 with 1b511bd before extending tail streaming.
 LONG_PLAYBACK = {
     "CHIBIWAV おつかれさま。すこしやすもおね。うん": "6d00a78df9ba91f086de1a396a0536ce7c7d81c7c823574867b18894ecfa39fc",
+    "CHIBIWAV おつかれさま。すこしやすもおね。ありがとう": "a9bee24eb156a0fcd4d721454050d7a83666efced923c0c634cf146f35cbb770",
+    "CHIBIWAV すたっくちゃんだよ。きょおわなにしてあそぼおか": "465e2184f215fe9533cbb0134839e54acc9b46b5a7bfa5228f1f022a9b137f78",
+    "CHIBIWAV おつかれさま。すこしやすもおね。ありがとうね": "5ea02c6db88e6b8d01fe45cf425462affe68140b3a47832e62e99887cbd8f059",
 }
 
 
@@ -60,10 +63,13 @@ def run(port, cmd, expected):
     port.write((cmd + "\n").encode())
     deadline = time.monotonic() + 35
     elapsed = digest = first = lead = volume = None
+    path = "unknown"
     while time.monotonic() < deadline:
         msg = port.readline().strip()
         if msg.startswith((b"ERROR:", b"SPEAKER:queue_empty", b"CHIBI:stopped")):
             raise RuntimeError(msg)
+        if msg in (b"CHIBI:acoustic_stream", b"CHIBI:acoustic"):
+            path = msg.decode().split(":")[1]
         if msg.startswith(b"TEST_VOLUME:"):
             volume = int(msg.split(b":")[1])
             if not 0 <= volume <= 55:
@@ -90,7 +96,7 @@ def run(port, cmd, expected):
                     raise ValueError(f"{cmd} timing check failed: {first=} {elapsed=} {lead=}")
                 # Older firmwares do not report the mixer setting.
                 level = volume if volume is not None else "unknown"
-                return f"volume {level}, queue {first} ms, min lead {lead} ms, total {elapsed}"
+                return f"{path}, volume {level}, queue {first} ms, min lead {lead} ms, total {elapsed}"
             return elapsed
     raise TimeoutError(cmd)
 
