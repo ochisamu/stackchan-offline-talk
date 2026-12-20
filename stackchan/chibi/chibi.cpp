@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 #ifdef ESP_PLATFORM
-#include "dsps_dotprod.h"
+extern "C" void chibi_attention_tile(const float *, const float *, int, int, float *, const float *);
 #include "dsps_fft2r.h"
 #include "esp_heap_caps.h"
 #include "esp_rom_crc.h"
@@ -107,9 +107,43 @@ struct Mapping {
     }
 };
 
+#ifdef ESP_PLATFORM
+// Per-row maxima are properties of the weights, independent of the text.
+// Build this small index once while the verified flash regions are mapped.
+static float *rowPeaks[size(tensors)]{};
+static void preparePeaks() {
+    float row[1024];
+    for (size_t i = 0; i < size(tensors); ++i) {
+        auto &w = tensors[i];
+        if ((w.type != 3 && w.type != 4) || w.width % 32 || w.width > 1024 || w.rows > 1024 ||
+            !strcmp(w.name, "ypos.weight") || strstr(w.name, ".embed.weight") ||
+            strstr(w.name, ".pos.weight") || rowPeaks[i])
+            continue;
+        auto peaks = static_cast<float *>(
+            heap_caps_malloc(w.rows * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!peaks)
+            break;
+        for (int r = 0; r < w.rows; ++r) {
+            w.row(r, row);
+            float peak = 1e-10f;
+            for (int k = 0; k < w.width; k++)
+                peak = max(peak, fabsf(row[k]));
+            peaks[r] = peak;
+        }
+        rowPeaks[i] = peaks;
+        if ((i & 7) == 0)
+            vTaskDelay(1);
+    }
+}
+#endif
 bool verifyWeights() {
     Mapping map;
-    return map.open();
+    if (!map.open())
+        return false;
+#ifdef ESP_PLATFORM
+    preparePeaks();
+#endif
+    return true;
 }
 
 static float half(const uint8_t *p) {
@@ -161,7 +195,7 @@ void Tensor::row(int index, float *out) const {
         }
     }
 }
-static Tensor tensor(const string &name) {
+static const Tensor &tensor(const string &name) {
     for (auto &t : tensors)
         if (name == t.name)
             return t;
@@ -195,7 +229,7 @@ static void *arena;
 static size_t arenaBytes;
 struct Scratch {
     Scratch() {
-        for (size_t bytes : {96u * 1024, 80u * 1024, 48u * 1024, 24u * 1024}) {
+        for (size_t bytes : {96u * 1024, 80u * 1024, 72u * 1024, 64u * 1024, 56u * 1024, 48u * 1024, 32u * 1024, 24u * 1024}) {
             arena = heap_caps_aligned_alloc(16, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
             if (arena) {
                 arenaBytes = bytes;
@@ -273,11 +307,50 @@ static float quantize(const float *a, int16_t *out, int width) {
     }
     return peak * (1.f / 16000.f);
 }
+static inline int16_t rounded(float a) {
+    int r;
+    asm("round.s %0, %1, 0" : "=a"(r) : "f"(a));
+    return int16_t(r);
+}
+
+static void unpackWeights(const Tensor &w, int index, float peak, int16_t *dst) {
+    auto base = data[w.region] + w.offset;
+    const float factor = 16000.f / peak;
+    if (w.type == 4) {
+        auto p = base + index * (w.width / 32) * 20;
+        for (int i = 0; i < w.width; i += 32, p += 20) {
+            float scale = half(p), bias = half(p + 2);
+            for (int j = 0; j < 16; j++) {
+                unsigned v = p[4 + j];
+                dst[i + j] = rounded((bias + scale * (v & 15)) * factor);
+                dst[i + j + 16] = rounded((bias + scale * (v >> 4)) * factor);
+            }
+        }
+        return;
+    }
+    float a = half(base), b = half(base + 2);
+    float da = (half(base + 4) - a) / 255.f, db = (half(base + 6) - b) / 255.f;
+    auto p = base + 8 + index * (w.width / 32) * 14;
+    for (int i = 0; i < w.width; i += 32, p += 14) {
+        const float scale = a + da * p[0], bias = b + db * p[1];
+        int16_t levels[8];
+        for (int j = 0; j < 8; j++)
+            levels[j] = rounded((bias + scale * j) * factor);
+        for (int k = 0; k < 4; k++) {
+            auto q = p + 2 + k * 3;
+            unsigned v = q[0] | (q[1] << 8) | (q[2] << 16);
+#pragma GCC unroll 8
+            for (int j = 0; j < 8; j++)
+                dst[i + k * 8 + j] = levels[(v >> (3 * j)) & 7];
+        }
+    }
+}
 #endif
-static Vec linear(const Vec &x, const string &name) {
+static Vec linear(const Vec &x, const string &name, int begin = 0, int end = 0) {
 
     bool proj = name.ends_with("in_proj");
-    auto w = tensor(name + (proj ? "_weight" : ".weight"));
+    const auto key = name + (proj ? "_weight" : ".weight");
+    const auto &w = tensor(key);
     int n = x.size() / w.width;
     Vec y(n * w.rows), bias(w.rows);
     if (name != "yembed.1")
@@ -301,9 +374,16 @@ static Vec linear(const Vec &x, const string &name) {
                 for (int j = lo; j < hi; ++j)
                     factors[j] = quantize(x.data() + j * w.width, acts + j * w.width, w.width);
             });
+            const auto peaks = rowPeaks[&w - tensors];
             auto decode = [&](int bank, int first, int lo, int hi) {
                 alignas(16) float unpacked[1024];
                 for (int i = lo; i < hi; i++) {
+                    if (peaks) {
+                        const float peak = peaks[first + i];
+                        unpackWeights(w, first + i, peak, rows + (bank * cols + i) * w.width);
+                        scales[bank][i] = peak * (1.f / 16000.f);
+                        continue;
+                    }
                     w.row(first + i, unpacked);
                     scales[bank][i] = quantize(unpacked, rows + (bank * cols + i) * w.width, w.width);
                 }
@@ -327,18 +407,20 @@ static Vec linear(const Vec &x, const string &name) {
                 }
             };
             int bank = 0;
-            for (int first = 0; first < w.rows; first += cols) {
+            if (!end)
+                end = w.rows;
+            for (int first = begin; first < end; first += cols) {
                 if (checkpoint())
                     return y;
-                int count = min(cols, w.rows - first);
-                if (!overlap || first == 0)
+                int count = min(cols, end - first);
+                if (!overlap || first == begin)
                     worker->split(count, [&](int lo, int hi) { decode(bank, first, lo, hi); });
-                if (overlap && first + cols < w.rows) {
+                if (overlap && first + cols < end) {
                     worker->split(2, [&](int lo, int hi) {
                         if (lo == 0)
                             product(bank, first, count);
                         if (hi == 2)
-                            decode(bank ^ 1, first + cols, 0, min(cols, w.rows - first - cols));
+                            decode(bank ^ 1, first + cols, 0, min(cols, end - first - cols));
                     });
                     bank ^= 1;
                 } else
@@ -349,8 +431,10 @@ static Vec linear(const Vec &x, const string &name) {
     }
 #endif
     // Expand a single output row, then reuse it across all input positions.
+    if (!end)
+        end = w.rows;
     alignas(16) float row[1024];
-    for (int i = 0; i < w.rows; ++i) {
+    for (int i = begin; i < end; ++i) {
         if (!(i % 32) && checkpoint())
             break;
         w.row(i, row);
@@ -416,9 +500,9 @@ static inline float softExp(float x) {
 static Vec attention(const Vec &x, const string &name, bool speech, const Vec *memory = nullptr) {
     int d = speech ? 192 : 256, h = d / 4, n = x.size() / d, m = memory ? memory->size() / d : n;
     string input = name + (speech ? ".qkv" : ".in_proj");
-    Vec q = linear(x, input), cross;
+    Vec q = linear(x, input, 0, memory ? d : 0), cross;
     if (memory)
-        cross = linear(*memory, input);
+        cross = linear(*memory, input, d);
     Vec mixed(n * d), scores(m);
     {
         const Vec &kv = memory ? cross : q;
@@ -463,7 +547,60 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
         // so both products can use aligned contiguous dot products in SRAM.
         int stride = (m + 3) & ~3;
         size_t bytes = 2 * stride * h * sizeof(float);
-        if (arena && bytes / 2 <= arenaBytes && m <= maxFrames) {
+        if (arena && bytes / 2 > arenaBytes && m <= maxFrames) {
+            // A long reply can exceed the largest contiguous SRAM block
+            // after ASR. Tile whole dot products so reductions never change.
+            auto tile = static_cast<float *>(arena);
+            const int keysPerTile = arenaBytes / (sizeof(float) * h);
+            const int channelsPerTile = arenaBytes / (sizeof(float) * stride);
+            const float scale = 1.f / sqrtf(float(h));
+            Vec probs(n * stride), inv(n);
+            for (int head = 0; head < d; head += h) {
+                for (int j = 0; j < m; j += keysPerTile) {
+                    if (checkpoint())
+                        return mixed;
+                    int count = min(m - j, keysPerTile);
+                    for (int r = 0; r < count; r++)
+                        memcpy(tile + r * h, kv.data() + (j + r) * 3 * d + d + head, h * sizeof(float));
+                    worker->split(n, [&](int lo, int hi) {
+                        alignas(16) float query[64];
+                        for (int i = lo; i < hi; i++) {
+                            memcpy(query, q.data() + i * 3 * d + head, h * sizeof(float));
+                            chibi_attention_tile(query, tile, h, count, probs.data() + i * stride + j,
+                                                 &scale);
+                        }
+                    });
+                }
+                worker->split(n, [&](int lo, int hi) {
+                    for (int i = lo; i < hi; i++) {
+                        auto row = probs.data() + i * stride;
+                        float peak = *max_element(row, row + m), total = 0;
+                        for (int j = 0; j < m; j++) {
+                            row[j] = softExp(row[j] - peak);
+                            total += row[j];
+                        }
+                        inv[i] = 1.f / total;
+                    }
+                });
+                for (int k = 0; k < h; k += channelsPerTile) {
+                    if (checkpoint())
+                        return mixed;
+                    int count = min(h - k, channelsPerTile);
+                    for (int j = 0; j < stride; j++)
+                        for (int r = 0; r < count; r++)
+                            tile[r * stride + j] = j < m ? kv[j * 3 * d + 2 * d + head + k + r] : 0.f;
+                    worker->split(n, [&](int lo, int hi) {
+                        alignas(16) float row[maxFrames + 4];
+                        for (int i = lo; i < hi; i++) {
+                            memcpy(row, probs.data() + i * stride, stride * sizeof(float));
+                            float factor = inv[i];
+                            chibi_attention_tile(row, tile, stride, count, mixed.data() + i * d + head + k,
+                                                 &factor);
+                        }
+                    });
+                }
+            }
+        } else if (arena && m <= maxFrames) {
             // For long utterances one matrix fits in SRAM. Store the attention
             // probabilities temporarily and reuse the key buffer for values.
             const bool separate = bytes > arenaBytes;
@@ -491,12 +628,9 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                     for (int i = lo; i < hi; ++i) {
                         memcpy(query, q.data() + i * 3 * d + head, h * sizeof(float));
                         float peak = -1e30f;
-                        for (int j = 0; j < m; ++j) {
-                            float dot;
-                            dsps_dotprod_f32_aes3(query, keys + j * h, &dot, h);
-                            weights[j] = dot * attScale;
+                        chibi_attention_tile(query, keys, h, m, weights, &attScale);
+                        for (int j = 0; j < m; ++j)
                             peak = max(peak, weights[j]);
-                        }
                         float total = 0;
                         for (int j = 0; j < m; ++j) {
                             float v = softExp(weights[j] - peak);
@@ -510,11 +644,7 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                             continue;
                         }
                         auto dst = mixed.data() + i * d + head;
-                        for (int k = 0; k < h; ++k) {
-                            float dot;
-                            dsps_dotprod_f32_aes3(weights, values + k * stride, &dot, stride);
-                            dst[k] = dot * inv;
-                        }
+                        chibi_attention_tile(weights, values, stride, h, dst, &inv);
                     }
                 });
                 if (separate) {
@@ -530,11 +660,7 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                             memcpy(weights, saved.data() + i * stride, stride * sizeof(float));
                             float inv = inverse[i];
                             auto dst = mixed.data() + i * d + head;
-                            for (int k = 0; k < h; ++k) {
-                                float dot;
-                                dsps_dotprod_f32_aes3(weights, values + k * stride, &dot, stride);
-                                dst[k] = dot * inv;
-                            }
+                            chibi_attention_tile(weights, values, stride, h, dst, &inv);
                         }
                     });
                 }
@@ -947,113 +1073,130 @@ static float uniform(uint32_t i) {
     z ^= z + ((z ^ (z >> 7)) * (z | 61));
     return ((z ^ (z >> 14)) >> 8) * 0x1p-24f;
 }
-static Vec source(const Vec &f0, bool voiced) {
-    Vec src(f0.size() * 256);
-    if (!voiced) {
-        for (size_t i = 0; i < src.size(); i += 2) {
-            float radius = sqrtf(-2.f * logf(1.f - uniform(i)));
-            float angle = 2 * pi * uniform(i + 1);
-            src[i] = radius * cosf(angle);
-            src[i + 1] = radius * sinf(angle);
-        }
-        return src;
-    }
-    float phase = 0;
-    for (size_t i = 0; i < f0.size(); ++i) {
-        float a = logf(f0[i]), b = logf(f0[min(i + 1, f0.size() - 1)]);
-        for (int j = 0; j < 256; ++j) {
-            float f = expf(a + (b - a) * (j / 256.f));
-            phase += f / sampleRate;
-            phase -= floorf(phase);
-            float angle = 2 * pi * phase;
-            float count = .47f * sampleRate / f, whole = floorf(count);
-            float divisor = 2 * sinf(angle * .5f);
-            float core = fabsf(divisor) < 1e-6f ? whole : sinf((whole + .5f) * angle) / divisor - .5f;
-            src[i * 256 + j] = (core + (count - whole) * cosf((whole + 1) * angle)) * sqrtf(2.f / count);
-        }
-    }
-    return src;
-}
-
-// Overlap-add harmonic and noise sources with the neural cepstral envelopes.
-static void filter(const Spectrum &s, Vec &audio, bool voiced) {
-    const int n = voiced ? 512 : 256, hop = n / 4, steps = 256 / hop, frames = s.f0.size();
-    const auto &coeff = voiced ? s.harmonic : s.noise;
-    const int width = voiced ? 98 : 36;
-    Vec src = source(s.f0, voiced), window(n);
-    bool fast = false;
-    Complex *roots = nullptr;
+struct Band {
+    Vec src, window;
     vector<Complex> fallback;
-#ifdef ESP_PLATFORM
-    if (arena && arenaBytes >= 3 * 768 * sizeof(Complex)) {
-        roots = static_cast<Complex *>(arena) + (voiced ? 0 : 3 * 512);
-        fast = true;
-    }
-#endif
-    if (!fast) {
-        fallback.resize(3 * n);
-        roots = fallback.data();
-    }
-    auto frame = roots + n, cep = frame + n;
-    for (int i = 0; i < n; ++i) {
-        float a = 2 * pi * i / n;
-        roots[i] = {cosf(a), -sinf(a)};
-        window[i] = (1 - roots[i].re) * .5f;
-    }
-#ifdef ESP_PLATFORM
-    if (fast) {
-        auto tw = reinterpret_cast<float *>(roots);
-        dsps_gen_w_r2_fc32(tw, n);
-        dsps_bit_rev_fc32_ansi(tw, n / 2);
-    }
-#endif
-    for (int f = 0; f < frames * steps + 3; ++f) {
-        if (voiced && checkpoint())
+    float phase = 0;
+    int step = 0;
+    void extend(const Vec &f0, bool voiced, size_t limit) {
+        size_t start = src.size() / 256;
+        src.resize(limit * 256);
+        if (!voiced) {
+            for (size_t i = start * 256; i < src.size(); i += 2) {
+                float radius = sqrtf(-2.f * logf(1.f - uniform(i)));
+                float angle = 2 * pi * uniform(i + 1);
+                src[i] = radius * cosf(angle);
+                src[i + 1] = radius * sinf(angle);
+            }
             return;
-        int offset = f * hop - n / 2;
-        for (int j = 0; j < n; ++j) {
-            int k = offset + j;
-            frame[j] = {k >= 0 && k < int(src.size()) ? src[k] * window[j] : 0.f, 0};
         }
-        int sub = min(f, frames * steps - 1);
-        auto row = coeff.data() + sub / steps * width;
-        auto next = coeff.data() + min((sub + 1) / steps, frames - 1) * width;
-        fill(cep, cep + n, Complex{});
-        for (int j = 0; j < width - steps; ++j) {
-            int k = j < 80 ? j : n - 1 - (j - 80);
-            float lifter = !j ? 2.f : 4.f / (4 + min(k, n - k));
-            cep[k].re = lifter * (voiced ? .5f * (row[j] + next[j]) : row[j]);
-        }
-        cep[0].re += row[width - steps + sub % steps];
-        fft(frame, roots, n, fast);
-        fft(cep, roots, n, fast);
-        for (int j = 0; j <= n / 2; ++j) {
-            float mag = expf(clamp(cep[j].re, -14.f, 6.f)), angle = cep[j].im;
-            auto z = frame[j] * Complex{mag * cosf(angle), mag * sinf(angle)};
-            frame[j] = z;
-            if (j && j < n / 2)
-                frame[n - j] = {z.re, -z.im};
-        }
-        fft(frame, roots, n, fast, true);
-        for (int j = 0; j < n; ++j) {
-            int k = offset + j;
-            if (k < 0 || k >= int(audio.size()))
-                continue;
-            float weight = 1.5f;
-            if (k < hop)
-                weight -= window[k + 3 * hop] * window[k + 3 * hop];
-            audio[k] += frame[j].re * window[j] / (n * weight);
+        for (size_t i = start; i < limit; ++i) {
+            float a = logf(f0[i]), b = logf(f0[min(i + 1, f0.size() - 1)]);
+            for (int j = 0; j < 256; ++j) {
+                float f = expf(a + (b - a) * (j / 256.f));
+                phase += f / sampleRate;
+                phase -= floorf(phase);
+                float angle = 2 * pi * phase;
+                float count = .47f * sampleRate / f, whole = floorf(count);
+                float divisor = 2 * sinf(angle * .5f);
+                float core = fabsf(divisor) < 1e-6f ? whole : sinf((whole + .5f) * angle) / divisor - .5f;
+                src[i * 256 + j] =
+                    (core + (count - whole) * cosf((whole + 1) * angle)) * sqrtf(2.f / count);
+            }
         }
     }
-}
+
+    // Overlap-add harmonic and noise sources with the neural cepstral envelopes.
+    void filter(const Spectrum &s, Vec &audio, bool voiced, int ready) {
+        const int n = voiced ? 512 : 256, hop = n / 4, steps = 256 / hop, frames = s.f0.size();
+        const auto &coeff = voiced ? s.harmonic : s.noise;
+        const int width = voiced ? 98 : 36;
+        if (!step) {
+            src.reserve(audio.size());
+            window.resize(n);
+        }
+        // Complete every window touching the requested prefix, including
+        // its right context. Keep the overlapping tail for the following call.
+        int end = ready == frames ? frames * steps + 3 : ready * steps + 2;
+        extend(s.f0, voiced, min(frames, ready + 2));
+        bool fast = false;
+        Complex *roots = nullptr;
+#ifdef ESP_PLATFORM
+        if (arena && arenaBytes >= 3 * 768 * sizeof(Complex)) {
+            roots = static_cast<Complex *>(arena) + (voiced ? 0 : 3 * 512);
+            fast = true;
+        }
+#endif
+        if (!fast) {
+            fallback.resize(3 * n);
+            roots = fallback.data();
+        }
+        auto frame = roots + n, cep = frame + n;
+        if (!step) {
+            for (int i = 0; i < n; ++i) {
+                float a = 2 * pi * i / n;
+                roots[i] = {cosf(a), -sinf(a)};
+                window[i] = (1 - roots[i].re) * .5f;
+            }
+#ifdef ESP_PLATFORM
+            if (fast) {
+                auto tw = reinterpret_cast<float *>(roots);
+                dsps_gen_w_r2_fc32(tw, n);
+                dsps_bit_rev_fc32_ansi(tw, n / 2);
+            }
+#endif
+        }
+        for (; step < end; ++step) {
+            const int f = step;
+            if (voiced && checkpoint())
+                return;
+            int offset = f * hop - n / 2;
+            for (int j = 0; j < n; ++j) {
+                int k = offset + j;
+                frame[j] = {k >= 0 && k < int(src.size()) ? src[k] * window[j] : 0.f, 0};
+            }
+            int sub = min(f, frames * steps - 1);
+            auto row = coeff.data() + sub / steps * width;
+            auto next = coeff.data() + min((sub + 1) / steps, frames - 1) * width;
+            fill(cep, cep + n, Complex{});
+            for (int j = 0; j < width - steps; ++j) {
+                int k = j < 80 ? j : n - 1 - (j - 80);
+                float lifter = !j ? 2.f : 4.f / (4 + min(k, n - k));
+                cep[k].re = lifter * (voiced ? .5f * (row[j] + next[j]) : row[j]);
+            }
+            cep[0].re += row[width - steps + sub % steps];
+            fft(frame, roots, n, fast);
+            fft(cep, roots, n, fast);
+            for (int j = 0; j <= n / 2; ++j) {
+                float mag = expf(clamp(cep[j].re, -14.f, 6.f)), angle = cep[j].im;
+                auto z = frame[j] * Complex{mag * cosf(angle), mag * sinf(angle)};
+                frame[j] = z;
+                if (j && j < n / 2)
+                    frame[n - j] = {z.re, -z.im};
+            }
+            fft(frame, roots, n, fast, true);
+            for (int j = 0; j < n; ++j) {
+                int k = offset + j;
+                if (k < 0 || k >= int(audio.size()))
+                    continue;
+                float weight = 1.5f;
+                if (k < hop)
+                    weight -= window[k + 3 * hop] * window[k + 3 * hop];
+                audio[k] += frame[j].re * window[j] / (n * weight);
+            }
+        }
+    }
+};
 bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progress, const char *caption,
-                float speed) {
+                float speed, Stream stream, void *context) {
     notify = progress;
 
     cancelled = false;
     samples = 0;
 #ifdef ESP_PLATFORM
     Scratch scratch;
+    string pool = "CHIBI_SRAM:" + to_string(arenaBytes);
+    checkpoint(pool.c_str());
     unique_ptr<float, decltype(&free)> phases(
         static_cast<float *>(
             heap_caps_malloc(maxFrames * 48 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
@@ -1081,35 +1224,65 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     if (!predict(input, spec, speed))
         return false;
     Vec audio(spec.f0.size() * 256);
+    Band harmonic, hiss;
 #ifdef ESP_PLATFORM
     Vec noise(audio.size());
-    worker->split(2, [&](int lo, int hi) {
-        for (int i = lo; i < hi; ++i)
-            filter(spec, i ? noise : audio, i == 0);
-    });
-    add(audio, noise);
-#else
-    filter(spec, audio, true);
-    if (cancelled)
-        return false;
-    filter(spec, audio, false);
 #endif
-    if (cancelled)
-        return false;
-    float peak = 0;
+    float peak = 0, gain = 30000.f;
+    const int frames = spec.f0.size();
+    const int chunk = stream ? 6 : max(1, frames);
+    size_t combined = 0, emitted = 0;
     auto rise = [](float t) { return .5f - .5f * cosf(pi * clamp(t - 1, 0.f, 1.f)); };
-    for (size_t i = 0; i < audio.size(); ++i) {
-        float &v = audio[i];
-        if (!isfinite(v))
+    for (int f = 0; f < frames; f += chunk) {
+        const int ready = min(frames, f + chunk);
+        const bool last = ready == frames;
+#ifdef ESP_PLATFORM
+        worker->split(2, [&](int lo, int hi) {
+            if (!lo)
+                harmonic.filter(spec, audio, true, ready);
+            if (hi == 2)
+                hiss.filter(spec, noise, false, ready);
+        });
+#else
+        harmonic.filter(spec, audio, true, ready);
+        if (!cancelled)
+            hiss.filter(spec, audio, false, ready);
+#endif
+        if (cancelled)
             return false;
-        if (i < 128u * spec.lead || audio.size() - i < 128u * spec.trail)
-            v *= rise(i / (64.f * spec.lead)) * rise((audio.size() - i) / (64.f * spec.trail));
-        peak = max(peak, fabsf(v));
+        const size_t valid = ready * 256;
+        for (size_t i = combined; i < valid; ++i) {
+            float &v = audio[i];
+#ifdef ESP_PLATFORM
+            v += noise[i];
+#endif
+            if (!isfinite(v))
+                return false;
+            if (i < 128u * spec.lead || audio.size() - i < 128u * spec.trail)
+                v *= rise(i / (64.f * spec.lead)) * rise((audio.size() - i) / (64.f * spec.trail));
+            peak = max(peak, fabsf(v));
+        }
+        // Hold back 21 ms already covered by the previous peak calculation.
+        // A later louder syllable can lower the gain smoothly before it starts.
+        constexpr size_t lookahead = 512;
+        size_t until = last ? valid : valid - lookahead;
+        float target = 30000.f / max(1.f, peak);
+        for (size_t i = emitted; i < until; ++i) {
+            float level = target;
+            if (i < combined && target < gain)
+                level += (gain - target) * (float(combined - i) / lookahead);
+            pcm[i] = lrintf(audio[i] * level);
+        }
+        combined = valid;
+        emitted = until;
+        gain = target;
+        if (last && peak < .001f)
+            return false;
+        if (stream && !stream(context, emitted, last))
+            return false;
     }
-    if (peak < .001f)
+    if (!frames)
         return false;
-    for (size_t i = 0; i < audio.size(); ++i)
-        pcm[i] = lrintf(audio[i] * (30000.f / max(1.f, peak)));
     samples = audio.size();
     return true;
 }

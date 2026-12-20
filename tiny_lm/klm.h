@@ -8,6 +8,8 @@ klm *klm_open(const void *blob, size_t bytes);
 void klm_close(klm *m);
 void klm_reset(klm *m);
 int klm_encode(const klm *m, const char *text, int *ids, int capacity);
+/* Consume a prompt token without predicting. Use klm_step on the last one. */
+int klm_prefill_token(klm *m, int token);
 int klm_step(klm *m, int token, float *logits); /* next token or negative error */
 int klm_append(const klm *m, int token, char *out, size_t capacity);
 /* Orthographic kana punctuation -> sanoTTS pause marks, not full Japanese G2P. */

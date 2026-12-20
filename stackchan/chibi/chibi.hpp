@@ -4,8 +4,10 @@
 namespace chibi {
 bool verifyWeights();
 using Progress = bool (*)(const char *);
+// PCM up to "ready" is immutable until the caller releases the buffer.
+using Stream = bool (*)(void *context, size_t ready, bool last);
 bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progress,
-                const char *caption = nullptr, float speed = 1.f);
+                const char *caption = nullptr, float speed = 1.f, Stream stream = nullptr, void *context = nullptr);
 constexpr int maxFrames = 380;
 constexpr int sampleRate = 24000;
 } // namespace chibi

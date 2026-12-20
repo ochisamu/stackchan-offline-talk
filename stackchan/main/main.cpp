@@ -452,6 +452,65 @@ void reportModelHash() {
     logText(line);
 }
 constexpr char demoText[] = "今日はいい天気だね。";
+struct ChibiPlayback {
+    const int16_t *pcm;
+    int64_t start;
+    bool conversation;
+    size_t queued = 0;
+    int64_t playAt = 0;
+    int64_t lastPaint = 0;
+    bool opened = false, failed = false, stopped = false;
+    int64_t minLead = INT64_MAX;
+
+    bool pump(size_t ready, bool last) {
+        // Give the mixer time for servo I/O and a full-screen repaint.
+        if (!last && ready < (conversation ? 9600u : 7000u)) return true;
+        if (!opened) {
+            if (!M5.Speaker.begin()) return false;
+            opened = true;
+            M5.Speaker.setVolume(controls.levels[controls.volume]);
+            screen::show(State::Speaking, "お話し中");
+        }
+        do {
+            const auto now = esp_timer_get_time();
+            pollPowerButton();
+            if (head.released(now)) { stopped = true; return false; }
+            if (playAt && now - playAt > 7000000) return false;
+            size_t slots = M5.Speaker.isPlaying(0);
+            const auto remaining = playAt + int64_t(queued) * 1000000LL / chibi::sampleRate - now;
+            if (slots < 2 && queued < ready &&
+                (last || ready - queued >= 4096 || remaining < 145000)) {
+                if (queued) {
+                    minLead = std::min<int64_t>(minLead, remaining);
+                    if (!slots) logText("SPEAKER:queue_empty\n");
+                }
+                if (!M5.Speaker.playRaw(pcm + queued, ready - queued, chibi::sampleRate, false, 1, 0)) return false;
+                if (!queued) {
+                    playAt = esp_timer_get_time();
+                    logDuration("CHIBI_FIRST_QUEUE_MS", start);
+                    if (conversation) neck.nod();
+                }
+                queued = ready;
+            }
+            if (conversation) neck.tick();
+            if (now - lastPaint >= 185000 && now >= playAt && remaining > 210000) {
+                size_t at = std::min(ready, size_t((now - playAt) * chibi::sampleRate / 1000000));
+                screen::tick(speechLevel(pcm + at, std::min(ready - at, size_t(600))));
+                lastPaint = now;
+            }
+            if (!last || queued == ready) return true;
+            vTaskDelay(pdMS_TO_TICKS(5));
+        } while (true);
+    }
+
+    static bool push(void *context, size_t ready, bool last) {
+        auto &self = *static_cast<ChibiPlayback *>(context);
+        if (self.pump(ready, last)) return true;
+        self.failed = !self.stopped;
+        return false;
+    }
+};
+
 void tryChibi(const char *text, bool exportAudio, bool silent,const char *display) {
     const bool conversation = display != nullptr;
     if(!conversation && !std::strcmp(text,demoText)) {
@@ -483,10 +542,18 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
             if (!std::strncmp(stage, "YOMI:", 5))
                 screen::show(State::Rendering, "声をつくっています");
         }
-        if (esp_timer_get_time() - screen::painted >= 1750000) screen::tick();
+        if (screen::state != State::Speaking && esp_timer_get_time() - screen::painted >= 1750000) screen::tick();
         return !head.released(esp_timer_get_time());
     };
-    bool rendered = pcm && chibi::synthesize(text, pcm.get(), samples, progress, display, conversation && controls.speed == 0 ? .93f : 1.f);
+    ChibiPlayback playback{pcm.get(), start, conversation};
+    bool rendered = pcm && chibi::synthesize(text, pcm.get(), samples, progress, display,
+        conversation && controls.speed == 0 ? .93f : 1.f, silent ? nullptr : ChibiPlayback::push, &playback);
+    stopped = playback.stopped;
+    if (!rendered && playback.opened) {
+        M5.Speaker.stop(0);
+        M5.Speaker.end();
+        if (!playback.failed) stopped = true;
+    }
     if (monitoring) {
         size_t minimum = heap_caps_get_minimum_free_size(external);
         heap_caps_monitor_local_minimum_free_size_stop();
@@ -494,18 +561,20 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
         std::snprintf(stats, sizeof stats, "CHIBI_PSRAM:before=%zu min_free=%zu samples=%zu\n", initial, minimum, samples);
         logText(stats);
     }
-    if (!rendered) {
-        retry("CHIBI", "読み上げを中止しました");
+    if (!rendered && !stopped) {
+        if (playback.failed) retry("SPEAKER", "再生できませんでした");
+        else retry("CHIBI", "読み上げを中止しました");
         return;
     }
-    logDuration("CHIBI_SYNTH_MS", start);
-    if (!silent) {
-        if (!M5.Speaker.begin()) { retry("SPEAKER", "音声を準備できませんでした"); return; }
-        M5.Speaker.setVolume(controls.levels[controls.volume]);
-        screen::show(State::Speaking, "お話し中");
-        const auto playAt = esp_timer_get_time();
-        bool ok = M5.Speaker.playRaw(pcm.get(), samples, chibi::sampleRate, false, 1, 0);
-        if (ok) { logDuration("CHIBI_FIRST_QUEUE_MS",start); if (conversation) neck.nod(); }
+    if (rendered) logDuration("CHIBI_SYNTH_MS", start);
+    if (rendered && !silent) {
+        auto playAt = playback.playAt;
+        bool ok = true;
+        if (playback.minLead != INT64_MAX) {
+            char buf[64];
+            std::snprintf(buf,sizeof buf,"CHIBI_MIN_LEAD_MS:%d\n",int(playback.minLead/1000));
+            logText(buf);
+        }
         while (ok && M5.Speaker.isPlaying(0)) {
             if(conversation) neck.tick();
             pollPowerButton();
@@ -560,6 +629,7 @@ void command(const char *s) {
     }
     else if (!std::strncmp(s, "CHIBIBENCH ", 11)) tryChibi(s + 11, true, true);
     else if (!std::strcmp(s, "CHIBIBENCH")) tryChibi(demoText, true, true);
+    else if (!std::strncmp(s, "CHIBIWAV ", 9)) tryChibi(s + 9, true);
     else if (!std::strcmp(s, "CHIBIWAV")) tryChibi(demoText, true);
     else if (!std::strcmp(s, "CHIBI")) tryChibi(demoText);
     else if (!std::strncmp(s, "CHIBI ", 6)) tryChibi(s + 6);

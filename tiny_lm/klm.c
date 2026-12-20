@@ -185,7 +185,7 @@ static void linear(klm *m,float *out,const float *in,const Matrix *w) {
     }
     for(int o=0;o<w->rows;o++)out[o]=(float)dot(w->w+(size_t)o*w->cols,m->quant,w->cols)*scale*w->scale[o];
 }
-int klm_step(klm *m,int token,float *logits) {
+static int step(klm *m,int token,float *logits,int prefix) {
     if(!m || token<0 || token>=V || m->position>=T)return -1;
     int p=m->position;
     for(int i=0;i<D;i++)m->x[i]=m->emb.w[token*D+i]*m->emb.scale[token]+m->pos[p*D+i];
@@ -193,6 +193,9 @@ int klm_step(klm *m,int token,float *logits) {
         Block *b=&m->block[l];norm(m->z,m->x,b->n1);linear(m,m->qkv,m->z,&b->qkv);
         float *k=m->kv+(size_t)(2*l)*T*D,*v=k+T*D;
         memcpy(k+p*D,m->qkv+D,D*4);memcpy(v+p*D,m->qkv+2*D,D*4);
+        /* Earlier prompt positions only contribute KV to future tokens.
+           Once the last layer has stored them its output is dead. */
+        if(prefix && l==L-1) {m->position++;return 0;}
         for(int h=0;h<H;h++) {
             float max=-INFINITY;
             for(int t=0;t<=p;t++) {
@@ -221,6 +224,8 @@ int klm_step(klm *m,int token,float *logits) {
     }
     return best;
 }
+int klm_step(klm *m,int token,float *logits) {return step(m,token,logits,0);}
+int klm_prefill_token(klm *m,int token) {return step(m,token,NULL,1);}
 int klm_encode(const klm *m,const char *text,int *ids,int capacity) {
     if(!m || !text || !ids || capacity<3)return -1;
     const unsigned char *p=(const unsigned char*)text;int n=0;ids[n++]=1;

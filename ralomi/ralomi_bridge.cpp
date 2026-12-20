@@ -71,6 +71,12 @@ extern "C" void ralomi_close(void) {
     states.shrink_to_fit();
     model.reset();
     features = logits = nullptr;
+#ifdef STACKCHAN_MORA_BEAM
+    // Release per-turn strings too. A small live allocation in the middle
+    // of the old decoder heap can prevent a contiguous TTS scratch block.
+    beam = MoraBeam{};
+    std::string{}.swap(text);
+#endif
 }
 extern "C" bool ralomi_open(void) {
     ralomi_close();
@@ -81,6 +87,8 @@ extern "C" bool ralomi_open(void) {
     char magic[8];
     if (esp_partition_read(part, 0, magic, sizeof(magic)) != ESP_OK ||
         std::memcmp(magic, "EDL2", 4)) return false;
+    // Allocate the persistent FFT tables before the transient model.
+    ralomi::features_init();
     model.reset(new dl::Model("stt", fbs::MODEL_LOCATION_IN_FLASH_PARTITION));
     const auto &inputs = model->get_inputs();
     const auto &outputs = model->get_outputs();
@@ -108,7 +116,6 @@ extern "C" bool ralomi_open(void) {
             std::vector<uint8_t>(tensor->get_size() * tensor->get_dtype_bytes(), 0)});
     }
     if (states.size() != 8) { ralomi_close(); return false; }
-    ralomi::features_init();
     text.clear();
 #ifdef STACKCHAN_MORA_BEAM
     beam.reset();

@@ -10,6 +10,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+static bool copy_model(const esp_partition_t *p,void *dest,size_t bytes) {
+    const void *src=NULL;
+    esp_partition_mmap_handle_t handle;
+    if(esp_partition_mmap(p,0,bytes,ESP_PARTITION_MMAP_DATA,&src,&handle)!=ESP_OK)
+        return esp_partition_read(p,0,dest,bytes)==ESP_OK;
+    memcpy(dest,src,bytes);
+    esp_partition_munmap(handle);
+    return true;
+}
+
 bool lm_bridge_reply(const char *question,char *answer,size_t capacity,void (*send)(const char *)) {
     const esp_partition_t *p=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,0x43,"tiny_lm");
     uint32_t header[12];void *blob=NULL;klm *m=NULL;bool ok=false;
@@ -27,14 +37,14 @@ bool lm_bridge_reply(const char *question,char *answer,size_t capacity,void (*se
     }
     if(klm_kernel_selftest()) {send("ERROR:LM_KERNEL\n");goto done;}
     blob=heap_caps_aligned_alloc(16,(header[2]+15)&~15u,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!blob || esp_partition_read(p,0,blob,header[2])!=ESP_OK || !(m=klm_open(blob,header[2]))) {
+    if(!blob || !copy_model(p,blob,header[2]) || !(m=klm_open(blob,header[2]))) {
         send("ERROR:LM_LOAD\n");goto done;
     }
     int64_t loaded=esp_timer_get_time();uint32_t during=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     n=klm_encode(m,question,ids,82);
     if(n<0) {send("ERROR:LM_INPUT_USE_KANA_MAX80\n");goto done;}
     send("LM_RUNNING:ON_ESP32_EXPERIMENTAL\n");
-    for(int i=0;i<n;i++) {token=klm_step(m,ids[i],NULL);if(token<0)break;vTaskDelay(1);}
+    for(int i=0;i<n;i++) {token=i+1<n ? klm_prefill_token(m,ids[i]) : klm_step(m,ids[i],NULL);if(token<0)break;vTaskDelay(1);}
     int64_t first=esp_timer_get_time();
     while(token>=0 && token!=3 && count<40) {
         if(klm_append(m,token,answer,capacity)) {token=-1;break;}

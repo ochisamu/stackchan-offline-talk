@@ -1,4 +1,4 @@
-"""Run the silent USB benchmark against the accepted Kohaku PCM, without replaying it."""
+"""Compare K151 synthesis with the accepted Kohaku PCM. Silent unless --play is given."""
 
 import argparse
 import hashlib
@@ -15,11 +15,15 @@ CASES = {
 def run(port, cmd, expected):
     port.write((cmd + "\n").encode())
     deadline = time.monotonic() + 35
-    elapsed = digest = None
+    elapsed = digest = first = lead = None
     while time.monotonic() < deadline:
         msg = port.readline().strip()
-        if msg.startswith(b"ERROR:"):
+        if msg.startswith((b"ERROR:", b"SPEAKER:queue_empty", b"CHIBI:stopped")):
             raise RuntimeError(msg)
+        if msg.startswith(b"CHIBI_FIRST_QUEUE_MS:"):
+            first = int(msg.split(b":")[1])
+        if msg.startswith(b"CHIBI_MIN_LEAD_MS:"):
+            lead = int(msg.split(b":")[1])
         if msg.startswith(b"CHIBI_SYNTH_MS:"):
             elapsed = int(msg.split(b":")[1])
         if msg.startswith(b"CHIBI_PCM:"):
@@ -33,6 +37,10 @@ def run(port, cmd, expected):
         if msg == b"CHIBI:done":
             if digest != expected or elapsed is None:
                 raise ValueError(f"{cmd} unexpected output {digest}, time {elapsed}")
+            if cmd.startswith("CHIBIWAV"):
+                if first is None or first >= elapsed or lead is None or lead <= 0:
+                    raise ValueError(f"{cmd} timing check failed: {first=} {elapsed=} {lead=}")
+                return f"queue {first} ms, min lead {lead} ms, total {elapsed}"
             return elapsed
     raise TimeoutError(cmd)
 
@@ -41,6 +49,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port")
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--play", action="store_true", help="Play on the device and check streaming")
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("repeat must be positive")
@@ -52,6 +61,8 @@ def main():
             raise RuntimeError("Expected a K151 running the Kohaku chibi firmware")
         for i in range(args.repeat):
             for cmd, expected in CASES.items():
+                if args.play:
+                    cmd = cmd.replace("CHIBIBENCH", "CHIBIWAV")
                 print(i + 1, cmd, run(port, cmd, expected), "ms, PCM OK", flush=True)
 
 
