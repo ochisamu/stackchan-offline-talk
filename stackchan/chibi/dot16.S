@@ -394,3 +394,139 @@ chibi_peak:
     movt.s f0,f2,b0
     rfr a2,f0
     retw.n
+
+// Zip two rows in pairs of floats. The first half holds lanes 0,1 of
+// each group of four, and the second holds lanes 2,3. a5 = width/4.
+    .align 4
+    .global chibi_zip
+    .type chibi_zip,@function
+chibi_zip:
+    entry a1,16
+    addx8 a6,a5,a2
+    addx8 a6,a5,a6
+    loopnez a5,.LzipEnd
+        ee.ldf.128.ip f3,f2,f1,f0,a3,16
+        ee.ldf.128.ip f7,f6,f5,f4,a4,16
+        ee.stf.128.ip f5,f4,f1,f0,a2,16
+        ee.stf.128.ip f7,f6,f3,f2,a6,16
+.LzipEnd:
+    retw.n
+
+// Two queries A,B by two columns C,D. Each pass streams two of the
+// original four lanes for AC, AD, BC and BD. Each float loaded serves
+// two products, with the original order within every accumulator.
+    .macro outer2 op
+        ee.ldf.128.ip f11,f10,f9,f8,a8,16
+        ee.ldf.128.ip f15,f14,f13,f12,a3,16
+        \op f0,f8,f12
+        \op f1,f9,f13
+        \op f2,f8,f14
+        \op f3,f9,f15
+        \op f4,f10,f12
+        \op f5,f11,f13
+        \op f6,f10,f14
+        \op f7,f11,f15
+    .endm
+
+// a2: zipped queries, a3: zipped columns, a4: width/4, a5: column pairs,
+// a6: pointers to the two output rows, a7: two post-reduction scales.
+    .align 4
+    .global chibi_dot2x2
+    .type chibi_dot2x2,@function
+chibi_dot2x2:
+    entry a1,32
+    l32i.n a9,a6,0
+    l32i.n a10,a6,4
+    addi.n a4,a4,-1
+.Lquad:
+    mov.n a8,a2
+    mov.n a11,a1
+    outer2 mul.s
+    loopnez a4,.LfirstHalf
+        outer2 madd.s
+.LfirstHalf:
+    add.s f0,f0,f1
+    add.s f2,f2,f3
+    add.s f4,f4,f5
+    add.s f6,f6,f7
+    ee.stf.128.ip f6,f4,f2,f0,a11,0
+    outer2 mul.s
+    loopnez a4,.LsecondHalf
+        outer2 madd.s
+.LsecondHalf:
+    ee.ldf.128.ip f11,f10,f9,f8,a11,0
+    add.s f8,f8,f0
+    add.s f9,f9,f2
+    add.s f10,f10,f4
+    add.s f11,f11,f6
+    lsi f12,a7,0
+    add.s f8,f8,f1
+    add.s f9,f9,f3
+    add.s f10,f10,f5
+    add.s f11,f11,f7
+    lsi f13,a7,4
+    mul.s f8,f8,f12
+    mul.s f9,f9,f12
+    mul.s f10,f10,f13
+    mul.s f11,f11,f13
+    addi.n a5,a5,-1
+    ssi f8,a9,0
+    ssi f9,a9,4
+    ssi f10,a10,0
+    ssi f11,a10,4
+    addi.n a9,a9,8
+    addi.n a10,a10,8
+    bnez a5,.Lquad
+    retw.n
+
+// Transpose and zip a pair of 48-channel value rows directly into SRAM.
+// a2: first output, a3/a4: inputs, a5: byte stride between column pairs.
+    .align 4
+    .global chibi_zip_values48
+    .type chibi_zip_values48,@function
+chibi_zip_values48:
+    entry a1,16
+    movi.n a6,12
+    loopnez a6,.LvaluesEnd
+        ee.ldf.128.ip f3,f2,f1,f0,a3,16
+        ee.ldf.128.ip f7,f6,f5,f4,a4,16
+        ee.stf.128.xp f5,f1,f4,f0,a2,a5
+        ee.stf.128.xp f7,f3,f6,f2,a2,a5
+.LvaluesEnd:
+    retw.n
+
+// Rotate two 48-wide rows directly into the layout consumed by outer2.
+// a2: destination, a3/a4: rows, a5/a6: corresponding phase vectors.
+    .align 4
+    .global chibi_rotate_pair48
+    .type chibi_rotate_pair48,@function
+chibi_rotate_pair48:
+    entry a1,16
+    movi.n a7,12
+    addi a8,a2,96
+    addi a8,a8,96
+    loopnez a7,.LrotPairEnd
+        ee.ldf.128.ip f3,f2,f1,f0,a3,16
+        ee.ldf.128.ip f7,f6,f5,f4,a5,16
+        mul.s f8,f0,f4
+        mul.s f9,f1,f4
+        mul.s f10,f2,f6
+        mul.s f11,f3,f6
+        msub.s f8,f1,f5
+        madd.s f9,f0,f5
+        msub.s f10,f3,f7
+        madd.s f11,f2,f7
+        ee.ldf.128.ip f3,f2,f1,f0,a4,16
+        ee.ldf.128.ip f7,f6,f5,f4,a6,16
+        mul.s f12,f0,f4
+        mul.s f13,f1,f4
+        mul.s f14,f2,f6
+        mul.s f15,f3,f6
+        msub.s f12,f1,f5
+        madd.s f13,f0,f5
+        msub.s f14,f3,f7
+        madd.s f15,f2,f7
+        ee.stf.128.ip f13,f12,f9,f8,a2,16
+        ee.stf.128.ip f15,f14,f11,f10,a8,16
+.LrotPairEnd:
+    retw.n

@@ -16,9 +16,14 @@ extern "C" uint32_t chibi_peak(const float *, int);
 extern "C" void chibi_rotate48(float *, const float *, const float *);
 extern "C" void chibi_softmax(float *, int, float *, const float *);
 extern "C" void chibi_attention_tile(const float *, const float *, int, int, float *, const float *);
+extern "C" void chibi_zip(float *, const float *, const float *, int);
+extern "C" void chibi_dot2x2(const float *, const float *, int, int, float *const *, const float *);
+extern "C" void chibi_zip_values48(float *, const float *, const float *, int);
+extern "C" void chibi_rotate_pair48(float *, const float *, const float *, const float *, const float *);
 #include "dsps_fft2r.h"
 #include "row_transfer.hpp"
 #include "tile_layout.hpp"
+#include "attention_layout.hpp"
 #include "esp_heap_caps.h"
 #include "esp_rom_crc.h"
 #include "esp_timer.h"
@@ -996,6 +1001,13 @@ static float softmaxWeights(float *row, int count, float peak) {
     chibi_softmax(row, (count + 1) / 2, &peak, constants);
     return 1.f / peak;
 }
+static float normalizeScores(float *row, int m) {
+    const int whole = m & ~3;
+    float peak = whole ? fromBits(chibi_peak(row, whole / 4)) : -1e30f;
+    for (int j = whole; j < m; ++j)
+        peak = max(peak, row[j]);
+    return softmaxWeights(row, m, peak);
+}
 #endif
 static Vec attention(const Vec &x, const string &name, bool speech, const Vec *memory = nullptr,
                      Vec *residual = nullptr, const SpeechRows *prep = nullptr,
@@ -1129,14 +1141,17 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
             const int phaseStart = (m - localRows) / 2;
             if (localRows)
                 memcpy(local, phaseTable + phaseStart * h, localRows * h * sizeof(float));
+            auto phaseAt = [&](int pos) {
+                const int idx = pos - phaseStart;
+                return unsigned(idx) < unsigned(localRows) ? local + idx * h : phaseTable + pos * h;
+            };
             // Rotate on the way into SRAM, avoiding a PSRAM round trip for Q and K.
             auto pack = [&](float *dst, const float *src, int pos) {
                 if (!packRotary) {
                     memcpy(dst, src, h * sizeof(float));
                     return;
                 }
-                const int idx = pos - phaseStart;
-                const float *phase = unsigned(idx) < unsigned(localRows) ? local + idx * h : phaseTable + pos * h;
+                const float *phase = phaseAt(pos);
                 if (h == 48 && ((uintptr_t(dst) | uintptr_t(src) | uintptr_t(phase)) & 15) == 0) {
                     chibi_rotate48(dst, src, phase);
                     return;
@@ -1149,7 +1164,62 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                 }
             };
             const float attScale = 1.f / sqrtf(float(h));
+            // Both padded banks must fit. Keep the split-bank and small
+            // input paths below for fragmented SRAM and unaligned rows.
+            const bool paired = packRotary && h == 48 && room >= stride && m >= 64 && n >= 8 &&
+                                ((uintptr_t(q.data()) | uintptr_t(kv.data())) & 15) == 0;
             for (int head = 0; head < d; head += h) {
+                if (paired) {
+                    static_assert(maxFrames % 4 == 0);
+                    const float scales[2] = {attScale, attScale};
+                    worker->split((m + 1) / 2, [&](int lo, int hi) {
+                        for (int r = lo; r < hi; ++r) {
+                            const int j = 2 * r;
+                            const int next = min(j + 1, m - 1);
+                            auto a = kv.data() + j * 3 * d + d + head;
+                            auto b = kv.data() + next * 3 * d + d + head;
+                            chibi_rotate_pair48(keys + j * h, a, b, phaseAt(j), phaseAt(next));
+                            // Store two consecutive time steps for each channel pair.
+                            auto v = values + pairedOffset(j, stride);
+                            chibi_zip_values48(v, a + d, b + d, stride * 2 * sizeof(float));
+                        }
+                    });
+                    // The value product includes all padded lanes, even on odd tails.
+                    if (m & 3)
+                        for (int k = 0; k < h; k += 2)
+                            for (int j = m; j < stride; ++j) {
+                                const int idx = k * stride + pairedOffset(j, stride);
+                                values[idx] = values[idx + 2] = 0;
+                            }
+                    if (checkpoint())
+                        return Vec(mixed.size(), 0.f);
+                    worker->split((n + 1) / 2, [&](int lo, int hi) {
+                        alignas(16) float weights[2][maxFrames], zipped[2 * maxFrames];
+                        for (int r = lo; r < hi; ++r) {
+                            const int i = r * 2;
+                            // Repeat a final unpaired query. Both results then write
+                            // identical bits to the same destination in this worker.
+                            const int second = min(i + 1, n - 1);
+                            const auto src = q.data() + head;
+                            chibi_rotate_pair48(zipped, src + (i + offset) * 3 * d,
+                                                src + (second + offset) * 3 * d,
+                                                phaseAt(i + offset), phaseAt(second + offset));
+                            float *out[2] = {weights[0], weights[1]};
+                            chibi_dot2x2(zipped, keys, 12, (m + 1) / 2, out, scales);
+                            float inv[2];
+                            for (int t = 0; t < 2; ++t) {
+                                auto row = weights[t];
+                                inv[t] = normalizeScores(row, m);
+                                for (int j = m; j < stride; ++j)
+                                    row[j] = 0;
+                            }
+                            chibi_zip(zipped, weights[0], weights[1], stride / 4);
+                            float *dst[2] = {mixed.data() + i * d + head, mixed.data() + second * d + head};
+                            chibi_dot2x2(zipped, values, stride / 4, 24, dst, inv);
+                        }
+                    });
+                    continue;
+                }
                 worker->split(m, [&](int lo, int hi) {
                     for (int j = lo; j < hi; ++j) {
                         auto src = kv.data() + j * 3 * d + d + head;
@@ -1172,17 +1242,11 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                     alignas(16) float weights[maxFrames + 4]{}, query[64];
                     for (int i = lo; i < hi; ++i) {
                         pack(query, q.data() + (i + offset) * 3 * d + head, i + offset);
-                        float peak = -1e30f;
                         if (first)
                             chibi_attention_tile(query, keys, h, first, weights, &attScale);
                         if (tail)
                             chibi_attention_tile(query, tail.get(), h, extra, weights + first, &attScale);
-                        const int whole = m & ~3;
-                        if (whole)
-                            peak = fromBits(chibi_peak(weights, whole / 4));
-                        for (int j = whole; j < m; ++j)
-                            peak = max(peak, weights[j]);
-                        const float inv = softmaxWeights(weights, m, peak);
+                        const float inv = normalizeScores(weights, m);
                         if (separate) {
                             memcpy(saved.data() + i * stride, weights, stride * sizeof(float));
                             inverse[i] = inv;
