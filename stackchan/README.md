@@ -1,3 +1,5 @@
+> このブランチでは [chibiの実験手順と容量制限](chibi/README.md) も確認してください。追加の重みを5か所に書き込みます。
+
 # StackChan のオフライン日本語会話
 
 M5Stack StackChan K151 の内蔵マイクで話し終わりを検出し、Ralomiでかなに変換し、端末内の知識または日本語の小型言語モデルで返答を作ります。sanoTTS-jp が本体スピーカーで読み上げます。推論はすべて ESP32-S3 上で動き、USBを外しても電池で使えます。
@@ -52,6 +54,7 @@ ESP-IDF 5.5.4を有効にし、リポジトリのルートで以下を実行し�
 
 ```sh
 python3 tools/fetch_ralomi.py
+python3 stackchan/chibi/prepare.py
 idf.py -C stackchan -B "$PWD/.cache/build" build
 ```
 
@@ -61,7 +64,7 @@ K151用に16 MiBのフラッシュとQuad PSRAMを設定しています。USBポ
 | --- | --- |
 | `0x000000` | `.cache/build/bootloader/bootloader.bin` |
 | `0x008000` | `.cache/build/partition_table/partition-table.bin` |
-| `0x010000` | `.cache/build/stackchan_offline_voice.bin` |
+| `0x010000` | `.cache/build/stackchan_offline_voice.bin`（このブランチでは最大2 MiB） |
 | `0x410000` | `.cache/ralomi/esp32s3/ralomi_w16a16_stream100.espdl` |
 | `0x910000` | [コハク音声モデルと再現手順](voice/kohaku/README.md)。従来の声は [tts-v4.bin](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/REPRODUCE.md) |
 | `0xA10000` | 任意の検証音声。リトルエンディアンのサンプル数 uint32 ＋ 16 kHz mono float32（1～5秒） |

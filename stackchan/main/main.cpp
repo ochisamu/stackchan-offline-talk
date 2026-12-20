@@ -9,6 +9,7 @@
 #include "freertos/task.h"
 #include "ralomi_bridge.h"
 #include "speech.h"
+#include "chibi.hpp"
 extern "C" {
 #include "klm.h"
 #include "lm_bridge.h"
@@ -442,6 +443,77 @@ void reportModelHash() {
     std::snprintf(line + pos, sizeof(line) - pos, "\n");
     logText(line);
 }
+constexpr char demoText[] = "今日はいい天気だね。";
+void tryChibi(const char *text, bool exportAudio = false) {
+    wakeForInput();
+    head.reset();
+    followups = 0;
+    screen::caption(text);
+    screen::show(State::Thinking, "読みを調べています");
+    size_t initial = heap_caps_get_free_size(external);
+    bool monitoring = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
+    auto pcm = allocate<int16_t>(chibi::maxFrames * 256);
+    size_t samples = 0;
+    int64_t start = esp_timer_get_time();
+    bool stopped = false;
+    logText("CHIBI:start\n");
+    auto progress = [](const char *stage) {
+        pollPowerButton();
+        if (stage) {
+            logText(stage);
+            logText("\n");
+            if (!std::strncmp(stage, "YOMI:", 5))
+                screen::show(State::Rendering, "声をつくっています");
+        }
+        screen::tick();
+        return !head.released(esp_timer_get_time());
+    };
+    bool rendered = pcm && chibi::synthesize(text, pcm.get(), samples, progress);
+    if (monitoring) {
+        size_t minimum = heap_caps_get_minimum_free_size(external);
+        heap_caps_monitor_local_minimum_free_size_stop();
+        char stats[96];
+        std::snprintf(stats, sizeof stats, "CHIBI_PSRAM:before=%zu min_free=%zu samples=%zu\n", initial, minimum, samples);
+        logText(stats);
+    }
+    if (!rendered) {
+        retry("CHIBI", "読み上げを中止しました");
+        return;
+    }
+    logDuration("CHIBI_SYNTH_MS", start);
+    if (!M5.Speaker.begin()) { retry("SPEAKER", "音声を準備できませんでした"); return; }
+    M5.Speaker.setVolume(controls.levels[controls.volume]);
+    screen::show(State::Speaking, "お話し中");
+    const auto playAt = esp_timer_get_time();
+    bool ok = M5.Speaker.playRaw(pcm.get(), samples, chibi::sampleRate, false, 1, 0);
+    while (ok && M5.Speaker.isPlaying(0)) {
+        pollPowerButton();
+        const auto now = esp_timer_get_time();
+        if (head.released(now)) { stopped = true; break; }
+        if (now - playAt > 7000000) { ok = false; break; }
+        size_t at = std::min(samples, size_t((now - playAt) * chibi::sampleRate / 1000000));
+        screen::tick(speechLevel(pcm.get() + at, std::min(samples - at, size_t(600))));
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (stopped || !ok) M5.Speaker.stop(0);
+    else {
+        const auto cfg = M5.Speaker.config();
+        int drain = 10 + cfg.dma_buf_len * cfg.dma_buf_count * 1000 / cfg.sample_rate;
+        vTaskDelay(pdMS_TO_TICKS(drain));
+    }
+    M5.Speaker.end();
+    if (!ok) { retry("SPEAKER", "再生できませんでした"); return; }
+    if (exportAudio && !stopped) {
+        char header[64];
+        std::snprintf(header, sizeof header, "CHIBI_PCM:%zu\n", samples * sizeof(int16_t));
+        logText(header);
+        if (!usbBytes(pcm.get(), samples * sizeof(int16_t))) logText("ERROR:USB_PCM\n");
+    }
+    logText(stopped ? "CHIBI:stopped\n" : "CHIBI:done\n");
+    head.reset();
+    ready();
+}
+
 void command(const char *s) {
     if (!std::strcmp(s, "ID")) {
         logText(screen::headAvailable ? "HEAD_TOUCH:SI12T\n" : "HEAD_TOUCH:UNAVAILABLE\n");
@@ -460,6 +532,9 @@ void command(const char *s) {
             if (usb_serial_jtag_write_bytes(row, sizeof(row), pdMS_TO_TICKS(80)) != sizeof(row)) break;
         }
     }
+    else if (!std::strcmp(s, "CHIBIWAV")) tryChibi(demoText, true);
+    else if (!std::strcmp(s, "CHIBI")) tryChibi(demoText);
+    else if (!std::strncmp(s, "CHIBI ", 6)) tryChibi(s + 6);
     else if (!std::strcmp(s, "CHAT")) listen();
     else if (!std::strcmp(s, "REC")) recordDiagnostic();
     else if (!std::strcmp(s, "TESTCHAT")) testAudio();
@@ -517,6 +592,9 @@ extern "C" void app_main() {
         } else if (!inSettings && touchArmed && touch.wasHold()) {
             followups = 0;
             showSettings();
+            touchArmed = false;
+        } else if (!inSettings && faceTap && touch.x >= 246 && touch.y < 42) {
+            tryChibi(demoText);
             touchArmed = false;
         } else if (!inSettings && (faceTap || headTap || followups > 0)) {
             const bool follow = followups > 0 && !faceTap && !headTap;
