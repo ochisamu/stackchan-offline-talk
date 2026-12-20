@@ -7,9 +7,11 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <bit>
 #include <utility>
 #include <vector>
 #ifdef ESP_PLATFORM
+extern "C" void chibi_softmax(float *, int, float *, const float *);
 extern "C" void chibi_attention_tile(const float *, const float *, int, int, float *, const float *);
 #include "dsps_fft2r.h"
 #include "esp_heap_caps.h"
@@ -157,6 +159,17 @@ bool verifyWeights() {
     return true;
 }
 
+#ifdef ESP_PLATFORM
+// The IDF build emits an out-of-line memcpy for a four-byte float.
+static inline float fromBits(uint32_t v) {
+    float x;
+    asm("wfr %0, %1" : "=f"(x) : "a"(v));
+    return x;
+}
+#else
+static float fromBits(uint32_t v) { return bit_cast<float>(v); }
+#endif
+
 static float half(const uint8_t *p) {
     unsigned bits = p[0] | (unsigned(p[1]) << 8);
     int exp = (bits >> 10) & 31;
@@ -164,7 +177,7 @@ static float half(const uint8_t *p) {
     float f;
     if (exp) {
         unsigned word = ((exp + 112u) << 23) | (magnitude << 13);
-        memcpy(&f, &word, 4);
+        f = fromBits(word);
     } else
         f = magnitude * 0x1p-24f;
     return bits & 32768 ? -f : f;
@@ -317,10 +330,13 @@ const char *kernelName() {
 void setKernel(Kernel value) { kernel = value; }
 template <class T> constexpr float limitFor = sizeof(T) == 1 ? 127.f : 16000.f;
 template <class T> static float quantize(const float *a, T *out, int width) {
-    float peak = 1e-10f;
+    // For finite values, clearing the sign bit makes integer order match
+    // magnitude order. This avoids a floating-point branch for each sample.
+    uint32_t largest = bit_cast<uint32_t>(1e-10f);
 #pragma GCC unroll 4
     for (int k = 0; k < width; k++)
-        peak = max(peak, fabsf(a[k]));
+        largest = max(largest, bit_cast<uint32_t>(a[k]) & 0x7fffffffu);
+    const float peak = fromBits(largest);
     float factor = limitFor<T> / peak;
 #pragma GCC unroll 4
     for (int k = 0; k < width; k++) {
@@ -782,20 +798,14 @@ static void norm(Vec &x, const string &name, const Vec *input = nullptr) {
 #endif
 }
 #ifdef ESP_PLATFORM
-// Evaluate exp(x) for x <= 0 via 2^(-k) and a polynomial on [-ln2, 0].
-static inline float softExp(float x) {
-    if (x < -32.f)
-        return 0.f;
-    int k = int(-1.44269504f * x);
-    float t = x + float(k) * .69314718f;
-    uint32_t exponent = uint32_t(127 - k) << 23;
-    float scale;
-    memcpy(&scale, &exponent, 4);
-    return scale *
-           (1 + t * (1 + t * (.5f + t * (1.f / 6 +
-                                         t * (1.f / 24 + t * (1.f / 120 + t * (1.f / 720 + t / 5040)))))));
+// Keep the original exp approximation and summation order. The S3 loop
+// consumes the maximum and returns the sum through the same parameter.
+static float softmaxWeights(float *row, int count, float peak) {
+    static constexpr float constants[] = {
+        -32.f, -1.44269504f, .69314718f, 1.f / 720, 1.f / 120, 1.f / 24, 1.f / 6, .5f, 1.f};
+    chibi_softmax(row, count, &peak, constants);
+    return 1.f / peak;
 }
-
 #endif
 static Vec attention(const Vec &x, const string &name, bool speech, const Vec *memory = nullptr,
                      Vec *residual = nullptr, const SpeechRows *prep = nullptr) {
@@ -885,12 +895,7 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                 worker->split(n, [&](int lo, int hi) {
                     for (int i = lo; i < hi; i++) {
                         auto row = probs.data() + i * stride;
-                        float peak = *max_element(row, row + m), total = 0;
-                        for (int j = 0; j < m; j++) {
-                            row[j] = softExp(row[j] - peak);
-                            total += row[j];
-                        }
-                        inv[i] = 1.f / total;
+                        inv[i] = softmaxWeights(row, m, *max_element(row, row + m));
                     }
                 });
                 for (int k = 0; k < h; k += channelsPerTile) {
@@ -973,14 +978,7 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
 #pragma GCC unroll 4
                         for (int j = 0; j < m; ++j)
                             peak = max(peak, weights[j]);
-                        float total = 0;
-#pragma GCC unroll 2
-                        for (int j = 0; j < m; ++j) {
-                            float v = softExp(weights[j] - peak);
-                            weights[j] = v;
-                            total += v;
-                        }
-                        float inv = 1.f / total;
+                        const float inv = softmaxWeights(weights, m, peak);
                         if (separate) {
                             memcpy(saved.data() + i * stride, weights, stride * sizeof(float));
                             inverse[i] = inv;
