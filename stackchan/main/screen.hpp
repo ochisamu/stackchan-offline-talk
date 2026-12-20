@@ -140,6 +140,37 @@ inline void react() {
     M5.Display.clearClipRect();
     painted=now;
 }
+inline void drawMouth(int cy) {
+    const int y = cy + 45;
+    if (state == State::Speaking && mouth > .065f) {
+        int opening = 3 + std::lround(mouth * 12);
+        canvas.fillEllipse(160, y, 16, opening, ink);
+        if (opening > 8) canvas.fillEllipse(160, y + opening / 2, 8, 3, coral);
+    } else if (state == State::Listening) canvas.fillEllipse(160, y, 7, 5, ink);
+    else {
+        canvas.fillEllipse(160, y, 17, 7, ink);
+        canvas.fillEllipse(160, y - 4, 18, 7, bg);
+    }
+}
+
+// A full 320x240 transfer competes with the vocoder for PSRAM bandwidth.
+// Between subtitle pages only the eyes and mouth move.
+inline void speakingFrame(int64_t now) {
+    const int cy = lines.empty() ? 97 : 81;
+    for (int x : {98, 222}) canvas.fillRect(x - 20, cy - 20, 41, 41, bg);
+    eyes(cy, now);
+    canvas.fillRect(139, cy + 28, 43, 35, bg);
+    drawMouth(cy);
+    for (int x : {98, 222}) {
+        M5.Display.setClipRect(x - 20, cy - 20, 41, 41);
+        canvas.pushSprite(0, 0);
+    }
+    M5.Display.setClipRect(139, cy + 28, 43, 35);
+    canvas.pushSprite(0, 0);
+    M5.Display.clearClipRect();
+    painted = now;
+}
+
 inline void draw(int64_t now) {
     updateBattery(now);
     if (state == State::Settings) { drawSettings(); painted = now; return; }
@@ -161,16 +192,7 @@ inline void draw(int64_t now) {
     for (int x : {67, 253}) {
         canvas.fillEllipse(x, cy + 24, 10, 3, cheek);
     }
-    const int y = cy + 45;
-    if (state == State::Speaking && mouth > .065f) {
-        int opening = 3 + std::lround(mouth * 12);
-        canvas.fillEllipse(160, y, 16, opening, ink);
-        if (opening > 8) canvas.fillEllipse(160, y + opening / 2, 8, 3, coral);
-    } else if (listening) canvas.fillEllipse(160, y, 7, 5, ink);
-    else {
-        canvas.fillEllipse(160, y, 17, 7, ink);
-        canvas.fillEllipse(160, y - 4, 18, 7, bg);
-    }
+    drawMouth(cy);
     if (captioned) {
         const int page = (ms / 3500) % pages;
         canvas.setTextColor(ink, bg);
@@ -226,6 +248,10 @@ inline void tick(float voice = 0) {
     if (sleeping || now - painted < 50000) return;
     if (state == State::Settings && now < batteryDue) return;
     mouth = voice > mouth ? voice : .40f * mouth + .60f * voice;
-    draw(now);
+    if (state == State::Speaking && now < batteryDue &&
+        (lines.size() <= 2 || (now - entered) / 3500000 == (painted - entered) / 3500000))
+        speakingFrame(now);
+    else
+        draw(now);
 }
 }

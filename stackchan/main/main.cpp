@@ -508,8 +508,9 @@ struct ChibiPlayback {
     int64_t minLead = INT64_MAX;
 
     bool pump(size_t ready, bool last) {
-        // Give the mixer time for servo I/O and a full-screen repaint.
-        if (!last && ready < (conversation ? 9600u : 7000u)) return true;
+        // With partial face updates, five six-frame chunks leave enough
+        // audio for the first paint and servo I/O (299 ms after lookahead).
+        if (!last && ready < 7168u) return true;
         if (!opened) {
             if (!M5.Speaker.begin()) return false;
             opened = true;
@@ -524,7 +525,7 @@ struct ChibiPlayback {
             size_t slots = M5.Speaker.isPlaying(0);
             const auto remaining = playAt + int64_t(queued) * 1000000LL / chibi::sampleRate - now;
             if (slots < 2 && queued < ready &&
-                (last || ready - queued >= 4096 || remaining < 145000)) {
+                (last || ready - queued >= 4096 || remaining < 135000)) {
                 if (queued) {
                     minLead = std::min<int64_t>(minLead, remaining);
                     if (!slots) logText("SPEAKER:queue_empty\n");

@@ -343,6 +343,7 @@ template <class T> static void unpackWeights(const Tensor &w, int index, float p
         auto p = base + index * (w.width / 32) * 20;
         for (int i = 0; i < w.width; i += 32, p += 20) {
             float scale = half(p), bias = half(p + 2);
+#pragma GCC unroll 4
             for (int j = 0; j < 16; j++) {
                 unsigned v = p[4 + j];
                 dst[i + j] = rounded((bias + scale * (v & 15)) * factor);
@@ -456,12 +457,76 @@ static void gelu(const float *src, float *dst, int count) {
         *dst++ = v;
     }
 }
+struct SpeechRows {
+    float scale[192], offset[192], taps[7][192], bias[192];
+    bool filter;
+
+    void load(const string &at, bool depth) {
+        filter = depth;
+        const auto norm = at + (depth ? ".norm2" : ".norm1");
+        tensor(norm + ".weight").row(0, scale);
+        tensor(norm + ".bias").row(0, offset);
+        if (depth) {
+            tensor(at + ".depthwise.bias").row(0, bias);
+            const auto w = tensor(at + ".depthwise.weight");
+            for (int i = 0; i < 192; ++i) {
+                float weights[7];
+                w.row(i, weights);
+                for (int k = 0; k < 7; ++k)
+                    taps[k][i] = weights[k];
+            }
+        }
+    }
+    // Each worker owns a seven-frame ring, including up to three rows
+    // from its neighbour on either side. Preserve tap and reduction order.
+    template <class T>
+    void pack(const Vec &x, T *acts, float *factors, int lo, int hi, float *scratch) const {
+        auto ring = reinterpret_cast<float (*)[192]>(scratch);
+        float *local = scratch + 7 * 192;
+        const int n = x.size() / 192;
+        const int radius = filter ? 3 : 0;
+        int next = max(0, lo - radius);
+        for (int j = lo; j < hi; ++j) {
+            const int left = max(0, j - radius), right = min(n - 1, j + radius);
+            for (; next <= right; ++next) {
+                float *row = ring[next % 7];
+                memcpy(row, x.data() + next * 192, 192 * sizeof(float));
+                float mean = 0, var = 0;
+                for (int i = 0; i < 192; ++i)
+                    mean += row[i];
+                mean /= 192;
+                for (int i = 0; i < 192; ++i) {
+                    float v = row[i] - mean;
+                    var += v * v;
+                }
+                float inv = 1.f / sqrtf(var / 192 + 1e-5f);
+                for (int i = 0; i < 192; ++i)
+                    row[i] = (row[i] - mean) * inv * scale[i] + offset[i];
+            }
+            if (filter) {
+                memcpy(local, bias, sizeof(bias));
+                for (int k = left; k <= right; ++k) {
+                    const float *row = ring[k % 7];
+                    for (int i = 0; i < 192; ++i)
+                        local[i] += row[i] * taps[k - j + 3][i];
+                }
+            }
+            factors[j] = quantize(filter ? local : ring[j % 7], acts + j * 192, 192);
+        }
+    }
+};
+
 template <class T>
 static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, int begin, int end,
-                 bool activateInput, Vec *residual) {
+                 bool activateInput, Vec *residual, const SpeechRows *prep) {
     int capacity = int(arenaBytes / sizeof(T));
     alignas(16) float factors[maxFrames], scales[2][128];
     bool resident = (n + min(w.rows, 16)) * w.width <= capacity;
+    // Reuse the weight area for two normalization rings until decode starts.
+    constexpr int ringFloats = 8 * 192;
+    // The pipeline may give up 16 columns to its dot buffers below.
+    if (prep && (capacity - (n + 16) * w.width) * int(sizeof(T)) < 2 * ringFloats * int(sizeof(float)))
+        resident = false;
     const int available = (capacity - (resident ? n * w.width : 0)) / w.width;
     // With many frames CPU1 applies scales and residuals while CPU0
     // computes the next batch. Small tiles instead overlap weight decoding.
@@ -484,17 +549,23 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
     vector<T, TensorAllocator<T>> ext(resident ? 0 : n * w.width);
     auto rows = static_cast<T *>(arena);
     auto acts = resident ? rows + banks * cols * w.width : ext.data();
-    worker->split(n, [&](int lo, int hi) {
-        alignas(16) float local[1024];
-        for (int j = lo; j < hi; ++j) {
-            const float *src = x.data() + j * w.width;
-            if (activateInput) {
-                gelu(src, local, w.width);
-                src = local;
+    if (prep) {
+        worker->split(n, [&](int lo, int hi) {
+            prep->pack(x, acts, factors, lo, hi, static_cast<float *>(arena) + (lo ? ringFloats : 0));
+        });
+    } else {
+        worker->split(n, [&](int lo, int hi) {
+            alignas(16) float local[1024];
+            for (int j = lo; j < hi; ++j) {
+                const float *src = x.data() + j * w.width;
+                if (activateInput) {
+                    gelu(src, local, w.width);
+                    src = local;
+                }
+                factors[j] = quantize(src, acts + j * w.width, w.width);
             }
-            factors[j] = quantize(src, acts + j * w.width, w.width);
-        }
-    });
+        });
+    }
     const auto peaks = rowPeaks[&w - tensors];
     auto decode = [&](int bank, int first, int lo, int hi) {
         alignas(16) float unpacked[1024];
@@ -588,9 +659,11 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
             product(bank, first, count);
     }
 }
+#else
+struct SpeechRows;
 #endif
 static Vec linear(const Vec &x, const string &name, int begin = 0, int end = 0,
-                  bool activateInput = false, Vec *residual = nullptr) {
+                  bool activateInput = false, Vec *residual = nullptr, const SpeechRows *prep = nullptr) {
 
     bool proj = name.ends_with("in_proj");
     const auto key = name + (proj ? "_weight" : ".weight");
@@ -611,17 +684,39 @@ static Vec linear(const Vec &x, const string &name, int begin = 0, int end = 0,
                 block8(x, w, bias, y, n);
             // Keep the duration and F0 path at the reference precision.
             else if (q4 && kernel == Kernel::Mixed && name.starts_with("tacoustic_stack."))
-                tile<int8_t>(x, w, bias, y, n, begin, end, activateInput, residual);
+                tile<int8_t>(x, w, bias, y, n, begin, end, activateInput, residual, prep);
             else
-                tile<int16_t>(x, w, bias, y, n, begin, end, activateInput, residual);
+                tile<int16_t>(x, w, bias, y, n, begin, end, activateInput, residual, prep);
             if (cancelled)
                 fill(y.begin(), y.end(), 0.f);
             return y;
         }
     }
 #endif
+#ifdef ESP_PLATFORM
+    // The frame position and melody projections have just three inputs.
+    // Write consecutive outputs instead of revisiting 192 PSRAM cache lines
+    // per frame. Keep the scalar accumulation order, including the bias.
+    if (w.width == 3 && w.rows == 192 && !begin && !end && !residual && !activateInput) {
+        float coeff[192][3];
+        for (int i = 0; i < 192; ++i)
+            w.row(i, coeff[i]);
+        worker->split(n, [&](int lo, int hi) {
+            for (int j = lo; j < hi; ++j) {
+                const float *a = x.data() + j * 3;
+                for (int i = 0; i < 192; ++i) {
+                    float v = bias[i];
+                    for (int k = 0; k < 3; ++k)
+                        v += coeff[i][k] * a[k];
+                    y[j * 192 + i] = v;
+                }
+            }
+        });
+        return y;
+    }
+#endif
     // Residual fusion is only selected for the tiled path.
-    if (residual || activateInput) {
+    if (residual || activateInput || prep) {
         cancelled = true;
         return {};
     }
@@ -703,18 +798,21 @@ static inline float softExp(float x) {
 
 #endif
 static Vec attention(const Vec &x, const string &name, bool speech, const Vec *memory = nullptr,
-                     Vec *residual = nullptr) {
+                     Vec *residual = nullptr, const SpeechRows *prep = nullptr) {
     int d = speech ? 192 : 256, h = d / 4, n = x.size() / d, m = memory ? memory->size() / d : n;
     string input = name + (speech ? ".qkv" : ".in_proj");
-    Vec q = linear(x, input, 0, memory ? d : 0), cross;
+    Vec q = linear(x, input, 0, memory ? d : 0, false, nullptr, prep), cross;
     if (memory)
         cross = linear(*memory, input, d);
     Vec mixed(n * d), scores(m);
     {
         const Vec &kv = memory ? cross : q;
+#ifdef ESP_PLATFORM
+        const bool packRotary = speech && phaseTable && n <= maxFrames && arena &&
+                                size_t((m + 3) & ~3) * h * sizeof(float) <= arenaBytes;
+#endif
         if (speech) {
 #ifdef ESP_PLATFORM
-
             if (phaseTable && n <= maxFrames && computed < n) {
                 for (int k = 0; k < h; k += 2) {
                     float freq = powf(1e4f, -float(k) / h);
@@ -749,7 +847,8 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                         }
             };
 #ifdef ESP_PLATFORM
-            worker->split(n, rotate);
+            if (!packRotary)
+                worker->split(n, rotate);
 #else
             rotate(0, n);
 #endif
@@ -830,16 +929,32 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
             auto values = static_cast<float *>(arena);
             auto keys = separate ? values : values + stride * h;
 
+            // Rotate on the way into SRAM, avoiding a PSRAM round trip for Q and K.
+            auto pack = [&](float *dst, const float *src, int pos) {
+                if (!packRotary) {
+                    memcpy(dst, src, h * sizeof(float));
+                    return;
+                }
+                const float *phase = phaseTable + pos * h;
+                for (int k = 0; k < h; k += 2) {
+                    const float a = src[k], b = src[k + 1];
+                    const float c = phase[k], sn = phase[k + 1];
+                    dst[k] = a * c - b * sn;
+                    dst[k + 1] = a * sn + b * c;
+                }
+            };
             const float attScale = 1.f / sqrtf(float(h));
             for (int head = 0; head < d; head += h) {
-                for (int j = 0; j < m; ++j) {
-                    auto src = kv.data() + j * 3 * d + d + head;
-                    auto keyRow = j < first ? keys + j * h : tail.get() + (j - first) * h;
-                    memcpy(keyRow, src, h * sizeof(float));
-                    if (!separate)
-                        for (int k = 0; k < h; ++k)
-                            values[k * stride + j] = src[d + k];
-                }
+                worker->split(m, [&](int lo, int hi) {
+                    for (int j = lo; j < hi; ++j) {
+                        auto src = kv.data() + j * 3 * d + d + head;
+                        auto keyRow = j < first ? keys + j * h : tail.get() + (j - first) * h;
+                        pack(keyRow, src, j);
+                        if (!separate)
+                            for (int k = 0; k < h; ++k)
+                                values[k * stride + j] = src[d + k];
+                    }
+                });
                 if (!separate)
                     for (int k = 0; k < h; ++k)
                         for (int j = m; j < stride; ++j)
@@ -849,7 +964,7 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                 worker->split(n, [&](int lo, int hi) {
                     alignas(16) float weights[maxFrames + 4]{}, query[64];
                     for (int i = lo; i < hi; ++i) {
-                        memcpy(query, q.data() + i * 3 * d + head, h * sizeof(float));
+                        pack(query, q.data() + i * 3 * d + head, i);
                         float peak = -1e30f;
                         if (first)
                             chibi_attention_tile(query, keys, h, first, weights, &attScale);
@@ -987,18 +1102,24 @@ static void stack(Vec &x, const string &name, int layers, const Vec *memory = nu
         if (checkpoint())
             return;
         string at = name + (speech ? ".blocks." : ".layers.") + to_string(i);
+#ifdef ESP_PLATFORM
+        // Only the tiled speech projections consume a fused 192-channel input.
+        if (speech && arena && kernel != Kernel::Block && !x.empty() && x.size() / 192 <= maxFrames) {
+            unique_ptr<SpeechRows> prep(new SpeechRows);
+            prep->load(at, false);
+            attention(x, at + ".attention", true, nullptr, &x, prep.get());
+            if (cancelled)
+                return;
+            prep->load(at, true);
+            auto expanded = linear(x, at + ".expand", 0, 0, false, nullptr, prep.get());
+            initActivation();
+            linear(expanded, at + ".project", 0, 0, true, &x);
+            continue;
+        }
+#endif
         Vec y(x.size());
         norm(y, at + ".norm1", &x);
-#ifdef ESP_PLATFORM
-        // Both speech projections produce one full 192-channel row per frame.
-        // Fuse the residual stores and apply GELU in SRAM just before packing.
-        const bool fused = speech && arena && kernel != Kernel::Block &&
-                           !x.empty() && x.size() / 192 <= maxFrames;
-        if (fused)
-            attention(y, at + ".attention", true, nullptr, &x);
-        else
-#endif
-            add(x, attention(y, at + (speech ? ".attention" : ".self_attn"), speech));
+        add(x, attention(y, at + (speech ? ".attention" : ".self_attn"), speech));
         if (memory) {
             norm(y, at + ".norm2", &x);
             add(x, attention(y, at + ".multihead_attn", false, memory));
@@ -1009,13 +1130,6 @@ static void stack(Vec &x, const string &name, int layers, const Vec *memory = nu
         if (speech)
             y = depthwise(y, at + ".depthwise");
         y = linear(y, at + (speech ? ".expand" : ".linear1"));
-#ifdef ESP_PLATFORM
-        if (fused) {
-            initActivation();
-            linear(y, at + ".project", 0, 0, true, &x);
-            continue;
-        }
-#endif
         activate(y, speech);
         add(x, linear(y, at + (speech ? ".project" : ".linear2")));
     }
@@ -1349,6 +1463,9 @@ struct Band {
     }
 
     // Overlap-add harmonic and noise sources with the neural cepstral envelopes.
+#ifdef ESP_PLATFORM
+    __attribute__((optimize("O3")))
+#endif
     void filter(const Spectrum &s, Vec &audio, bool voiced, int ready) {
         const int n = voiced ? 512 : 256, hop = n / 4, steps = 256 / hop, frames = s.f0.size();
         const auto &coeff = voiced ? s.harmonic : s.noise;
@@ -1465,6 +1582,10 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     Spectrum spec;
     if (!predict(input, spec, speed))
         return false;
+#ifdef ESP_PLATFORM
+    if (checkpoint(("CHIBI_STACK:" + to_string(uxTaskGetStackHighWaterMark(nullptr))).c_str()))
+        return false;
+#endif
     Vec audio(spec.f0.size() * 256, 0.f);
     Band harmonic, hiss;
 #ifdef ESP_PLATFORM
