@@ -1,0 +1,37 @@
+# ralomi_w16a16_stream100.espdl (ESP-DL 3.3.13, ESP32-S3).
+# MatMul uses 1x1 convolutions. Keep the unaligned and C fallbacks too.
+kernel_abi: 1
+ops:
+  - Add
+  - Concat
+  - LayerNormalization
+  - MatMul
+  - Mul
+  - Relu
+  - RequantizeLinear
+  - Reshape
+  - Slice
+kernels:
+  - dl_c_s16_conv2d_11cn
+  - dl_c_s16_tail_bias_linear
+  - dl_c_s16_tail_bias_relu
+  - dl_c_s16_tail_linear
+  - dl_c_s16_tail_relu
+  - dl_tie728_s16_conv2d_11cn
+  - dl_tie728_s16_conv2d_11cn_bias
+  - dl_tie728_s16_conv2d_11cn_bias_prelu
+  - dl_tie728_s16_conv2d_11cn_bias_relu
+  - dl_tie728_s16_conv2d_11cn_prelu
+  - dl_tie728_s16_conv2d_11cn_relu
+  - dl_tie728_s16_unaligned_conv2d_11cn
+  - dl_tie728_s16_unaligned_conv2d_11cn_bias
+  - dl_tie728_s16_unaligned_conv2d_11cn_bias_leakyrelu
+  - dl_tie728_s16_unaligned_conv2d_11cn_bias_prelu
+  - dl_tie728_s16_unaligned_conv2d_11cn_bias_relu
+  - dl_tie728_s16_unaligned_conv2d_11cn_leakyrelu
+  - dl_tie728_s16_unaligned_conv2d_11cn_prelu
+  - dl_tie728_s16_unaligned_conv2d_11cn_relu
+  - dl_xtensa_s16_conv2d_11cn
+  - dl_xtensa_s16_conv2d_11cn_bias
+  - dl_xtensa_s16_conv2d_11cn_bias_relu
+  - dl_xtensa_s16_conv2d_11cn_relu

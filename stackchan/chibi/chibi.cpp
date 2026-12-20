@@ -196,7 +196,7 @@ static inline float fromBits(uint32_t v) {
 static float fromBits(uint32_t v) { return bit_cast<float>(v); }
 #endif
 
-static float half(const uint8_t *p) {
+static inline __attribute__((always_inline)) float half(const uint8_t *p) {
     unsigned bits = p[0] | (unsigned(p[1]) << 8);
     int exp = (bits >> 10) & 31;
     unsigned magnitude = bits & 1023;
@@ -403,14 +403,26 @@ template <class T> static void unpackWeights(const Tensor &w, int index, float p
     for (int i = 0; i < w.width; i += 32, p += 14) {
         const float scale = a + da * p[0], bias = b + db * p[1];
         int16_t levels[8];
+#pragma GCC unroll 8
         for (int j = 0; j < 8; j++)
             levels[j] = rounded((bias + scale * j) * factor);
-        for (int k = 0; k < 4; k++) {
-            auto q = p + 2 + k * 3;
-            unsigned v = q[0] | (q[1] << 8) | (q[2] << 16);
+        // Decode two packed Q3 groups from three little-endian words.
+        // The middle word straddles the boundary between the groups.
+#pragma GCC unroll 2
+        for (int k = 0; k < 2; k++) {
+            const auto q = p + 2 + k * 6;
+            auto word = [&](int offset) {
+                return unsigned(q[offset]) | (unsigned(q[offset + 1]) << 8);
+            };
+            const unsigned mid = word(2);
+            const unsigned low = word(0) | (mid << 16);
+            const unsigned high = (mid >> 8) | (word(4) << 8);
 #pragma GCC unroll 8
             for (int j = 0; j < 8; j++)
-                dst[i + k * 8 + j] = levels[(v >> (3 * j)) & 7];
+                dst[i + k * 16 + j] = levels[(low >> (3 * j)) & 7];
+#pragma GCC unroll 8
+            for (int j = 0; j < 8; j++)
+                dst[i + k * 16 + 8 + j] = levels[(high >> (3 * j)) & 7];
         }
     }
 }
@@ -805,11 +817,21 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
         if (batch >= 4)
             streamProduct(first, count);
         else if (overlap && first + cols < end) {
-            worker->split(2, [&](int lo, int hi) {
+            // CPU1 starts decoding the next bank. When CPU0 finishes
+            // its products it helps with any remaining four-row groups.
+            // Only ownership needs an atomic counter. split() joins both
+            // workers before the new weights and scales are consumed.
+            const int next = min(cols, end - first - cols);
+            int cursor = 0;
+            worker->split(2, [&](int lo, int) {
                 if (lo == 0)
                     product(bank, first, count);
-                if (hi == 2)
-                    decode(bank ^ 1, first + cols, 0, min(cols, end - first - cols));
+                for (;;) {
+                    const int row = __atomic_fetch_add(&cursor, 4, __ATOMIC_RELAXED);
+                    if (row >= next)
+                        break;
+                    decode(bank ^ 1, first + cols, row, min(row + 4, next));
+                }
             });
             bank ^= 1;
         } else

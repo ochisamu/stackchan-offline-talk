@@ -21,3 +21,17 @@ project(stackchan_offline_voice)
 # Keep the standalone StackChan decoder separate from the RLCD build.
 idf_component_get_property(ralomi_lib ralomi COMPONENT_LIB)
 target_compile_definitions(${ralomi_lib} PRIVATE STACKCHAN_MORA_BEAM=1)
+
+# The nominal 4 MiB app partition also holds a chibi weight region.
+add_custom_target(check_stackchan_app
+    COMMAND "${CMAKE_COMMAND}" "-DIMAGE=${CMAKE_BINARY_DIR}/${PROJECT_NAME}.bin"
+            -P "${CMAKE_CURRENT_LIST_DIR}/check_app_size.cmake"
+    DEPENDS gen_project_binary
+    VERBATIM)
+add_dependencies(app check_stackchan_app)
+if(TARGET flash)
+    add_dependencies(flash check_stackchan_app)
+endif()
+if(TARGET app-flash)
+    add_dependencies(app-flash check_stackchan_app)
+endif()

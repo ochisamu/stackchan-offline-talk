@@ -5,3 +5,9 @@ idf_component_register(SRCS "main.cpp" "../chibi/chibi.cpp" "../chibi/dot16.S" "
     INCLUDE_DIRS "." "../chibi" "${LAB}/.cache/chibi-lab" "${LAB}/firmware/main" "${LAB}/tiny_lm" "${LAB}/runtime" "${CMAKE_CURRENT_LIST_DIR}/../generated"
     REQUIRES esp-dsp spi_flash nvs_flash ftservo fvad mbedtls ralomi saanotts_core esp_driver_usb_serial_jtag esp_partition esp_timer esp_psram)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE KLM_PAIR_HINTS=1 KLM_BPE=1 KLM_DIM=256 KLM_HEADS=8 KLM_FF=768)
+
+# Limit ESP-DL registration to the fixed Ralomi graph on StackChan.
+# The RLCD target has its own build and does not use this manifest.
+idf_component_get_property(espdl_dir espressif__esp-dl COMPONENT_DIR)
+include("${espdl_dir}/cmake/compile_register.cmake")
+esp_dl_compile_add_yml("${CMAKE_CURRENT_LIST_DIR}/ralomi.compile_req.yml")

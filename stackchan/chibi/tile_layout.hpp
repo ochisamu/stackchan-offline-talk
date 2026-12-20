@@ -32,16 +32,22 @@ inline TileLayout tileLayout(std::size_t arenaBytes, int n, int width, int rows,
     // With many frames CPU1 applies scales and residuals while CPU0
     // computes the next batch. Small tiles instead overlap weight decoding.
     const bool pipeline = n >= 64 && width >= 192 && available >= 64 && rows >= 128;
-    // Encoder inputs can already hide the next weight decode at 24 rows.
-    // For shorter sequences, split the decode itself across both cores.
-    const bool overlap = !pipeline && resident && n >= 24 && available >= 32 && rows >= std::min(128, available);
+    // Even short inputs can overlap the next weight decode when
+    // the dot-product core helps finish that decode after its own work.
+    const bool overlap = !pipeline && resident && n >= 4 && available >= 32 && rows >= std::min(128, available);
     const int banks = overlap ? 2 : 1;
     int cols = std::min(128, available / banks);
+    // For S16 at 271 frames, a 96-column tile can leave only eight
+    // rows per bank. Prefer complete 64-column tiles with room for GDMA.
+    if (pipeline && sizeof(T) == 2 && width == 192 && resident && available < 144 &&
+        (rows == 576 || rows == 640))
+        cols = 64;
     int batch = 0;
     if (pipeline) {
         // [weights][resident inputs][two dot banks][two staged input banks].
         // Only one of the two input layouts is present. Leave room for
-        // eight rows per bank where possible, keeping columns in groups of 16.
+        // eight rows per bank where possible. Six suffice for 640-wide
+        // projections and can avoid an extra pass over the input.
         const int rowBytes = width * sizeof(T);
         auto capacityForBatch = [&]() {
             const int bytes = (available - cols) * rowBytes;
@@ -55,7 +61,7 @@ inline TileLayout tileLayout(std::size_t arenaBytes, int n, int width, int rows,
                 cols -= 16;
         } else {
             cols &= ~15;
-            while (cols > 48 && capacityForBatch() < 8)
+            while (cols > 48 && capacityForBatch() < (width == 640 ? 6 : 8))
                 cols -= 16;
         }
         batch = capacityForBatch();

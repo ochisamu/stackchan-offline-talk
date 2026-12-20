@@ -53,5 +53,18 @@ template <class T> int check() {
 }
 
 int main() {
+    constexpr int bytes = 144 * 1024;
+    // The short text encoder can decode ahead from the fourth input row.
+    assert(!chibi::tileLayout<int16_t>(bytes, 3, 256, 768, false).overlap);
+    assert(chibi::tileLayout<int16_t>(bytes, 4, 256, 768, false).overlap);
+    // K151 conversation trace. Preserve space for the DMA writer and
+    // keep the 640-to-192 projection to two passes over its staged input.
+    for (int rows : {576, 640}) {
+        auto plan = chibi::tileLayout<int16_t>(bytes, 271, 192, rows, true);
+        assert(plan.resident && plan.cols == 64 && plan.batch >= 12);
+    }
+    auto project = chibi::tileLayout<int16_t>(bytes, 271, 640, 192, false);
+    assert(!project.resident && project.cols == 96 && project.batch >= 6);
+
     std::printf("SRAM layouts checked: %d\n", check<int8_t>() + check<int16_t>());
 }
