@@ -21,9 +21,9 @@ constexpr AcousticPlan acousticPlan(int frames) {
     // Larger attention matrices need more playback headroom. Prime a
     // longer first segment, then keep each subsequent job short.
     if (frames > 280)
-        return {96, 72, 24};
+        return {78, 72, 18};
     if (frames > 200)
-        return {78, 78, 18};
-    return {60, 60, 6};
+        return {60, 72, 12};
+    return {48, 54, 6};
 }
 } // namespace chibi

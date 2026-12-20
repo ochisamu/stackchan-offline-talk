@@ -857,3 +857,69 @@ chibi_pack\bits:
     .endm
     pack_acts 8,0
     pack_acts 16,1
+
+// Radix-2 FFT of 256/512 complex samples in bit-reversed order.
+// a2 = aligned complex data, a3 = count, a4 = bit-reversed twiddles.
+// Retain the ESP-DSP AES3 order (two products rounded before the
+// cross terms). Two neighbouring butterflies use one twiddle.
+    .align 4
+    .global chibi_fft
+    .type chibi_fft,@function
+chibi_fft:
+    entry a1,16
+    movi.n a5,1
+    srli a6,a3,2
+.Lstage:
+    mov.n a7,a5
+    mov.n a8,a2
+    mov.n a9,a4
+.Lgroup:
+    ee.ldf.64.ip f1,f0,a9,8
+    slli a10,a6,4
+    add.n a10,a10,a8
+    mov.n a11,a8
+    mov.n a12,a10
+    loopnez a6,.LbutterEnd
+        ee.ldf.128.ip f5,f4,f3,f2,a10,16
+        ee.ldf.128.ip f9,f8,f7,f6,a8,16
+        mul.s f10,f0,f2
+        mul.s f11,f0,f3
+        mul.s f12,f0,f4
+        mul.s f13,f0,f5
+        madd.s f10,f1,f3
+        msub.s f11,f1,f2
+        madd.s f12,f1,f5
+        msub.s f13,f1,f4
+        sub.s f2,f6,f10
+        sub.s f3,f7,f11
+        sub.s f4,f8,f12
+        sub.s f5,f9,f13
+        add.s f6,f6,f10
+        add.s f7,f7,f11
+        add.s f8,f8,f12
+        add.s f9,f9,f13
+        ee.stf.128.ip f5,f4,f3,f2,a12,16
+        ee.stf.128.ip f9,f8,f7,f6,a11,16
+.LbutterEnd:
+    mov.n a8,a10
+    addi.n a7,a7,-1
+    bnez a7,.Lgroup
+    slli a5,a5,1
+    srli a6,a6,1
+    bnez a6,.Lstage
+    // The final stage pairs adjacent samples, one twiddle per pair.
+    mov.n a7,a2
+    loopnez a5,.LfftEnd
+        ee.ldf.128.ip f5,f4,f3,f2,a2,16
+        ee.ldf.64.ip f1,f0,a4,8
+        mul.s f6,f0,f4
+        mul.s f7,f0,f5
+        madd.s f6,f1,f5
+        msub.s f7,f1,f4
+        sub.s f8,f2,f6
+        sub.s f9,f3,f7
+        add.s f10,f2,f6
+        add.s f11,f3,f7
+        ee.stf.128.ip f9,f8,f11,f10,a7,16
+.LfftEnd:
+    retw.n

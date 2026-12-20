@@ -372,6 +372,17 @@ class Worker {
 static Worker *worker;
 extern "C" void chibi_scatter4(int32_t *, const float *, const float *, const float *, int);
 static bool beforePlayback;
+// The current utterance owns this handoff only while the acoustic stack
+// is running. Its pitch trajectory is complete by then.
+struct SourceJob {
+    const Vec *pitch = nullptr;
+    Vec samples;
+    int count = 0;
+    float a = 0, b = 0, phase = 0, completePhase = 0;
+
+    void advance(int budget);
+};
+static SourceJob *sourceJob;
 extern "C" void chibi_dot16_tile(const int16_t *, const int16_t *, int, int, int32_t *);
 static Kernel kernel = Kernel::Mixed;
 const char *kernelName() {
@@ -922,6 +933,12 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
                                 row[k] = bit_cast<int32_t>(bias[first + k] +
                                     (128.f * float(row[k])) * scales[0][k] * scale);
                         }
+                    }
+                    if constexpr (sizeof(T) == 1) {
+                        // While the preceding transfer is in flight, do a
+                        // bounded amount of work proportional to the tile.
+                        if (step > 1 && sourceJob && lo)
+                            sourceJob->advance(count * len / 160);
                     }
                     writer.wait();
                     if (writer.ok()) {
@@ -1751,6 +1768,9 @@ static Vec durationLayer(const Vec &x, int d, int which) {
 }
 
 struct Spectrum {
+#ifdef ESP_PLATFORM
+    SourceJob source;
+#endif
     Vec f0, harmonic, noise;
     AcousticTail pending;
     int lead, trail;
@@ -1807,7 +1827,20 @@ static bool predict(const Input &in, Spectrum &spec, float speed, bool streaming
     }
     add(x, linear(melody, "tprosody_projection"));
     bool split = streaming && owner.size() >= 90 && owner.size() <= maxFrames;
+#ifdef ESP_PLATFORM
+    // Generate at most the first 30 frames and two frames of lookahead.
+    // Leave the streaming memory threshold intact on smaller devices.
+    if (split && kernel == Kernel::Mixed &&
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= 3584 * 1024) {
+        spec.source.pitch = &spec.f0;
+        spec.source.samples.resize(32 * 256);
+        sourceJob = &spec.source;
+    }
+#endif
     stack(x, "tacoustic_stack", 5, nullptr, split ? &spec.pending : nullptr);
+#ifdef ESP_PLATFORM
+    sourceJob = nullptr;
+#endif
     if (checkpoint(spec.pending.x.empty() ? "CHIBI:acoustic" : "CHIBI:acoustic_stream"))
         return false;
     if (!spec.pending.x.empty()) {
@@ -1872,6 +1905,7 @@ extern "C" float __kernel_sinf(float, float, int);
 extern "C" float __kernel_cosf(float, float);
 extern "C" int __ieee754_rem_pio2f(float, float *);
 extern "C" float __ieee754_expf(float);
+extern "C" void chibi_fft(Complex *, int, const Complex *);
 
 static inline Complex unitPhase(float a) {
     unsigned bits = bit_cast<unsigned>(a) & 0x7fffffff;
@@ -1898,10 +1932,9 @@ static void fft(Complex *x, Complex *roots, int n, bool fast, bool inverse = fal
     if (fast) {
         // Private twiddles avoid modifying the FFT tables used by ASR.
         static_assert(sizeof(Complex) == 2 * sizeof(float));
-        auto ptr = reinterpret_cast<float *>(x);
         // For the inverse, filter() already conjugated the spectrum
         // and only reads the real part of the result.
-        dsps_fft2r_fc32_aes3_(ptr, n, reinterpret_cast<float *>(roots));
+        chibi_fft(x, n, roots);
         // The consumer gathers in bit-reversed order.
         return;
     }
@@ -1942,7 +1975,8 @@ struct Band {
     float lifter[96];
     void extend(const Vec &f0, bool voiced, size_t limit) {
         size_t start = src.size() / 256;
-        src.resize(limit * 256);
+        if (limit > start)
+            src.resize(limit * 256);
         if (!voiced) {
             for (size_t i = start * 256; i < src.size(); i += 2) {
                 float radius = sqrtf(-2.f * logf(1.f - uniform(i)));
@@ -1953,21 +1987,78 @@ struct Band {
             }
             return;
         }
+        harmonics(f0, start, limit, nullptr);
+    }
+
+    struct Oscillator { float angle, frequency; };
+
+    static inline float sample(float angle, float f) {
+        float count = .47f * sampleRate / f, whole = float(int(count));
+        float divisor = 2 * sinf(angle * .5f);
+        float core = fabsf(divisor) < 1e-6f ? whole : sinf((whole + .5f) * angle) / divisor - .5f;
+        return (core + (count - whole) * cosf((whole + 1) * angle)) * sqrtf(2.f / count);
+    }
+
+    static inline Oscillator oscillator(float a, float b, int j, float &phase) {
+#ifdef ESP_PLATFORM
+        float f = __ieee754_expf(a + (b - a) * (j / 256.f));
+        // The interpolated frequency stays within the model's 50..1100 Hz
+        // envelope. Recover the rounding error of the reciprocal product.
+        constexpr float invRate = 1.f / sampleRate;
+        float q = f * invRate;
+        float error = f - q * sampleRate;
+        phase += q + error * invRate;
+        if (phase >= 1.f) phase -= 1.f;
+#else
+        float f = expf(a + (b - a) * (j / 256.f));
+        phase += f / sampleRate;
+        phase -= floorf(phase);
+#endif
+        float angle = 2 * pi * phase;
+        return {angle, f};
+    }
+
+    void harmonics(const Vec &f0, size_t start, size_t limit, Oscillator *work) {
         for (size_t i = start; i < limit; ++i) {
             float a = logf(f0[i]), b = logf(f0[min(i + 1, f0.size() - 1)]);
             for (int j = 0; j < 256; ++j) {
-                float f = expf(a + (b - a) * (j / 256.f));
-                phase += f / sampleRate;
-                phase -= floorf(phase);
-                float angle = 2 * pi * phase;
-                float count = .47f * sampleRate / f, whole = floorf(count);
-                float divisor = 2 * sinf(angle * .5f);
-                float core = fabsf(divisor) < 1e-6f ? whole : sinf((whole + .5f) * angle) / divisor - .5f;
-                src[i * 256 + j] =
-                    (core + (count - whole) * cosf((whole + 1) * angle)) * sqrtf(2.f / count);
+                auto [angle, f] = oscillator(a, b, j, phase);
+                if (work)
+                    *work++ = {angle, f};
+                else
+                    src[i * 256 + j] = sample(angle, f);
             }
         }
     }
+
+#ifdef ESP_PLATFORM
+    static constexpr int fftSlots = 4 * (512 + 256);
+
+    // Keep the phase recurrence serial. Both cores can evaluate the
+    // independent band-limited samples once the angles are known.
+    void excite(const Vec &f0, int limit) {
+        constexpr int group = 8;
+        // This job finishes before either band starts its FFT, so the
+        // same space after the twiddles can be reused for the phase cache.
+        if (!arena || arenaBytes < fftSlots * sizeof(Complex) + group * 256 * sizeof(Oscillator))
+            return;
+        auto work = reinterpret_cast<Oscillator *>(static_cast<Complex *>(arena) + fftSlots);
+        int start = src.size() / 256;
+        src.reserve(f0.size() * 256);
+        if (limit > start)
+            src.resize(limit * 256);
+        while (start < limit) {
+            const int end = min(start + group, limit);
+            harmonics(f0, start, end, work);
+            worker->split((end - start) * 256, [&](int lo, int hi) {
+                auto out = src.data() + start * 256;
+                for (int i = lo; i < hi; ++i)
+                    out[i] = sample(work[i].angle, work[i].frequency);
+            });
+            start = end;
+        }
+    }
+#endif
 
     // Overlap-add harmonic and noise sources with the neural cepstral envelopes.
 #ifdef ESP_PLATFORM
@@ -1986,7 +2077,7 @@ struct Band {
         bool fast = false;
         Complex *roots = nullptr;
 #ifdef ESP_PLATFORM
-        if (arena && arenaBytes >= 4 * 768 * sizeof(Complex)) {
+        if (arena && arenaBytes >= fftSlots * sizeof(Complex)) {
             roots = static_cast<Complex *>(arena) + (voiced ? 0 : 4 * 512);
             fast = true;
         }
@@ -2027,6 +2118,17 @@ struct Band {
             }
 #endif
         }
+        // Noise slices within one frame differ only in the real DC
+        // coefficient. In the ESP-DSP radix-2 order this coefficient is
+        // always in the unrotated half of every butterfly. The imaginary
+        // outputs are identical. Reuse only their sine/cosine within this
+        // filter call: the acoustic tail reuses arena between calls.
+        Complex *phases = nullptr;
+        int phaseFrame = -1;
+#ifdef ESP_PLATFORM
+        if (!voiced && fast && arenaBytes >= (fftSlots + 129) * sizeof(Complex))
+            phases = static_cast<Complex *>(arena) + fftSlots;
+#endif
         for (; step < end; ++step) {
             const int f = step;
             if (voiced && checkpoint())
@@ -2037,6 +2139,8 @@ struct Band {
                 frame[j] = {k >= 0 && k < int(src.size()) ? src[k] * window[j] : 0.f, 0};
             }
             int sub = min(f, frames * steps - 1);
+            const bool reuse = phases && phaseFrame == sub / steps;
+            phaseFrame = sub / steps;
             auto row = coeff.data() + sub / steps * width;
             auto next = coeff.data() + min((sub + 1) / steps, frames - 1) * width;
             fill(cep, cep + n, Complex{});
@@ -2056,7 +2160,9 @@ struct Band {
 #else
                 float mag = expf(v);
 #endif
-                auto phase = unitPhase(cep[bin].im);
+                auto phase = reuse ? phases[j] : unitPhase(cep[bin].im);
+                if (phases && !reuse)
+                    phases[j] = phase;
                 auto z = frame[bin] * Complex{mag * phase.re, mag * phase.im};
                 if (fast)
                     z.im = -z.im;
@@ -2069,14 +2175,47 @@ struct Band {
                 int k = offset + j;
                 if (k < 0 || k >= int(audio.size()))
                     continue;
+                float value = spectrum[order[j]].re * window[j];
                 float weight = 1.5f;
-                if (k < hop)
+                if (k < hop) {
                     weight -= window[k + 3 * hop] * window[k + 3 * hop];
-                audio[k] += spectrum[order[j]].re * window[j] / (n * weight);
+                    audio[k] += value / (n * weight);
+                } else {
+#ifdef ESP_PLATFORM
+                    // Divisors are 384 and 768. Compensate the rounded
+                    // reciprocal before the separate overlap-add rounding.
+                    float inv = voiced ? 1.f / 768.f : 1.f / 384.f;
+                    float divisor = voiced ? 768.f : 384.f;
+                    float q = value * inv;
+                    float err = value - q * divisor;
+                    audio[k] += q + err * inv;
+#else
+                    audio[k] += value / (n * weight);
+#endif
+                }
             }
         }
     }
 };
+#ifdef ESP_PLATFORM
+// Use otherwise idle cycles before waiting on GDMA. Only retain complete
+// frames and a matching phase; resume partial work via the normal path.
+void SourceJob::advance(int budget) {
+    const int limit = min(int(samples.size()), count + budget);
+    if (count >= limit)
+        return;
+    for (; count < limit; ++count) {
+        int j = count % 256;
+        if (!j) {
+            a = logf((*pitch)[count / 256]);
+            b = logf((*pitch)[count / 256 + 1]);
+        }
+        const auto [angle, f] = Band::oscillator(a, b, j, phase);
+        samples[count] = Band::sample(angle, f);
+        if (j == 255) completePhase = phase;
+    }
+}
+#endif
 bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progress, const char *caption,
                 float speed, Stream stream, void *context) {
     notify = progress;
@@ -2104,14 +2243,17 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     Input input;
     if (!readText(text, input, caption))
         return false;
+    Band harmonic, hiss;
     Spectrum spec;
     if (!predict(input, spec, speed, stream != nullptr))
         return false;
 #ifdef ESP_PLATFORM
+    harmonic.src = std::move(spec.source.samples);
+    harmonic.src.resize(spec.source.count / 256 * 256);
+    harmonic.phase = spec.source.completePhase;
     beforePlayback = false;
 #endif
     Vec audio(spec.f0.size() * 256, 0.f);
-    Band harmonic, hiss;
 #ifdef ESP_PLATFORM
     Vec noise(audio.size(), 0.f);
 #endif
@@ -2132,6 +2274,7 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
             // Projection tiles reuse the FFT scratch, including its twiddles.
             harmonic.dirty = hiss.dirty = true;
         }
+        harmonic.excite(spec.f0, needed);
         worker->split(2, [&](int lo, int hi) {
             if (!lo)
                 harmonic.filter(spec, audio, true, ready);
