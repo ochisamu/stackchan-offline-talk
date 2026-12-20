@@ -1,5 +1,6 @@
-"""Build the K151 experiment from the two verified GGUF files and their Q3 blocks."""
+"""Keep Kohaku INT4 intact. Pack the kana/accent subset of chibi-yomi to Q3."""
 
+import hashlib
 import json
 import math
 import re
@@ -27,17 +28,19 @@ items = []
 extra = (root / "stackchan/voice/kohaku/phrases.tsv").read_text()
 extra += "今日はいい天気だね。明日何時名前元気朝昼夜雨雪晴東京日本電池残量好き嫌色赤黄色音声合成会話世界"
 for model in ["yomi", "tts"]:
-    source = cache / (model + ".gguf")
-    expected = {
-        "yomi": "a3257c28c7c8666c9918bcd59e9865098d94382af58bb515198816bade85a873",
-        "tts": "1679d028b8a70e3fe5838b1b96be94ec3f97dd375dfd7122b038b9cdd1004fe2",
-    }
-    rev = {
-        "yomi": "d76d99c3c193db5bdd3086cb1723e80fb70749fd",
-        "tts": "f1d97065f3bd87586e2af41aef24e9acc8569c95",
-    }[model]
-    url = f"https://huggingface.co/simulacra-inc/chibi-{model}/resolve/{rev}/chibi-runtime/chibi-{model}-int4.gguf"
-    data = fetch(source, url, expected[model])
+    if model == "tts":
+        data = (out / "kohaku-int4.gguf").read_bytes()
+        if (
+            hashlib.sha256(data).hexdigest()
+            != "d6f301ab1946a27b10ad4c98473b5621621d5734b95c8940bf932c2823c94ba1"
+        ):
+            raise ValueError("Expected locally trained Kohaku INT4")
+    else:
+        data = fetch(
+            cache / "yomi.gguf",
+            "https://huggingface.co/simulacra-inc/chibi-yomi/resolve/d76d99c3c193db5bdd3086cb1723e80fb70749fd/chibi-runtime/chibi-yomi-int4.gguf",
+            "a3257c28c7c8666c9918bcd59e9865098d94382af58bb515198816bade85a873",
+        )
     meta, _, tensors = parse(data)
     if model == "yomi":
         chars = meta["chibi-yomi.chars"]
@@ -47,13 +50,22 @@ for model in ["yomi", "tts"]:
             if len(c) == 1
             and (c in extra or ord(c) < 128 or "ぁ" <= c <= "ヿ" or c in "。、！？")
         ]
-        tokens = meta["chibi-yomi.tokens"]
+
         moras = meta["chibi-yomi.moras"]
     else:
+        voice = meta["chibi-tts.voices"].index("kohaku")
         phones = meta["chibi-tts.input.symbols"]
     for offset, size, kind, name, dims in tensors:
         n = math.prod(dims)
-        if kind == 3:
+        if model == "tts":
+            # Q4_1 scale and offset, packed nibbles and all FP32 vectors as trained.
+            if kind not in (0, 3):
+                raise ValueError(name)
+            buf = data[offset : offset + (20 * (n // 32) if kind == 3 else n * 4)]
+            kind = 4 if kind == 3 else 32
+        elif name.startswith(("slot.", "slot_encoder.", "expand.", "out.", "norm.")):
+            continue
+        elif kind == 3:
             buf = pack(data, offset, n)
             if name == "embed.0.weight":
                 buf = buf[:8] + b"".join(
@@ -112,7 +124,7 @@ def strings(name, values):
 
 
 strings("alphabet", [chars[i] for i in keep])
-strings("kana", tokens)
+header.append(f"static constexpr int kohakuVoice = {voice};")
 strings("moras", moras)
 strings("phones", phones)
 # Convert the Apache-2.0 upstream mora dictionary to compact phone IDs.

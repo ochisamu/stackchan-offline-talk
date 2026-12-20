@@ -38,9 +38,11 @@ ListeningLight listeningLight;
 int64_t retryLightOffAt = 0;
 constexpr int rate = Utterance::rate, diagnosticSamples = 5 * rate;
 VoiceControls controls;
+bool useChibi = true;
 bool replied = false;
 int followups = 0;
 void showSettings() {
+    screen::chibiSelected=useChibi;
     screen::volumeChoice = controls.volume;
     screen::speedChoice = controls.speed;
     screen::show(State::Settings, "");
@@ -115,7 +117,7 @@ float speechLevel(const int16_t *pcm, size_t samples) {
     return std::clamp((rms - .008f) * 9.f, 0.f, 1.f);
 }
 
-void speak(const char *reading, const char *display) {
+void speakSano(const char *reading, const char *display) {
     pollPowerButton();
     const int64_t renderAt = esp_timer_get_time();
     screen::caption(display);
@@ -207,6 +209,12 @@ void speak(const char *reading, const char *display) {
     std::snprintf(metric, sizeof(metric), "SPEAKER_DONE:samples=%u rate=%d volume=%u\n", unsigned(total), SAAN_SR, unsigned(controls.levels[controls.volume]));
     logText(metric);
     ready();
+}
+
+void tryChibi(const char *text,bool exportAudio=false,bool silent=false,const char *display=nullptr);
+void speak(const char *reading,const char *display) {
+    if(useChibi) tryChibi(reading,false,false,display ? display : reading);
+    else speakSano(reading,display);
 }
 
 void replyTo(const char *text) {
@@ -444,19 +452,28 @@ void reportModelHash() {
     logText(line);
 }
 constexpr char demoText[] = "今日はいい天気だね。";
-void tryChibi(const char *text, bool exportAudio = false, bool silent = false) {
+void tryChibi(const char *text, bool exportAudio, bool silent,const char *display) {
+    const bool conversation = display != nullptr;
+    if(!conversation && !std::strcmp(text,demoText)) {
+        display=demoText;
+        text="きょうわいいてんきだね。";
+    }
+    if(!std::strcmp(text,"こんにちは")) {
+        if(!display) display=text;
+        text="こんにちわ";
+    }
     wakeForInput();
     head.reset();
-    followups = 0;
-    screen::caption(text);
-    screen::show(State::Thinking, "読みを調べています");
+    if(!conversation) followups = 0;
+    screen::caption(display ? display : text);
+    screen::show(State::Thinking, "コハクの声を準備中");
     size_t initial = heap_caps_get_free_size(external);
     bool monitoring = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
     auto pcm = allocate<int16_t>(chibi::maxFrames * 256);
     size_t samples = 0;
     int64_t start = esp_timer_get_time();
     bool stopped = false;
-    logText("CHIBI:start\n");
+    logText("CHIBI:start\nVOICE:kohaku-int4\n");
     auto progress = [](const char *stage) {
         pollPowerButton();
         if (stage) {
@@ -468,7 +485,7 @@ void tryChibi(const char *text, bool exportAudio = false, bool silent = false) {
         if (esp_timer_get_time() - screen::painted >= 950000) screen::tick();
         return !head.released(esp_timer_get_time());
     };
-    bool rendered = pcm && chibi::synthesize(text, pcm.get(), samples, progress);
+    bool rendered = pcm && chibi::synthesize(text, pcm.get(), samples, progress, display, conversation && controls.speed == 0 ? .93f : 1.f);
     if (monitoring) {
         size_t minimum = heap_caps_get_minimum_free_size(external);
         heap_caps_monitor_local_minimum_free_size_stop();
@@ -487,7 +504,9 @@ void tryChibi(const char *text, bool exportAudio = false, bool silent = false) {
         screen::show(State::Speaking, "お話し中");
         const auto playAt = esp_timer_get_time();
         bool ok = M5.Speaker.playRaw(pcm.get(), samples, chibi::sampleRate, false, 1, 0);
+        if (ok) { logDuration("CHIBI_FIRST_QUEUE_MS",start); if (conversation) neck.nod(); }
         while (ok && M5.Speaker.isPlaying(0)) {
+            if(conversation) neck.tick();
             pollPowerButton();
             const auto now = esp_timer_get_time();
             if (head.released(now)) { stopped = true; break; }
@@ -505,6 +524,7 @@ void tryChibi(const char *text, bool exportAudio = false, bool silent = false) {
         M5.Speaker.end();
         if (!ok) { retry("SPEAKER", "再生できませんでした"); return; }
     }
+    if(conversation){neck.finish();replied=!stopped;}
     if (exportAudio && !stopped) {
         char header[64];
         std::snprintf(header, sizeof header, "CHIBI_PCM:%zu\n", samples * sizeof(int16_t));
@@ -524,7 +544,7 @@ void command(const char *s) {
         if (M5.In_I2C.readRegister(0x34, 0x90, &rail, 1, 100000))
             logText((rail & 0x80) ? "BACKLIGHT:on\n" : "BACKLIGHT:off\n");
         reportModelHash();
-        logText("STACKCHAN_OFFLINE:K151 RALOMI BPE_W8A8 SANOTTS\n");
+        logText(useChibi?"STACKCHAN_OFFLINE:K151 RALOMI BPE_W8A8 CHIBI_KOHAKU\n":"STACKCHAN_OFFLINE:K151 RALOMI BPE_W8A8 SANOTTS\n");
     } else if (!std::strcmp(s, "FRAME")) {
         // Export exactly the frame shown on the panel, with no camera access.
         logText("RGB:320:240\n");
@@ -539,6 +559,8 @@ void command(const char *s) {
     else if (!std::strcmp(s, "CHIBIWAV")) tryChibi(demoText, true);
     else if (!std::strcmp(s, "CHIBI")) tryChibi(demoText);
     else if (!std::strncmp(s, "CHIBI ", 6)) tryChibi(s + 6);
+    else if (!std::strcmp(s, "CHIBIMODE")) { useChibi=true; logText("VOICE:chibi\n"); }
+    else if (!std::strcmp(s, "SANOMODE")) { useChibi=false; logText("VOICE:sano\n"); }
     else if (!std::strcmp(s, "CHAT")) listen();
     else if (!std::strcmp(s, "REC")) recordDiagnostic();
     else if (!std::strcmp(s, "TESTCHAT")) testAudio();
@@ -586,8 +608,9 @@ extern "C" void app_main() {
         if (head.pressed() || M5.Touch.getCount()) wakeForInput();
         const bool inSettings = screen::state == State::Settings;
         if (inSettings && (faceTap || headTap)) {
-            if (headTap || (touch.y >= 193 && touch.y < 235 && touch.x >= 80 && touch.x < 240)) ready();
+            if (headTap || (touch.y >= 193 && touch.y < 235 && touch.x >= 160 && touch.x < 320)) ready();
             else {
+                if (touch.y >= 193 && touch.y < 235 && touch.x < 160) useChibi=!useChibi;
                 if (touch.y >= 64 && touch.y < 106) controls.select(true, std::clamp(int(touch.x) * 3 / 320, 0, 2));
                 if (touch.y >= 140 && touch.y < 182) controls.select(false, touch.x >= 160);
                 showSettings();

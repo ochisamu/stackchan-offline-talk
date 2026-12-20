@@ -107,6 +107,22 @@ static float half(const uint8_t *p) {
 }
 void Tensor::row(int index, float *out) const {
     const uint8_t *base = data[region] + offset;
+    if (type == 32) {
+        memcpy(out, base + index * width * 4, width * 4);
+        return;
+    }
+    if (type == 4) {
+        auto p = base + index * (width / 32) * 20;
+        for (int i = 0; i < width; i += 32, p += 20) {
+            float scale = half(p), bias = half(p + 2);
+            for (int j = 0; j < 16; ++j) {
+                int v = p[4 + j];
+                out[i + j] = bias + scale * (v & 15);
+                out[i + j + 16] = bias + scale * (v >> 4);
+            }
+        }
+        return;
+    }
     if (!type) {
         base += 2 * index * width;
         for (int i = 0; i < width; ++i)
@@ -580,42 +596,52 @@ struct Input {
     }
 };
 
-static bool readText(const string &text, Input &out) {
+// The conversation engine supplies phonetic kana separately from the LCD
+// caption. Keep the contextual encoder and the accent/pitch heads.
+static bool readText(const string &text, Input &out, const char *caption) {
     vector<int> chars;
-    for (size_t i = 0; i < text.size();) {
-        size_t start = i++;
-        while (i < text.size() && (text[i] & 0xc0) == 0x80)
-            ++i;
-        auto c = text.substr(start, i - start);
-        if (c == "？")
-            c = "?";
-        if (c == "！")
-            c = "!";
-        int id = findId(alphabet, c);
-        if (id < 0 || chars.size() >= 32)
-            return false;
-        chars.push_back(id);
-    }
-    if (chars.empty())
+    vector<string> reading;
+    auto collect = [&](const string &src, bool phonetic) {
+        for (size_t i = 0; i < src.size();) {
+            size_t start = i++;
+            while (i < src.size() && (src[i] & 0xc0) == 0x80)
+                ++i;
+            auto c = src.substr(start, i - start);
+            if (c == "？")
+                c = "?";
+            if (c == "！")
+                c = "!";
+            if (c == "、")
+                c = "。";
+            int id = findId(alphabet, c);
+            if (id < 0 || chars.size() >= 32)
+                return false;
+            chars.push_back(id);
+            if (!phonetic || c == "。" || c == "?" || c == "!" || c == " " || c == "." || c == ",")
+                continue;
+            if (c >= "ぁ" && c <= "ゖ" && c.size() == 3) {
+                unsigned cp = ((c[1] & 63) << 6) | (c[2] & 63);
+                cp += 0x60;
+                c[1] = char(0x80 | (cp >> 6));
+                c[2] = char(0x80 | (cp & 63));
+            }
+            reading.push_back(c);
+        }
+        return !chars.empty();
+    };
+    if (!collect(text, true) || reading.empty())
         return false;
+    if (caption && *caption) {
+        auto saved = chars;
+        chars.clear();
+        if (!collect(caption, false))
+            chars = std::move(saved);
+    }
     auto x = linear(embeddings("yembed.0", chars), "yembed.1");
     position(x, "ypos", 256, 32);
     stack(x, "yencoder", 6);
     if (cancelled)
         return false;
-    Vec slots = linear(x, "yexpand");
-    position(slots, "yslot", 256, 6);
-    stack(slots, "yslot_encoder", 2);
-    norm(slots, "ynorm");
-    auto logits = linear(slots, "yout");
-    vector<string> reading;
-    int prev = 0;
-    for (size_t i = 0; i < chars.size() * 6; ++i) {
-        int k = best(logits, i, std::size(kana));
-        if (k && k != prev)
-            reading.push_back(kana[k]);
-        prev = k;
-    }
     vector<int> ids;
     for (size_t i = 0; i < reading.size(); ++i) {
         int pair = i + 1 < reading.size() ? findId(moras, reading[i] + reading[i + 1]) : -1;
@@ -674,11 +700,12 @@ static bool readText(const string &text, Input &out) {
         }
         i = end;
     }
-    if (text.ends_with("？") || text.ends_with("?"))
+    string endMark = caption && *caption ? caption : text;
+    if (endMark.ends_with("？") || endMark.ends_with("?"))
         out.push(6);
-    else if (text.ends_with("！") || text.ends_with("!"))
+    else if (endMark.ends_with("！") || endMark.ends_with("!"))
         out.push(7);
-    else if (text.ends_with("。") || text.ends_with("."))
+    else if (endMark.ends_with("。") || endMark.ends_with("."))
         out.push(5);
     out.push(2);
     auto voiceless = [](int id) {
@@ -736,8 +763,8 @@ struct Spectrum {
     Vec f0, harmonic, noise;
     int lead, trail;
 };
-static bool predict(const Input &in, Spectrum &spec) {
-    const int voice = 1; // mio
+static bool predict(const Input &in, Spectrum &spec, float speed) {
+    const int voice = kohakuVoice;
     auto hidden = embeddings("ttokens", in.ids);
     add(hidden, embeddings("tstress", in.pitch));
     auto speaker = embeddings("tvoices", {voice});
@@ -753,7 +780,7 @@ static bool predict(const Input &in, Spectrum &spec) {
     Vec pos;
     for (size_t i = 0; i < in.ids.size(); ++i) {
         int token = in.ids[i];
-        int n = max(1, int(nearbyintf(expm1f(clamp(d[2 * i], 0.f, 6.f)))));
+        int n = max(1, int(nearbyintf(expm1f(clamp(d[2 * i], 0.f, 5.9939614f)) / speed)));
         if (token < 8 && token != 1 && token != 2 && d[2 * i + 1] <= 0)
             n = 0;
         if (owner.size() + n > maxFrames)
@@ -942,7 +969,8 @@ static void filter(const Spectrum &s, Vec &audio, bool voiced) {
         }
     }
 }
-bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progress) {
+bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progress, const char *caption,
+                float speed) {
     notify = progress;
 
     cancelled = false;
@@ -961,10 +989,10 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
         return false;
     }
     Input input;
-    if (!readText(text, input))
+    if (!readText(text, input, caption))
         return false;
     Spectrum spec;
-    if (!predict(input, spec))
+    if (!predict(input, spec, speed))
         return false;
     Vec audio(spec.f0.size() * 256);
 #ifdef ESP_PLATFORM

@@ -85,6 +85,7 @@ inline void drawBattery() {
     }
 }
 
+static bool chibiSelected = true;
 inline void drawSettings() {
     canvas.fillScreen(bg);
     canvas.setTextDatum(textdatum_t::middle_center);
@@ -97,7 +98,8 @@ inline void drawSettings() {
     canvas.drawString("話す速さ", 160, 124);
     settingsButton(0, 140, 160, "ゆっくり", speedChoice == 0);
     settingsButton(160, 140, 160, "ふつう", speedChoice == 1);
-    settingsButton(80, 193, 160, "完了", false);
+    settingsButton(0, 193, 160, chibiSelected ? "声：chibi" : "声：Sano", true);
+    settingsButton(160, 193, 160, "完了", false);
     drawBattery();
     canvas.pushSprite(0, 0);
 }
