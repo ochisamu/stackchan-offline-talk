@@ -1,5 +1,5 @@
 set(LAB "${CMAKE_CURRENT_LIST_DIR}/../..")
-idf_component_register(SRCS "main.cpp" "../chibi/chibi.cpp" "speech.c" "speech_output.c"
+idf_component_register(SRCS "main.cpp" "../chibi/chibi.cpp" "../chibi/dot16.S" "speech.c" "speech_output.c"
     "${LAB}/firmware/main/lm_bridge.c" "${LAB}/tiny_lm/klm.c"
     "${LAB}/runtime/reply_support.c"
     INCLUDE_DIRS "." "../chibi" "${LAB}/.cache/chibi-lab" "${LAB}/firmware/main" "${LAB}/tiny_lm" "${LAB}/runtime" "${CMAKE_CURRENT_LIST_DIR}/../generated"
