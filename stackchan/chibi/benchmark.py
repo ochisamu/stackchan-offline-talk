@@ -59,11 +59,15 @@ def kernel(port, name=None):
 def run(port, cmd, expected):
     port.write((cmd + "\n").encode())
     deadline = time.monotonic() + 35
-    elapsed = digest = first = lead = None
+    elapsed = digest = first = lead = volume = None
     while time.monotonic() < deadline:
         msg = port.readline().strip()
         if msg.startswith((b"ERROR:", b"SPEAKER:queue_empty", b"CHIBI:stopped")):
             raise RuntimeError(msg)
+        if msg.startswith(b"TEST_VOLUME:"):
+            volume = int(msg.split(b":")[1])
+            if not 0 <= volume <= 55:
+                raise ValueError(f"Unexpected test speaker volume {volume}")
         if msg.startswith(b"CHIBI_FIRST_QUEUE_MS:"):
             first = int(msg.split(b":")[1])
         if msg.startswith(b"CHIBI_MIN_LEAD_MS:"):
@@ -84,7 +88,9 @@ def run(port, cmd, expected):
             if cmd.startswith("CHIBIWAV"):
                 if first is None or first >= elapsed or lead is None or lead <= 0:
                     raise ValueError(f"{cmd} timing check failed: {first=} {elapsed=} {lead=}")
-                return f"queue {first} ms, min lead {lead} ms, total {elapsed}"
+                # Older firmwares do not report the mixer setting.
+                level = volume if volume is not None else "unknown"
+                return f"volume {level}, queue {first} ms, min lead {lead} ms, total {elapsed}"
             return elapsed
     raise TimeoutError(cmd)
 

@@ -14,6 +14,7 @@
 extern "C" void chibi_softmax(float *, int, float *, const float *);
 extern "C" void chibi_attention_tile(const float *, const float *, int, int, float *, const float *);
 #include "dsps_fft2r.h"
+#include "row_transfer.hpp"
 #include "tile_layout.hpp"
 #include "esp_heap_caps.h"
 #include "esp_rom_crc.h"
@@ -345,6 +346,7 @@ class Worker {
     }
 };
 static Worker *worker;
+static bool beforePlayback;
 extern "C" void chibi_dot16_tile(const int16_t *, const int16_t *, int, int, int32_t *);
 static Kernel kernel = Kernel::Mixed;
 const char *kernelName() {
@@ -504,6 +506,54 @@ static uint32_t gelu(const float *src, float *dst, int count) {
     }
     return peak;
 }
+static RowTransfer transfers;
+// While one bank is being quantized, drain the previous quantized
+// rows and fetch the next activations into the other bank.
+template<class T>
+static bool streamGelu(const Vec &x, T *acts, float *factors, int n) {
+    constexpr int width = 640;
+    const int batch = activationRows<T>(arenaBytes);
+    if (batch < 4 || ((uintptr_t(x.data()) | uintptr_t(acts)) & 63) ||
+        !esp_ptr_external_ram(x.data()) || !esp_ptr_external_ram(acts) || !esp_ptr_dma_capable(arena))
+        return false;
+    auto &dma = transfers;
+    if (!dma.open() ||
+        esp_cache_msync(const_cast<float *>(x.data()), x.size() * 4, ESP_CACHE_MSYNC_FLAG_DIR_C2M) != ESP_OK ||
+        esp_cache_msync(acts, n * width * sizeof(T), ESP_CACHE_MSYNC_FLAG_DIR_C2M |
+                         ESP_CACHE_MSYNC_FLAG_INVALIDATE) != ESP_OK)
+        return false;
+    auto in = static_cast<float *>(arena);
+    auto out = reinterpret_cast<T *>(in + 2 * batch * width);
+    auto exchange = [&](int buf, int first) {
+        for (int r = 0; r < batch; ++r) {
+            int slot = (buf * batch + r) * width;
+            int old = first + r - 2 * batch;
+            if (old >= 0 && old < n)
+                dma.add(out + slot, acts + old * width, width * sizeof(T));
+            if (first + r < n)
+                dma.add(x.data() + (first + r) * width, in + slot, width * sizeof(float));
+        }
+        dma.start();
+    };
+    exchange(0, 0);
+    for (int j = 0, buf = 0; j < n + batch; j += batch, buf ^= 1) {
+        dma.wait();
+        if (!dma.ok())
+            return false;
+        exchange(buf ^ 1, j + batch);
+        if (j < n)
+            worker->split(min(batch, n - j), [&](int lo, int hi) {
+                for (int r = lo; r < hi; ++r) {
+                    int slot = (buf * batch + r) * width;
+                    auto peak = gelu(in + slot, in + slot, width);
+                    factors[j + r] = quantize(in + slot, out + slot, width, peak);
+                }
+            });
+    }
+    dma.wait();
+    return dma.ok() && esp_cache_msync(acts, n * width * sizeof(T), ESP_CACHE_MSYNC_FLAG_DIR_M2C) == ESP_OK;
+}
+
 extern "C" void chibi_tap(float *, const float *, const float *);
 struct SpeechRows {
     float scale[192], offset[192], taps[7][192], bias[192];
@@ -588,7 +638,8 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
         worker->split(n, [&](int lo, int hi) {
             prep->pack(x, acts, factors, lo, hi, static_cast<float *>(arena) + (lo ? ringFloats : 0));
         });
-    } else {
+    } else if (!beforePlayback || resident || !activateInput || w.width != 640 || n < 96 ||
+               !streamGelu(x, acts, factors, n)) {
         worker->split(n, [&](int lo, int hi) {
             alignas(16) float local[1024];
             for (int j = lo; j < hi; ++j) {
@@ -653,6 +704,19 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
             store(bank, j, first, count, dots);
         }
     };
+    auto &writer = transfers;
+    bool scatter = false;
+    int chunk = batch;
+    if (beforePlayback && batch >= 12 && !residual && !begin && !end && n >= 96 && w.width == 192 &&
+        (w.rows == 640 || w.rows == 576) && !(cols % 16) && !(uintptr_t(y.data()) % 64) &&
+        esp_ptr_external_ram(y.data()) && esp_ptr_dma_capable(rows) && writer.open()) {
+        // Every cache line is fully overwritten. Evict any stale CPU copy
+        // before starting, and invalidate again before the first CPU read.
+        scatter = esp_cache_msync(y.data(), y.size() * sizeof(float),
+                                  ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE) == ESP_OK;
+        if (scatter)
+            chunk = scatterRows(batch);
+    }
     auto streamProduct = [&](int first, int count) {
         auto base = reinterpret_cast<int32_t *>(rows + (cols + (resident ? n : 0)) * w.width);
         // CPU0 uses the current bank. CPU1 fills the next input bank
@@ -660,9 +724,53 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
         auto inputs = reinterpret_cast<T *>(base + 2 * batch * cols);
         auto stage = [&](int buf, int j) {
             if (!resident && j < n)
-                memcpy(inputs + buf * batch * w.width, acts + j * w.width,
-                       min(batch, n - j) * w.width * sizeof(T));
+                memcpy(inputs + buf * chunk * w.width, acts + j * w.width,
+                       min(chunk, n - j) * w.width * sizeof(T));
         };
+        if (scatter) {
+            // Split the two dot banks into three smaller banks. CPU0
+            // computes batch j, CPU1 scales j-1 in place and GDMA writes
+            // j-2. Finish the transfer before CPU0 can reuse that bank.
+            stage(0, 0);
+            for (int j = 0, buf = 0; j < n + chunk; j += chunk, buf = (buf + 1) % 3) {
+                worker->split(2, [&](int lo, int hi) {
+                    if (lo == 0)
+                        for (int r = 0; r < chunk && j + r < n; ++r)
+                            dot(0, resident ? acts + (j + r) * w.width : inputs + (buf * chunk + r) * w.width,
+                                count, base + (buf * chunk + r) * cols);
+                    if (hi == 2)
+                        stage((buf + 1) % 3, j + chunk);
+                    if (hi == 2 && j >= chunk) {
+                        const int prev = j - chunk, len = min(chunk, n - prev);
+                        auto bank = base + ((buf + 2) % 3) * chunk * cols;
+                        for (int r = 0; r < len; ++r) {
+                            auto row = bank + r * cols;
+                            float scale = factors[prev + r];
+                            for (int k = 0; k < count; ++k)
+                                row[k] = bit_cast<int32_t>(bias[first + k] +
+                                    ((sizeof(T) == 1 ? 1.f : 128.f) * float(row[k])) * scales[0][k] * scale);
+                        }
+                        writer.wait();
+                        if (writer.ok()) {
+                            for (int r = 0; r < len; ++r)
+                                writer.add(bank + r * cols, y.data() + (prev + r) * w.rows + first, count * 4);
+                            writer.start();
+                        }
+                    }
+                });
+            }
+            writer.wait();
+            if (writer.ok())
+                return;
+            // Recompute the incomplete column range on the CPU. Earlier
+            // batches are complete, and the input rows are still intact.
+            scatter = false;
+            chunk = batch;
+            if (esp_cache_msync(y.data(), y.size() * sizeof(float), ESP_CACHE_MSYNC_FLAG_DIR_M2C) != ESP_OK) {
+                cancelled = true;
+                return;
+            }
+        }
         stage(0, 0);
         // The extra iteration drains the last bank. split() joins before
         // each swap and its single-task fallback executes both branches.
@@ -706,6 +814,10 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
             bank ^= 1;
         } else
             product(bank, first, count);
+    }
+    if (scatter && esp_cache_msync(y.data(), y.size() * sizeof(float), ESP_CACHE_MSYNC_FLAG_DIR_M2C) != ESP_OK) {
+        checkpoint("CHIBI:transfer_failed");
+        cancelled = true;
     }
 }
 #else
@@ -1717,6 +1829,7 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     cancelled = false;
     samples = 0;
 #ifdef ESP_PLATFORM
+    beforePlayback = true;
     Scratch scratch;
     string pool = string("CHIBI_SRAM:") + to_string(arenaBytes) + "\nCHIBI_MATH:" + kernelName();
     checkpoint(pool.c_str());
@@ -1746,6 +1859,9 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     Spectrum spec;
     if (!predict(input, spec, speed, stream != nullptr))
         return false;
+#ifdef ESP_PLATFORM
+    beforePlayback = false;
+#endif
     Vec audio(spec.f0.size() * 256, 0.f);
     Band harmonic, hiss;
 #ifdef ESP_PLATFORM

@@ -4,6 +4,14 @@
 #include <cstdint>
 
 namespace chibi {
+// One descriptor per row, per direction. Activation streaming drains
+// and refills the other bank in a single transaction.
+constexpr int transferRows = 24;
+template<class T> constexpr int activationRows(std::size_t bytes) {
+    return std::min(transferRows / 2, int(bytes / (2 * 640 * (sizeof(float) + sizeof(T)))));
+}
+constexpr int scatterRows(int batch) { return 2 * batch / 3; }
+
 constexpr int ringFloats = 8 * 192;
 struct TileLayout {
     bool resident, overlap;

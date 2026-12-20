@@ -40,6 +40,14 @@ ListeningLight listeningLight;
 int64_t retryLightOffAt = 0;
 constexpr int rate = Utterance::rate, diagnosticSamples = 5 * rate;
 VoiceControls controls;
+// Only the current synchronous USB playback test uses the lower mixer
+// setting. Never change the user's saved volume or the exported PCM.
+bool usbPlaybackTest = false;
+constexpr uint8_t testVolume = 55;
+uint8_t playbackVolume() {
+    const auto normal = controls.levels[controls.volume];
+    return usbPlaybackTest ? std::min(normal, testVolume) : normal;
+}
 bool useChibi = true;
 bool replied = false;
 int followups = 0;
@@ -57,6 +65,15 @@ template<typename T> Buffer<T> allocate(size_t count) {
 void logText(const char *msg) {
     // A USB host is optional. A full log queue must never stall a battery-powered turn.
     usb_serial_jtag_write_bytes(msg, std::strlen(msg), 0);
+}
+void setPlaybackVolume() {
+    const auto level = playbackVolume();
+    M5.Speaker.setVolume(level);
+    if (usbPlaybackTest) {
+        char msg[40];
+        std::snprintf(msg, sizeof msg, "TEST_VOLUME:%u\n", unsigned(level));
+        logText(msg);
+    }
 }
 void wakeForInput() {
     if (screen::activity()) logText("DISPLAY:on\n");
@@ -130,7 +147,7 @@ void speakSano(const char *reading, const char *display) {
         retry("TTS_TEXT", "読み上げられませんでした"); return;
     }
     if (!M5.Speaker.begin()) { retry("TTS_OUTPUT", "音声を準備できませんでした"); return; }
-    M5.Speaker.setVolume(controls.levels[controls.volume]);
+    setPlaybackVolume();
     size_t total = 0;
     std::unique_ptr<SpeechStream, decltype(&speech_close)> stream(
         speech_open(normalized, controls.speed == 0, &total), &speech_close);
@@ -211,7 +228,7 @@ void speakSano(const char *reading, const char *display) {
     replied = true;
     if (interrupted) { logText("SPEAKER_STOPPED\n"); screen::caption(""); ready(); return; }
     char metric[80];
-    std::snprintf(metric, sizeof(metric), "SPEAKER_DONE:samples=%u rate=%d volume=%u\n", unsigned(total), SAAN_SR, unsigned(controls.levels[controls.volume]));
+    std::snprintf(metric, sizeof(metric), "SPEAKER_DONE:samples=%u rate=%d volume=%u\n", unsigned(total), SAAN_SR, unsigned(playbackVolume()));
     logText(metric);
     ready();
 }
@@ -514,7 +531,7 @@ struct ChibiPlayback {
         if (!opened) {
             if (!M5.Speaker.begin()) return false;
             opened = true;
-            M5.Speaker.setVolume(controls.levels[controls.volume]);
+            setPlaybackVolume();
             screen::show(State::Speaking, "お話し中");
         }
         do {
@@ -659,6 +676,12 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
 }
 
 void command(const char *s) {
+    usbPlaybackTest = !std::strncmp(s, "TEST", 4) || !std::strncmp(s, "CHIBIWAV", 8) ||
+                      !std::strcmp(s, "CHIBI") || !std::strncmp(s, "CHIBI ", 6) ||
+                      !std::strncmp(s, "ASKSAY ", 7);
+    struct ResetTestVolume {
+        ~ResetTestVolume() { usbPlaybackTest = false; }
+    } resetTestVolume;
     if (!std::strcmp(s, "ID")) {
         logText(screen::headAvailable ? "HEAD_TOUCH:SI12T\n" : "HEAD_TOUCH:UNAVAILABLE\n");
         // CoreS3 AXP2101 DLDO1 powers the LCD backlight.
