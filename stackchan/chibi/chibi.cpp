@@ -14,6 +14,7 @@
 extern "C" void chibi_softmax(float *, int, float *, const float *);
 extern "C" void chibi_attention_tile(const float *, const float *, int, int, float *, const float *);
 #include "dsps_fft2r.h"
+#include "tile_layout.hpp"
 #include "esp_heap_caps.h"
 #include "esp_rom_crc.h"
 #include "esp_timer.h"
@@ -32,6 +33,30 @@ using namespace std;
 // when the producer overwrites every element, including padding.
 template <typename T> struct TensorAllocator : allocator<T> {
     using allocator<T>::allocator;
+#ifdef ESP_PLATFORM
+    // Align large tensors to the S3 cache line. Full 192- and 640-channel
+    // speech rows then start on a line boundary, even in PSRAM.
+    static constexpr size_t externalThreshold = 16384 / sizeof(T);
+    T *allocate(size_t n) {
+        if (n < externalThreshold)
+            return allocator<T>::allocate(n);
+        if (n <= SIZE_MAX / sizeof(T)) {
+            const size_t bytes = n * sizeof(T);
+            auto p = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!p)
+                p = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
+            if (p)
+                return static_cast<T *>(p);
+        }
+        std::__throw_bad_alloc();
+    }
+    void deallocate(T *p, size_t n) {
+        if (n < externalThreshold)
+            allocator<T>::deallocate(p, n);
+        else
+            heap_caps_free(p);
+    }
+#endif
     template <class U> struct rebind { using other = TensorAllocator<U>; };
     template <class U> void construct(U *p) { ::new (p) U; }
     template <class U, class... A> void construct(U *p, A&&... args) {
@@ -479,6 +504,7 @@ static uint32_t gelu(const float *src, float *dst, int count) {
     }
     return peak;
 }
+extern "C" void chibi_tap(float *, const float *, const float *);
 struct SpeechRows {
     float scale[192], offset[192], taps[7][192], bias[192];
     bool filter;
@@ -529,8 +555,12 @@ struct SpeechRows {
                 memcpy(local, bias, sizeof(bias));
                 for (int k = left; k <= right; ++k) {
                     const float *row = ring[k % 7];
-                    for (int i = 0; i < 192; ++i)
-                        local[i] += row[i] * taps[k - j + 3][i];
+                    const float *tap = taps[k - j + 3];
+                    if ((uintptr_t(tap) & 15) == 0)
+                        chibi_tap(local, row, tap);
+                    else
+                        for (int i = 0; i < 192; ++i)
+                            local[i] += row[i] * tap[i];
                 }
             }
             factors[j] = quantize(filter ? local : ring[j % 7], acts + j * 192, 192);
@@ -541,39 +571,20 @@ struct SpeechRows {
 template <class T>
 static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, int begin, int end,
                  bool activateInput, Vec *residual, const SpeechRows *prep) {
-    int capacity = int(arenaBytes / sizeof(T));
     alignas(16) float factors[maxFrames], scales[2][128];
-    bool resident = (n + min(w.rows, 16)) * w.width <= capacity;
-    // Reuse the weight area for two normalization rings until decode starts.
-    constexpr int ringFloats = 8 * 192;
-    // The pipeline may give up 16 columns to its dot buffers below.
-    if (prep && (capacity - (n + 16) * w.width) * int(sizeof(T)) < 2 * ringFloats * int(sizeof(float)))
-        resident = false;
-    const int available = (capacity - (resident ? n * w.width : 0)) / w.width;
-    // With many frames CPU1 applies scales and residuals while CPU0
-    // computes the next batch. Small tiles instead overlap weight decoding.
-    const bool pipeline = n >= 64 && w.width >= 192 && available >= 64 && w.rows >= 128;
-    // Encoder inputs can already hide the next weight decode at 24 rows.
-    // For shorter sequences, split the decode itself across both cores.
-    const bool overlap = !pipeline && resident && n >= 24 && available >= 32 && w.rows >= min(128, available);
-    const int banks = overlap ? 2 : 1;
-    int cols = min(128, available / banks);
-    int batch = 0;
-    if (pipeline) {
-        // [weights][resident inputs, if any][two banks of int32 dots].
-        // Trim one group of columns if the scratch block is nearly full.
-        auto capacityForDots = [&]() {
-            int bytes = (available - cols) * int(sizeof(T)) * w.width;
-            return min(24, bytes / (2 * cols * int(sizeof(int32_t))));
-        };
-        if (capacityForDots() < 8)
-            cols -= 16;
-        batch = capacityForDots();
-    }
+    const auto [resident, overlap, banks, cols, batch] =
+        tileLayout<T>(arenaBytes, n, w.width, w.rows, prep != nullptr);
     vector<T, TensorAllocator<T>> ext(resident ? 0 : n * w.width);
     auto rows = static_cast<T *>(arena);
     auto acts = resident ? rows + banks * cols * w.width : ext.data();
     if (prep) {
+        // Borrow the unused space after both normalization rings until
+        // the weight decode starts. Keep filter taps resident in SRAM.
+        constexpr int occupied = 2 * ringFloats * sizeof(float);
+        if (prep->filter && size_t(banks * cols * w.width) * sizeof(T) >= occupied + sizeof(SpeechRows)) {
+            auto local = reinterpret_cast<SpeechRows *>(static_cast<uint8_t *>(arena) + occupied);
+            prep = ::new (local) SpeechRows(*prep);
+        }
         worker->split(n, [&](int lo, int hi) {
             prep->pack(x, acts, factors, lo, hi, static_cast<float *>(arena) + (lo ? ringFloats : 0));
         });
@@ -605,12 +616,7 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
             scales[bank][i] = quantize(unpacked, rows + (bank * cols + i) * w.width, w.width);
         }
     };
-    auto dot = [&](int bank, int j, int count, T *local, int32_t *dst) {
-        auto a = acts + j * w.width;
-        if (!resident) {
-            memcpy(local, a, w.width * sizeof(T));
-            a = local;
-        }
+    auto dot = [&](int bank, const T *a, int count, int32_t *dst) {
         auto weights = rows + bank * cols * w.width;
         if constexpr (sizeof(T) == 1)
             chibi_dot8_tile(a, weights, w.width, count, dst);
@@ -638,21 +644,39 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
         alignas(16) T local[1024];
         int32_t dots[128];
         for (int j = 0; j < n; ++j) {
-            dot(bank, j, count, local, dots);
+            const T *a = acts + j * w.width;
+            if (!resident) {
+                memcpy(local, a, w.width * sizeof(T));
+                a = local;
+            }
+            dot(bank, a, count, dots);
             store(bank, j, first, count, dots);
         }
     };
     auto streamProduct = [&](int first, int count) {
         auto base = reinterpret_cast<int32_t *>(rows + (cols + (resident ? n : 0)) * w.width);
+        // CPU0 uses the current bank. CPU1 fills the next input bank
+        // from PSRAM and consumes the previous batch of dot products.
+        auto inputs = reinterpret_cast<T *>(base + 2 * batch * cols);
+        auto stage = [&](int buf, int j) {
+            if (!resident && j < n)
+                memcpy(inputs + buf * batch * w.width, acts + j * w.width,
+                       min(batch, n - j) * w.width * sizeof(T));
+        };
+        stage(0, 0);
         // The extra iteration drains the last bank. split() joins before
         // each swap and its single-task fallback executes both branches.
         for (int j = 0, buf = 0; j < n + batch; j += batch, buf ^= 1) {
             worker->split(2, [&](int lo, int hi) {
                 if (lo == 0) {
-                    alignas(16) T local[1024];
-                    for (int r = 0; r < batch && j + r < n; ++r)
-                        dot(0, j + r, count, local, base + (buf * batch + r) * cols);
+                    for (int r = 0; r < batch && j + r < n; ++r) {
+                        const T *a = resident ? acts + (j + r) * w.width
+                                              : inputs + (buf * batch + r) * w.width;
+                        dot(0, a, count, base + (buf * batch + r) * cols);
+                    }
                 }
+                if (hi == 2)
+                    stage(buf ^ 1, j + batch);
                 if (hi == 2 && j >= batch) {
                     const int prev = j - batch;
                     for (int r = 0; r < batch && prev + r < n; ++r)

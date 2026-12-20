@@ -333,3 +333,24 @@ chibi_dot8_tile:
     addi.n a5,a5,-1
     bnez a5,.L8row
     retw.n
+
+// Accumulate one depthwise tap across 192 channels. The caller retains
+// the original tap order and supplies 16-byte aligned buffers.
+    .align 4
+    .global chibi_tap
+    .type chibi_tap,@function
+chibi_tap:
+    entry a1,16
+    mov.n a5,a2
+    movi a6,48
+    loopnez a6,.Ltapend
+        ee.ldf.128.ip f3,f2,f1,f0,a3,16
+        ee.ldf.128.ip f7,f6,f5,f4,a4,16
+        ee.ldf.128.ip f11,f10,f9,f8,a5,16
+        madd.s f8,f0,f4
+        madd.s f9,f1,f5
+        madd.s f10,f2,f6
+        madd.s f11,f3,f7
+        ee.stf.128.ip f11,f10,f9,f8,a2,16
+.Ltapend:
+    retw.n
