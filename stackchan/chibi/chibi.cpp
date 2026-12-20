@@ -11,6 +11,9 @@
 #include <utility>
 #include <vector>
 #ifdef ESP_PLATFORM
+#include "esp_attr.h"
+extern "C" uint32_t chibi_peak(const float *, int);
+extern "C" void chibi_rotate48(float *, const float *, const float *);
 extern "C" void chibi_softmax(float *, int, float *, const float *);
 extern "C" void chibi_attention_tile(const float *, const float *, int, int, float *, const float *);
 #include "dsps_fft2r.h"
@@ -968,9 +971,16 @@ static void norm(Vec &x, const string &name, const Vec *input = nullptr) {
 // Keep the original exp approximation and summation order. The S3 loop
 // consumes the maximum and returns the sum through the same parameter.
 static float softmaxWeights(float *row, int count, float peak) {
-    static constexpr float constants[] = {
-        -32.f, -1.44269504f, .69314718f, 1.f / 720, 1.f / 120, 1.f / 24, 1.f / 6, .5f, 1.f};
-    chibi_softmax(row, count, &peak, constants);
+    // The score rows are padded to a multiple of four for the value
+    // product. A masked final partner writes zero into the first pad.
+    alignas(16) static DRAM_ATTR const float constants[] = {
+        -1.44269504f, .69314718f, 1.f / 5040, -5040.f,
+        1.f / 720, 1.f / 720, 1.f / 120, 1.f / 120,
+        1.f / 24, 1.f / 24, 1.f / 6, 1.f / 6,
+        .5f, .5f, 1.f, 1.f};
+    if (count & 1)
+        row[count] = -INFINITY;
+    chibi_softmax(row, (count + 1) / 2, &peak, constants);
     return 1.f / peak;
 }
 #endif
@@ -1107,13 +1117,27 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
             auto values = static_cast<float *>(arena);
             auto keys = separate ? values : values + stride * h;
 
+            // Reuse the space past complete K and V banks for the phase
+            // rows shared by the four heads. Partial copies are sufficient.
+            // Center the cached range so each worker sees a similar
+            // number of phase rows that still require PSRAM reads.
+            const int localRows = packRotary ? clamp(room - stride, 0, m) : 0;
+            float *local = localRows ? keys + stride * h : nullptr;
+            const int phaseStart = (m - localRows) / 2;
+            if (localRows)
+                memcpy(local, phaseTable + phaseStart * h, localRows * h * sizeof(float));
             // Rotate on the way into SRAM, avoiding a PSRAM round trip for Q and K.
             auto pack = [&](float *dst, const float *src, int pos) {
                 if (!packRotary) {
                     memcpy(dst, src, h * sizeof(float));
                     return;
                 }
-                const float *phase = phaseTable + pos * h;
+                const int idx = pos - phaseStart;
+                const float *phase = unsigned(idx) < unsigned(localRows) ? local + idx * h : phaseTable + pos * h;
+                if (h == 48 && ((uintptr_t(dst) | uintptr_t(src) | uintptr_t(phase)) & 15) == 0) {
+                    chibi_rotate48(dst, src, phase);
+                    return;
+                }
                 for (int k = 0; k < h; k += 2) {
                     const float a = src[k], b = src[k + 1];
                     const float c = phase[k], sn = phase[k + 1];
@@ -1128,9 +1152,11 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                         auto src = kv.data() + j * 3 * d + d + head;
                         auto keyRow = j < first ? keys + j * h : tail.get() + (j - first) * h;
                         pack(keyRow, src, j);
-                        if (!separate)
+                        if (!separate) {
+#pragma GCC unroll 4
                             for (int k = 0; k < h; ++k)
                                 values[k * stride + j] = src[d + k];
+                        }
                     }
                 });
                 if (!separate)
@@ -1148,8 +1174,10 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                             chibi_attention_tile(query, keys, h, first, weights, &attScale);
                         if (tail)
                             chibi_attention_tile(query, tail.get(), h, extra, weights + first, &attScale);
-#pragma GCC unroll 4
-                        for (int j = 0; j < m; ++j)
+                        const int whole = m & ~3;
+                        if (whole)
+                            peak = fromBits(chibi_peak(weights, whole / 4));
+                        for (int j = whole; j < m; ++j)
                             peak = max(peak, weights[j]);
                         const float inv = softmaxWeights(weights, m, peak);
                         if (separate) {

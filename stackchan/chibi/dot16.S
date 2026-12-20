@@ -161,96 +161,85 @@ chibi_attention_tile:
 .Ldone:
     retw.n
 
-// Softmax numerator and its sum. a2: scores, a3: count, a4: peak
-// (overwritten with sum), a5: constants. Compute 2^(-k) times the
-// seventh-degree Taylor polynomial on [-ln(2), 0], in Horner order.
-// For the final t / 7!, 5040 = 315 * 16. Multiply the normalized
-// significand by round(2^40 / 315), then round the 64-bit product.
-// The error is below 0.00025 ulp, less than the smallest possible
-// distance to a halfway point (1/630). See tests/chibi_softmax_test.cpp.
+// Softmax numerator and sum. a2: padded scores, a3: number of pairs,
+// a4: peak (overwritten with sum), a5: aligned constants. Interleave
+// two independent polynomials, then add to the sum in input order.
     .align 4
     .global chibi_softmax
     .type chibi_softmax,@function
 chibi_softmax:
     entry a1,16
-    lsi f1,a4,0
-    movi.n a6,0
-    wfr f2,a6
-    lsi f3,a5,0
-    lsi f4,a5,4
-    lsi f5,a5,8
-    lsi f6,a5,12
-    lsi f7,a5,16
-    lsi f8,a5,20
-    lsi f9,a5,24
-    lsi f10,a5,28
-    lsi f11,a5,32
-    movi a5,1
-    slli a5,a5,23
-    movi a7,315
-    slli a7,a7,15
-    movi a8,0xd00d00d0
+    lsi f2,a4,0
+    const.s f3,0
+    ee.ldf.128.ip f7,f6,f5,f4,a5,16
     movi a9,127
+    movi a10,0xc2000000
+    wfr f14,a10
+    const.s f15,0
     loopnez a3,.Lsoftend
         lsi f0,a2,0
-        wfr f15,a6
-        sub.s f0,f0,f1
-        olt.s b0,f0,f3
-        bf b0,.Lsoftnormal
-        j .Lsoftstore
-.Lsoftnormal:
-        mul.s f12,f0,f4
-        trunc.s a10,f12,0
-        float.s f12,a10,0
-        sub a10,a9,a10
-        madd.s f0,f12,f5
-        slli a10,a10,23
-        mov.s f13,f6
-        rfr a11,f0
-        wfr f14,a10
-        extui a12,a11,23,8
-        // Subtracting terms this small cannot change 1/720 in FP32.
-        blti a12,16,.Lpoly
-        // m is the 24-bit significand. Normalize m/315 to [2^15,2^16).
-        slli a12,a11,9
-        extui a11,a11,23,9
-        srli a12,a12,9
-        or a12,a12,a5
-        sub a13,a12,a7
-        slli a14,a12,1
-        movltz a12,a14,a13
-        // round(m * 256 / 315), with <0.00025 ulp error before rounding.
-        muluh a14,a12,a8
-        mull a15,a12,a8
-        srli a13,a13,31
-        addi a11,a11,-13
-        sub a11,a11,a13
-        srli a15,a15,31
-        slli a11,a11,23
-        add a14,a14,a15
-        add a11,a11,a14
-        wfr f12,a11
-        add.s f13,f13,f12
-.Lpoly:
-        mov.s f12,f7
-        mov.s f15,f8
-        madd.s f12,f0,f13
-        mov.s f13,f9
-        madd.s f15,f0,f12
-        mov.s f12,f10
-        madd.s f13,f0,f15
-        mov.s f15,f11
-        madd.s f12,f0,f13
-        mov.s f13,f11
-        madd.s f15,f0,f12
-        madd.s f13,f0,f15
-        mul.s f15,f13,f14
-.Lsoftstore:
-        ssi f15,a2,0
-        add.s f2,f2,f15
-        addi.n a2,a2,4
+        lsi f1,a2,4
+        mov.n a6,a5
+        sub.s f0,f0,f2
+        sub.s f1,f1,f2
+        olt.s b0,f0,f14
+        olt.s b1,f1,f14
+        movt.s f0,f15,b0
+        movt.s f1,f15,b1
+        mul.s f8,f0,f4
+        mul.s f9,f1,f4
+        trunc.s a7,f8,0
+        trunc.s a8,f9,0
+        float.s f8,a7,0
+        float.s f9,a8,0
+        sub a7,a9,a7
+        sub a8,a9,a8
+        madd.s f0,f8,f5
+        madd.s f1,f9,f5
+        slli a7,a7,23
+        slli a8,a8,23
+        // q = round(t * inv). Recover t - 5040*q with a single
+        // rounding, then correct q. See chibi_softmax_test.cpp.
+        mul.s f8,f0,f6
+        mul.s f9,f1,f6
+        mov.s f10,f0
+        mov.s f11,f1
+        madd.s f10,f8,f7
+        madd.s f11,f9,f7
+        madd.s f8,f10,f6
+        madd.s f9,f11,f6
+        ee.ldf.128.ip f13,f12,f11,f10,a6,16
+        add.s f10,f10,f8
+        add.s f11,f11,f9
+        madd.s f12,f0,f10
+        madd.s f13,f1,f11
+        ee.ldf.128.ip f11,f10,f9,f8,a6,16
+        madd.s f8,f0,f12
+        madd.s f9,f1,f13
+        madd.s f10,f0,f8
+        madd.s f11,f1,f9
+        ee.ldf.128.ip f9,f8,f13,f12,a6,16
+        madd.s f12,f0,f10
+        madd.s f13,f1,f11
+        mov.s f10,f8
+        mov.s f11,f9
+        madd.s f8,f0,f12
+        madd.s f9,f1,f13
+        wfr f12,a7
+        wfr f13,a8
+        madd.s f10,f0,f8
+        madd.s f11,f1,f9
+        movt.s f12,f15,b0
+        movt.s f13,f15,b1
+        mul.s f10,f10,f12
+        mul.s f11,f11,f13
+        add.s f3,f3,f10
+        ssi f10,a2,0
+        ssi f11,a2,4
+        add.s f3,f3,f11
+        addi.n a2,a2,8
 .Lsoftend:
-    ssi f2,a4,0
+    ssi f3,a4,0
     retw.n
 
 // Q4_1 x signed A8 in groups of 32. Each aligned record is 32 signed
@@ -353,4 +342,55 @@ chibi_tap:
         madd.s f11,f3,f7
         ee.stf.128.ip f11,f10,f9,f8,a2,16
 .Ltapend:
+    retw.n
+
+// Apply RoPE to 24 complex pairs. Match the scalar order: round the
+// cosine product first, then add or subtract the fused sine product.
+    .align 4
+    .global chibi_rotate48
+    .type chibi_rotate48,@function
+chibi_rotate48:
+    entry a1,16
+    movi.n a5,12
+    loopnez a5,.LrotEnd
+        ee.ldf.128.ip f3,f2,f1,f0,a3,16
+        ee.ldf.128.ip f7,f6,f5,f4,a4,16
+        mul.s f8,f0,f4
+        mul.s f9,f1,f4
+        mul.s f10,f2,f6
+        mul.s f11,f3,f6
+        msub.s f8,f1,f5
+        madd.s f9,f0,f5
+        msub.s f10,f3,f7
+        madd.s f11,f2,f7
+        ee.stf.128.ip f11,f10,f9,f8,a2,16
+.LrotEnd:
+    retw.n
+
+// Maximum of an aligned, unpadded prefix of the attention scores.
+    .align 4
+    .global chibi_peak
+    .type chibi_peak,@function
+chibi_peak:
+    entry a1,16
+    ee.ldf.128.ip f3,f2,f1,f0,a2,16
+    addi.n a3,a3,-1
+    loopnez a3,.LpeakEnd
+        ee.ldf.128.ip f7,f6,f5,f4,a2,16
+        olt.s b0,f0,f4
+        olt.s b1,f1,f5
+        olt.s b2,f2,f6
+        olt.s b3,f3,f7
+        movt.s f0,f4,b0
+        movt.s f1,f5,b1
+        movt.s f2,f6,b2
+        movt.s f3,f7,b3
+.LpeakEnd:
+    olt.s b0,f0,f1
+    olt.s b1,f2,f3
+    movt.s f0,f1,b0
+    movt.s f2,f3,b1
+    olt.s b0,f0,f2
+    movt.s f0,f2,b0
+    rfr a2,f0
     retw.n
