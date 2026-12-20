@@ -2,12 +2,52 @@
 // Calling convention: activation, row data, width, row count, output.
 // Each dot product fits ACCX since 1024 * 16000^2 < 2^39.
     .section .iram1,"ax"
+// For 192-wide speech projections, the first four 128-bit vectors stay
+// in registers across output rows. Stream the remaining pairs, with the
+// final two MACs deliberately issuing no load past the end of the row.
+    .macro dot192 kind, repeats, last
+    ee.vld.128.ip q0,a2,16
+    ee.vld.128.ip q1,a2,16
+    ee.vld.128.ip q2,a2,16
+    ee.vld.128.ip q3,a2,16
+    loopnez a5,\last
+        mov.n a8,a2
+        ee.zero.accx
+        ee.vld.128.ip q4,a3,16
+        ee.vld.128.ip q5,a3,16
+        ee.vmulas.\kind\().accx.ld.ip q4,a3,16,q0,q4
+        ee.vmulas.\kind\().accx.ld.ip q5,a3,16,q1,q5
+        ee.vmulas.\kind\().accx.ld.ip q4,a3,16,q2,q4
+        ee.vld.128.ip q6,a8,16
+        ee.vmulas.\kind\().accx.ld.ip q5,a3,16,q3,q5
+        ee.vld.128.ip q7,a8,16
+        .rept \repeats
+        ee.vmulas.\kind\().accx.ld.ip q4,a3,16,q6,q4
+        ee.vld.128.ip q6,a8,16
+        ee.vmulas.\kind\().accx.ld.ip q5,a3,16,q7,q5
+        ee.vld.128.ip q7,a8,16
+        .endr
+        ee.vmulas.\kind\().accx q6,q4
+        ee.vmulas.\kind\().accx q7,q5
+    .endm
+
     .align 4
     .global chibi_dot16_tile
     .type chibi_dot16_tile,@function
 chibi_dot16_tile:
     entry a1,16
     ssai 7
+    movi a8,192
+    bne a4,a8,.L16generic
+    dot192 s16, 9, .L16end
+        rur.accx_0 a9
+        rur.accx_1 a10
+        src a9,a10,a9
+        s32i.n a9,a6,0
+        addi.n a6,a6,4
+.L16end:
+    retw.n
+.L16generic:
     srli a4,a4,4
     addi a4,a4,-1
 .Lrow:
@@ -261,6 +301,15 @@ chibi_block8_tile:
 chibi_dot8_tile:
     entry a1,16
     movi.n a7,0
+    movi a8,192
+    bne a4,a8,.L8generic
+    dot192 s8, 3, .L8end
+        ee.srs.accx a9,a7,0
+        s32i.n a9,a6,0
+        addi.n a6,a6,4
+.L8end:
+    retw.n
+.L8generic:
     srli a4,a4,5
     addi.n a4,a4,-1
 .L8row:

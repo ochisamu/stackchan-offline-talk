@@ -1,5 +1,8 @@
 #include "lm_bridge.h"
 #include "klm.h"
+#ifdef KLM_PAIR_HINTS
+#include "token_draft.h"
+#endif
 #include "esp_partition.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -77,19 +80,37 @@ bool lm_bridge_reply_progress(const char *question,char *answer,size_t capacity,
     n=klm_encode(m,question,ids,82);
     if(n<0) {send("ERROR:LM_INPUT_USE_KANA_MAX80\n");goto done;}
     send("LM_RUNNING:ON_ESP32_EXPERIMENTAL\n");
-    for(int i=0;i<n-1;) {
-        int batch=n-1-i<8 ? n-1-i : 8;
+    int i=0;
+    while(n-i>8) {
+        int batch=8;
         if(klm_prefill(m,ids+i,batch)<0) {send("ERROR:LM_PREFILL\n");goto done;}
         i+=batch;
         if(progress)progress();
         vTaskDelay(1);
     }
-    token=klm_step(m,ids[n-1],NULL);
+    token=klm_prompt(m,ids+i,n-i,NULL);
     int64_t first=esp_timer_get_time();
+#ifdef KLM_PAIR_HINTS
+    int previous=2;
+#endif
     while(token>=0 && token!=3 && count<40) {
-        if(klm_append(m,token,answer,capacity)) {token=-1;break;}
         if(progress)progress();
-        count++;token=klm_step(m,token,NULL);vTaskDelay(1);
+#ifdef KLM_PAIR_HINTS
+        int draft[4],used=0;
+        int size=draft_tokens(previous,token,draft,40-count);
+        token=klm_verify(m,draft,size,&used,NULL);
+        if(token<0)break;
+        for(int j=0;j<used;j++) {
+            if(klm_append(m,draft[j],answer,capacity)) {token=-1;break;}
+            previous=draft[j];
+            count++;
+        }
+#else
+        if(klm_append(m,token,answer,capacity)) {token=-1;break;}
+        count++;
+        token=klm_step(m,token,NULL);
+#endif
+        vTaskDelay(1);
     }
     int64_t end=esp_timer_get_time();ok=token==3 && count>0;
     snprintf(line,sizeof(line),"LM_METRICS:load_ms=%lld prefill_ms=%lld decode_ms=%lld prompt_tokens=%d reply_tokens=%d eos=%d model_bytes=%lu workspace=%u psram_during=%lu\n",

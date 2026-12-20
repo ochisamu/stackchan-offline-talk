@@ -4,4 +4,4 @@ idf_component_register(SRCS "main.cpp" "../chibi/chibi.cpp" "../chibi/dot16.S" "
     "${LAB}/runtime/reply_support.c"
     INCLUDE_DIRS "." "../chibi" "${LAB}/.cache/chibi-lab" "${LAB}/firmware/main" "${LAB}/tiny_lm" "${LAB}/runtime" "${CMAKE_CURRENT_LIST_DIR}/../generated"
     REQUIRES esp-dsp spi_flash nvs_flash ftservo fvad mbedtls ralomi saanotts_core esp_driver_usb_serial_jtag esp_partition esp_timer esp_psram)
-target_compile_definitions(${COMPONENT_LIB} PRIVATE KLM_BPE=1 KLM_DIM=256 KLM_HEADS=8 KLM_FF=768)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE KLM_PAIR_HINTS=1 KLM_BPE=1 KLM_DIM=256 KLM_HEADS=8 KLM_FF=768)

@@ -547,7 +547,9 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
     // With many frames CPU1 applies scales and residuals while CPU0
     // computes the next batch. Small tiles instead overlap weight decoding.
     const bool pipeline = n >= 96 && w.width >= 192 && available >= 64 && w.rows >= 128;
-    const bool overlap = !pipeline && resident && n >= 64 && available >= 32 && w.rows >= min(128, available);
+    // Encoder inputs can already hide the next weight decode at 24 rows.
+    // For shorter sequences, split the decode itself across both cores.
+    const bool overlap = !pipeline && resident && n >= 24 && available >= 32 && w.rows >= min(128, available);
     const int banks = overlap ? 2 : 1;
     int cols = min(128, available / banks);
     int batch = 0;
