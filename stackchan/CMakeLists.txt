@@ -8,6 +8,7 @@ FetchContent_Declare(stackchan_fvad
     URL https://codeload.github.com/dpirch/libfvad/tar.gz/refs/tags/v1.0
     URL_HASH SHA256=8c8a1e4911a454b1a8e3ed062abbce4865eea3fc794417e2c96373309174215c)
 FetchContent_MakeAvailable(stackchan_fvad)
+idf_build_set_property(STACKCHAN_COMPACT_MEL ON)
 idf_build_set_property(STACKCHAN_FVAD_SOURCE "${stackchan_fvad_SOURCE_DIR}")
 FetchContent_Declare(stackchan_bsp
     URL https://codeload.github.com/m5stack/StackChan-BSP/tar.gz/e2f3b02dbe7f28e26a02adc72bef3aa2c545e4a0

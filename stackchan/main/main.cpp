@@ -23,6 +23,8 @@ extern "C" {
 #include "listening_light.hpp"
 #include "utterance.hpp"
 #include "asr_input.hpp"
+#include "early_asr.hpp"
+#include "features.h"
 #include "neck.hpp"
 #include "voice_controls.hpp"
 #include <cstdio>
@@ -257,6 +259,7 @@ void recognize(const float *samples, int count) {
         retry("NO_WORDS", "聞きとれませんでした"); return;
     }
     logDuration("ASR_MS", started);
+    logDuration("TURN_ASR_READY_MS", turnStart);
     logText("HEARD:"); logText(text); logText("\n");
     replyTo(text,true);
 }
@@ -322,7 +325,7 @@ void recordDiagnostic() {
     else retry("SERIAL", "転送を中断しました");
 }
 
-void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int16_t> stereo) {
+void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int16_t> &stereo, EarlyAsr &early) {
     if (result == Utterance::Result::Error || result == Utterance::Result::More) {
         retry("MIC_READ", "録音できませんでした"); return;
     }
@@ -336,12 +339,23 @@ void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int1
     screen::caption("");
     screen::show(State::Recognizing, "聞きとっています");
     logDuration("VAD_TO_FACE_MS", turnStart);
-    if (useChibi) neck.think(true);
+
     int count = vad.endSample() - vad.firstSample();
     char metric[120];
     std::snprintf(metric, sizeof(metric), "VAD_END:%s elapsed_ms=%d kept_ms=%d\n",
                   result == Utterance::Result::Limit ? "limit" : "pause", vad.analyzedMs(), count * 1000 / rate);
     logText(metric);
+    const char *recognized = early.finish(vad, onInference);
+    if (useChibi) neck.think(true);
+    if (recognized) {
+        stereo.reset();
+        logDuration("TURN_ASR_READY_MS", turnStart);
+        logText("HEARD:"); logText(recognized); logText("\n");
+        replyTo(recognized, true);
+        return;
+    }
+    // A resumed utterance, a time limit, or an unavailable worker takes
+    // the original whole-clip path, including fresh gain and decoder state.
     const int pad = vad.padSamples();
     auto audio = allocate<float>(count + pad);
     if (!audio) { retry("MEMORY", "メモリが足りません"); return; }
@@ -359,6 +373,7 @@ void listen(bool follow = false) {
     constexpr int blocks = (Utterance::waitFrames + Utterance::maxVoiceFrames + blockFrames - 1) / blockFrames;
     auto stereo = allocate<int16_t>(blocks * blockSamples * 2);
     Utterance vad;
+    EarlyAsr early;
     if (!stereo || !vad.init()) { retry("VAD_INIT", "録音を準備できませんでした"); return; }
     if (!startMic(stereo.get(), blockSamples)) return;
     auto queueBlock = [&](int block) {
@@ -402,6 +417,7 @@ void listen(bool follow = false) {
             logText("VAD_START\n");
             screen::show(State::Listening, "聞いてるよ");
         }
+        early.advance(vad, stereo.get());
         if (follow && !vad.started() && vad.analyzedMs() >= 2800) result = Utterance::Result::Silence;
         if (vad.started()) screen::tick(vad.meter());
     }
@@ -412,10 +428,10 @@ void listen(bool follow = false) {
         ready();
         return;
     }
-    finishUtterance(result, vad, std::move(stereo));
+    finishUtterance(result, vad, stereo, early);
 }
 
-void testAudio() {
+void testAudio(bool paced = false) {
     wakeForInput();
     auto *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(0x42), "testaudio");
     uint32_t n = 0;
@@ -431,6 +447,7 @@ void testAudio() {
     const int size = ((int(n) + frame - 1) / frame + Utterance::silenceFrames + 10) * frame;
     auto stereo = allocate<int16_t>(2 * size);
     Utterance vad;
+    EarlyAsr early;
     if (!stereo || !vad.init()) { retry("VAD_INIT", "録音を準備できませんでした"); return; }
     for (int i = 0; i < size; ++i) {
         const auto v = i < int(n) ? std::lround(std::clamp(audio.get()[i], -1.f, 1.f) * 32767) : 0;
@@ -440,10 +457,20 @@ void testAudio() {
     // The diagnostic fixture has a leading room-tone segment.
     vad.calibrate(stereo.get(), 2);
     auto result = Utterance::Result::More;
-    for (int i = 0; i < size && result == Utterance::Result::More; i += frame)
+    // TESTPACE releases completed blocks at microphone cadence. TESTCHAT
+    // remains the original instantaneous fixture for historical comparisons.
+    const TickType_t start = xTaskGetTickCount();
+    for (int i = 0; i < size && result == Utterance::Result::More; i += frame) {
         result = vad.push(stereo.get() + 2*i);
+        if (paced && ((i + frame) % blockSamples == 0 || result != Utterance::Result::More)) {
+            const auto target = pdMS_TO_TICKS(vad.analyzedMs());
+            const auto elapsed = xTaskGetTickCount() - start;
+            if (elapsed < target) vTaskDelay(target - elapsed);
+            early.advance(vad, stereo.get());
+        }
+    }
     turnStart=esp_timer_get_time();
-    finishUtterance(result, vad, std::move(stereo));
+    finishUtterance(result, vad, stereo, early);
 }
 void reportModelHash() {
     const auto *partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(0x43), "tiny_lm");
@@ -674,6 +701,7 @@ void command(const char *s) {
         else showSettings();
         logText(screen::state==State::Settings ? "VOICESETTINGS:on\n" : "VOICESETTINGS:off\n");
     }
+    else if (!std::strcmp(s, "TESTPACE")) testAudio(true);
     else if (!std::strcmp(s, "TESTCHAT") || !std::strcmp(s, "TESTFULL")) testAudio();
     else if (!std::strcmp(s, "TESTFOLLOW")) { replied = false; testAudio(); followups = replied ? 1 : 0; }
     else if (!std::strncmp(s, "ASKSAY ", 7)) replyTo(s + 7);
@@ -704,7 +732,10 @@ extern "C" void app_main() {
         retry("INIT", "本体・モデルを確認してね");
         waitForPowerOff();
     }
+    if (!lm_bridge_preload()) logText("LM:load_on_demand\n");
     if(!chibi::verifyWeights()) logText("CHIBI:bad_weights\n");
+    // Initialize the shared FFT tables outside the short-lived ASR task.
+    ralomi::features_init();
     M5.Power.getKeyState(); // Discard the press that powered the device on.
     ready();
     char line[512];

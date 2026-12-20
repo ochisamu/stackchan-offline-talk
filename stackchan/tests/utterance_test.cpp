@@ -47,9 +47,17 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 4; ++i)
             std::copy(input[i].begin(), input[i].end(), prefix.begin() + i * input[i].size());
         vad.calibrate(prefix.data(), 4);
+        int candidate = -1;
         for (const auto &data : input) {
             auto result = vad.push(data.data());
+            if (vad.tailReady() && candidate < 0) candidate = vad.endSample();
             if (result == Utterance::Result::More) continue;
+            if (result == Utterance::Result::Silence) assert(candidate == -1);
+            if (result == Utterance::Result::End) {
+                assert(candidate >= 0 && vad.tailReady());
+                if (gap == 0) assert(candidate == vad.endSample());
+                if (gap == 26) assert(candidate < vad.endSample());
+            }
             assert(result == expected && vad.analyzedMs() >= lowMs && vad.analyzedMs() <= highMs);
             if (result != Utterance::Result::Silence) {
                 assert(vad.endSample() > vad.firstSample());
@@ -67,6 +75,9 @@ int main(int argc, char **argv) {
     check(0, 0, 1, Utterance::Result::End, 1300, 2300, 157);  // Already voiced during calibration.
     check(4, 0, 1, Utterance::Result::End, 1500, 2500);  // Speech at the ready cue.
     check(12, 15, 1, Utterance::Result::End, 2100, 2800);
+    // A 520 ms mid-sentence pause creates a candidate but does not end
+    // the turn. The old candidate may never be used for the longer clip.
+    check(12, 26, 1, Utterance::Result::End, 2100, 3100);
     check(184, 0, 1, Utterance::Result::End, 5100, 6050);
     check(0, 0, 8, Utterance::Result::Limit, 10000, 10600);
 }

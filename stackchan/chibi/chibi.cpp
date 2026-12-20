@@ -241,7 +241,7 @@ static size_t arenaBytes;
 struct Scratch {
     Scratch() {
         // 104 KiB fits both 48-wide FP32 matrices for up to 276 frames.
-        for (size_t bytes : {104u * 1024, 96u * 1024, 80u * 1024, 72u * 1024, 64u * 1024,
+        for (size_t bytes : {144u * 1024, 128u * 1024, 112u * 1024, 104u * 1024, 96u * 1024, 80u * 1024, 72u * 1024, 64u * 1024,
                              56u * 1024, 48u * 1024, 32u * 1024, 24u * 1024}) {
             arena = heap_caps_aligned_alloc(16, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
             if (arena) {
@@ -318,9 +318,11 @@ void setKernel(Kernel value) { kernel = value; }
 template <class T> constexpr float limitFor = sizeof(T) == 1 ? 127.f : 16000.f;
 template <class T> static float quantize(const float *a, T *out, int width) {
     float peak = 1e-10f;
+#pragma GCC unroll 4
     for (int k = 0; k < width; k++)
         peak = max(peak, fabsf(a[k]));
     float factor = limitFor<T> / peak;
+#pragma GCC unroll 4
     for (int k = 0; k < width; k++) {
         int r;
         asm("round.s %0, %1, 0" : "=a"(r) : "f"(a[k] * factor));
@@ -461,11 +463,24 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
     alignas(16) float factors[maxFrames], scales[2][128];
     bool resident = (n + min(w.rows, 16)) * w.width <= capacity;
     const int available = (capacity - (resident ? n * w.width : 0)) / w.width;
-    // Decode the next tile on CPU1 while CPU0 processes the current
-    // tile. Both tasks join before the buffers swap roles.
-    const bool overlap = resident && n >= 64 && available >= 32 && w.rows >= min(128, available);
-    int banks = overlap ? 2 : 1;
+    // With many frames CPU1 applies scales and residuals while CPU0
+    // computes the next batch. Small tiles instead overlap weight decoding.
+    const bool pipeline = n >= 96 && w.width >= 192 && available >= 64 && w.rows >= 128;
+    const bool overlap = !pipeline && resident && n >= 64 && available >= 32 && w.rows >= min(128, available);
+    const int banks = overlap ? 2 : 1;
     int cols = min(128, available / banks);
+    int batch = 0;
+    if (pipeline) {
+        // [weights][resident inputs, if any][two banks of int32 dots].
+        // Trim one group of columns if the scratch block is nearly full.
+        auto capacityForDots = [&]() {
+            int bytes = (available - cols) * int(sizeof(T)) * w.width;
+            return min(24, bytes / (2 * cols * int(sizeof(int32_t))));
+        };
+        if (capacityForDots() < 8)
+            cols -= 16;
+        batch = capacityForDots();
+    }
     vector<T, TensorAllocator<T>> ext(resident ? 0 : n * w.width);
     auto rows = static_cast<T *>(arena);
     auto acts = resident ? rows + banks * cols * w.width : ext.data();
@@ -494,33 +509,60 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
             scales[bank][i] = quantize(unpacked, rows + (bank * cols + i) * w.width, w.width);
         }
     };
+    auto dot = [&](int bank, int j, int count, T *local, int32_t *dst) {
+        auto a = acts + j * w.width;
+        if (!resident) {
+            memcpy(local, a, w.width * sizeof(T));
+            a = local;
+        }
+        auto weights = rows + bank * cols * w.width;
+        if constexpr (sizeof(T) == 1)
+            chibi_dot8_tile(a, weights, w.width, count, dst);
+        else
+            chibi_dot16_tile(a, weights, w.width, count, dst);
+    };
+    auto store = [&](int bank, int j, int first, int count, const int32_t *dots) {
+        auto out = (residual ? residual->data() : y.data()) + j * w.rows + first;
+        auto b = bias.data() + first;
+        const float scale = factors[j];
+        auto value = [&](int i) {
+            return b[i] + ((sizeof(T) == 1 ? 1.f : 128.f) * float(dots[i])) * scales[bank][i] * scale;
+        };
+        if (residual) {
+#pragma GCC unroll 4
+            for (int i = 0; i < count; ++i)
+                out[i] += value(i);
+        } else {
+#pragma GCC unroll 4
+            for (int i = 0; i < count; ++i)
+                out[i] = value(i);
+        }
+    };
     auto product = [&](int bank, int first, int count) {
         alignas(16) T local[1024];
         int32_t dots[128];
-        auto weights = rows + bank * cols * w.width;
         for (int j = 0; j < n; ++j) {
-            auto a = acts + j * w.width;
-            if (!resident) {
-                memcpy(local, a, w.width * sizeof(T));
-                a = local;
-            }
-            if constexpr (sizeof(T) == 1)
-                chibi_dot8_tile(a, weights, w.width, count, dots);
-            else
-                chibi_dot16_tile(a, weights, w.width, count, dots);
-            auto out = (residual ? residual->data() : y.data()) + j * w.rows + first;
-            auto b = bias.data() + first;
-            const float scale = factors[j];
-            auto value = [&](int i) {
-                return b[i] + ((sizeof(T) == 1 ? 1.f : 128.f) * float(dots[i])) * scales[bank][i] * scale;
-            };
-            if (residual) {
-                for (int i = 0; i < count; ++i)
-                    out[i] += value(i);
-            } else {
-                for (int i = 0; i < count; ++i)
-                    out[i] = value(i);
-            }
+            dot(bank, j, count, local, dots);
+            store(bank, j, first, count, dots);
+        }
+    };
+    auto streamProduct = [&](int first, int count) {
+        auto base = reinterpret_cast<int32_t *>(rows + (cols + (resident ? n : 0)) * w.width);
+        // The extra iteration drains the last bank. split() joins before
+        // each swap and its single-task fallback executes both branches.
+        for (int j = 0, buf = 0; j < n + batch; j += batch, buf ^= 1) {
+            worker->split(2, [&](int lo, int hi) {
+                if (lo == 0) {
+                    alignas(16) T local[1024];
+                    for (int r = 0; r < batch && j + r < n; ++r)
+                        dot(0, j + r, count, local, base + (buf * batch + r) * cols);
+                }
+                if (hi == 2 && j >= batch) {
+                    const int prev = j - batch;
+                    for (int r = 0; r < batch && prev + r < n; ++r)
+                        store(0, prev + r, first, count, base + ((buf ^ 1) * batch + r) * cols);
+                }
+            });
         }
     };
     int bank = 0;
@@ -532,7 +574,9 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
         int count = min(cols, end - first);
         if (!overlap || first == begin)
             worker->split(count, [&](int lo, int hi) { decode(bank, first, lo, hi); });
-        if (overlap && first + cols < end) {
+        if (batch >= 4)
+            streamProduct(first, count);
+        else if (overlap && first + cols < end) {
             worker->split(2, [&](int lo, int hi) {
                 if (lo == 0)
                     product(bank, first, count);
@@ -769,18 +813,29 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                 }
             }
         } else if (arena && m <= maxFrames) {
-            // For long utterances one matrix fits in SRAM. Store the attention
-            // probabilities temporarily and reuse the key buffer for values.
-            const bool separate = bytes > arenaBytes;
+            // Fragmented SRAM may not fit both matrices contiguously.
+            // Hold all values together, splitting keys only between complete
+            // rows. Fall back to the two-pass path when the second block
+            // cannot be allocated. No dot product changes reduction order.
+            const int room = int(arenaBytes / (h * sizeof(float))) - stride;
+            const int extra = max(0, m - room);
+            unique_ptr<float, decltype(&free)> tail(
+                extra ? static_cast<float *>(heap_caps_aligned_alloc(
+                            16, extra * h * sizeof(float), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT))
+                      : nullptr,
+                &free);
+            const bool separate = extra && !tail;
+            const int first = separate ? m : m - extra;
             Vec saved(separate ? n * stride : 0), inverse(separate ? n : 0);
-            auto keys = static_cast<float *>(arena);
-            auto values = separate ? keys : keys + stride * h;
+            auto values = static_cast<float *>(arena);
+            auto keys = separate ? values : values + stride * h;
 
             const float attScale = 1.f / sqrtf(float(h));
             for (int head = 0; head < d; head += h) {
                 for (int j = 0; j < m; ++j) {
                     auto src = kv.data() + j * 3 * d + d + head;
-                    memcpy(keys + j * h, src, h * sizeof(float));
+                    auto keyRow = j < first ? keys + j * h : tail.get() + (j - first) * h;
+                    memcpy(keyRow, src, h * sizeof(float));
                     if (!separate)
                         for (int k = 0; k < h; ++k)
                             values[k * stride + j] = src[d + k];
@@ -796,10 +851,15 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                     for (int i = lo; i < hi; ++i) {
                         memcpy(query, q.data() + i * 3 * d + head, h * sizeof(float));
                         float peak = -1e30f;
-                        chibi_attention_tile(query, keys, h, m, weights, &attScale);
+                        if (first)
+                            chibi_attention_tile(query, keys, h, first, weights, &attScale);
+                        if (tail)
+                            chibi_attention_tile(query, tail.get(), h, extra, weights + first, &attScale);
+#pragma GCC unroll 4
                         for (int j = 0; j < m; ++j)
                             peak = max(peak, weights[j]);
                         float total = 0;
+#pragma GCC unroll 2
                         for (int j = 0; j < m; ++j) {
                             float v = softExp(weights[j] - peak);
                             weights[j] = v;

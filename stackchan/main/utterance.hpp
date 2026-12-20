@@ -77,6 +77,7 @@ public:
     // speaks immediately. Supply missing context in memory without delaying capture.
     int padSamples() const { return std::max(0, preRollFrames - onset) * samples; }
     float noiseRms() const { return noise; }
+    bool tailReady() const { return started() && seen - lastVoice >= tailFrames; }
     int endSample() const { return std::min(seen, lastVoice + tailFrames) * samples; }
     int analyzedMs() const { return seen * 20; }
     float meter() const { return std::clamp((level - noise) / 900.f, 0.f, 1.f); }

@@ -10,6 +10,7 @@
 #endif
 #include "dl_model_base.hpp"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -31,7 +32,11 @@ struct State {
 std::unique_ptr<dl::Model> model;
 std::vector<State> states;
 dl::TensorBase *features, *logits;
+#ifdef STACKCHAN_MORA_BEAM
+float *mel = nullptr;
+#else
 float mel[100 * 40];
+#endif
 std::string text;
 #ifdef STACKCHAN_MORA_BEAM
 MoraBeam beam;
@@ -74,6 +79,8 @@ extern "C" void ralomi_close(void) {
 #ifdef STACKCHAN_MORA_BEAM
     // Release per-turn strings too. A small live allocation in the middle
     // of the old decoder heap can prevent a contiguous TTS scratch block.
+    free(mel);
+    mel = nullptr;
     beam = MoraBeam{};
     std::string{}.swap(text);
 #endif
@@ -89,7 +96,16 @@ extern "C" bool ralomi_open(void) {
         std::memcmp(magic, "EDL2", 4)) return false;
     // Allocate the persistent FFT tables before the transient model.
     ralomi::features_init();
+#ifdef STACKCHAN_MORA_BEAM
+    mel = static_cast<float *>(heap_caps_malloc(100 * 40 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!mel) return false;
+    // With quad PSRAM the extra copy costs more than reading the aligned
+    // weights directly from flash. Leave RAM available for the resident LM.
+    model.reset(new dl::Model("stt", fbs::MODEL_LOCATION_IN_FLASH_PARTITION, 0,
+                              dl::MEMORY_MANAGER_GREEDY, nullptr, false));
+#else
     model.reset(new dl::Model("stt", fbs::MODEL_LOCATION_IN_FLASH_PARTITION));
+#endif
     const auto &inputs = model->get_inputs();
     const auto &outputs = model->get_outputs();
     if (!inputs.count("log_mel_features") || !outputs.count("logits")) {
@@ -162,14 +178,24 @@ extern "C" bool ralomi_transcribe(const float *pcm, int samples, char *out, size
 extern "C" bool ralomi_transcribe_progress(const float *pcm, int samples, char *out, size_t capacity, void (*progress)(void)) {
     if (out && capacity) out[0] = 0;
     if (!pcm || samples < 880 || samples > 240000 || !ralomi_open()) return false;
+    using Callback = void (*)();
+    const bool ok = ralomi_decode_open(pcm, samples, out, capacity, [](void *ctx) {
+        auto fn = *static_cast<Callback *>(ctx);
+        if (fn) fn();
+        return true;
+    }, &progress);
+    ralomi_close();
+    return ok;
+}
+extern "C" bool ralomi_decode_open(const float *pcm, int samples, char *out, size_t capacity,
+                                    bool (*keep_going)(void *), void *context) {
+    if (!pcm || samples < 880 || samples > 240000 || !model) return false;
     bool ok = true;
     int total = ralomi::frame_count(samples);
     for (int frame = 0; frame < total && ok; frame += 100) {
         int count = std::min(100, total - frame);
         ok = ralomi_feed(pcm + frame * 160, (count - 1) * 160 + 400);
-        if (progress) progress();
+        if (keep_going && !keep_going(context)) return false;
     }
-    if (ok) ok = ralomi_finish(out, capacity, nullptr);
-    ralomi_close();
-    return ok;
+    return ok && ralomi_finish(out, capacity, nullptr);
 }
