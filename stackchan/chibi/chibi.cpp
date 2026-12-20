@@ -295,17 +295,25 @@ class Worker {
 };
 static Worker *worker;
 extern "C" void chibi_dot16_tile(const int16_t *, const int16_t *, int, int, int32_t *);
-static float quantize(const float *a, int16_t *out, int width) {
+static Kernel kernel = Kernel::Mixed;
+const char *kernelName() {
+    if (kernel == Kernel::Block) return "block";
+    if (kernel == Kernel::Full) return "full";
+    return "mixed";
+}
+void setKernel(Kernel value) { kernel = value; }
+template <class T> constexpr float limitFor = sizeof(T) == 1 ? 127.f : 16000.f;
+template <class T> static float quantize(const float *a, T *out, int width) {
     float peak = 1e-10f;
     for (int k = 0; k < width; k++)
         peak = max(peak, fabsf(a[k]));
-    float factor = 16000.f / peak;
+    float factor = limitFor<T> / peak;
     for (int k = 0; k < width; k++) {
         int r;
         asm("round.s %0, %1, 0" : "=a"(r) : "f"(a[k] * factor));
-        out[k] = int16_t(r);
+        out[k] = T(r);
     }
-    return peak * (1.f / 16000.f);
+    return peak * (1.f / limitFor<T>);
 }
 static inline int16_t rounded(float a) {
     int r;
@@ -313,9 +321,9 @@ static inline int16_t rounded(float a) {
     return int16_t(r);
 }
 
-static void unpackWeights(const Tensor &w, int index, float peak, int16_t *dst) {
+template <class T> static void unpackWeights(const Tensor &w, int index, float peak, T *dst) {
     auto base = data[w.region] + w.offset;
-    const float factor = 16000.f / peak;
+    const float factor = limitFor<T> / peak;
     if (w.type == 4) {
         auto p = base + index * (w.width / 32) * 20;
         for (int i = 0; i < w.width; i += 32, p += 20) {
@@ -345,6 +353,145 @@ static void unpackWeights(const Tensor &w, int index, float peak, int16_t *dst) 
         }
     }
 }
+
+// Mirrors chibi-runtime crates/core/src/integer.rs. Store activation and
+// weight blocks in the same padded layout to keep each SIMD load aligned.
+struct alignas(16) Block8 {
+    int8_t q[32];
+    float scale, offset;
+};
+static_assert(sizeof(Block8) == 48);
+extern "C" void chibi_block8_tile(const Block8 *, const Block8 *, int, int, float *, const float *);
+extern "C" void chibi_dot8_tile(const int8_t *, const int8_t *, int, int, int32_t *);
+
+static void block8(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n) {
+    int blocks = w.width / 32;
+    int rowBytes = blocks * sizeof(Block8);
+    int capacity = int(arenaBytes / rowBytes);
+    bool resident = n + 12 <= capacity;
+    int cols = min(128, capacity - (resident ? n : 0));
+    auto rows = static_cast<Block8 *>(arena);
+    vector<Block8> other(resident ? 0 : n * blocks);
+    auto acts = resident ? rows + cols * blocks : other.data();
+    worker->split(n * blocks, [&](int lo, int hi) {
+        for (int i = lo; i < hi; i++) {
+            const auto a = x.data() + i * 32;
+            auto &r = acts[i];
+            float peak = 0, sum[4] = {};
+            for (int j = 0; j < 32; j++) {
+                peak = max(peak, fabsf(a[j]));
+                sum[j % 4] += a[j];
+            }
+            float factor = peak > 0 ? 127.f / peak : 0;
+            for (int j = 0; j < 32; j++)
+                r.q[j] = rounded(a[j] * factor);
+            r.offset = (sum[0] + sum[1]) + (sum[2] + sum[3]);
+            r.scale = peak / 127.f;
+        }
+    });
+    for (int first = 0; first < w.rows; first += cols) {
+        if (checkpoint())
+            return;
+        int count = min(cols, w.rows - first);
+        worker->split(count * blocks, [&](int lo, int hi) {
+            auto p = data[w.region] + w.offset + (first * blocks + lo) * 20;
+            for (int i = lo; i < hi; i++, p += 20) {
+                auto &r = rows[i];
+                r.scale = half(p);
+                r.offset = half(p + 2);
+                for (int j = 0; j < 16; j++) {
+                    unsigned v = p[4 + j];
+                    r.q[j] = v & 15;
+                    r.q[j + 16] = v >> 4;
+                }
+            }
+        });
+        Block8 local[32];
+        for (int j = 0; j < n; j++) {
+            auto a = acts + j * blocks;
+            if (!resident) {
+                memcpy(local, a, rowBytes);
+                a = local;
+            }
+            chibi_block8_tile(a, rows, blocks, count, y.data() + j * w.rows + first, bias.data() + first);
+        }
+    }
+}
+
+template <class T>
+static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, int begin, int end) {
+    int capacity = int(arenaBytes / sizeof(T));
+    alignas(16) float factors[maxFrames], scales[2][128];
+    bool resident = (n + min(w.rows, 16)) * w.width <= capacity;
+    const int available = (capacity - (resident ? n * w.width : 0)) / w.width;
+    // Decode the next tile on CPU1 while CPU0 processes the current
+    // tile. Both tasks join before the buffers swap roles.
+    const bool overlap = resident && n >= 64 && available >= 32 && w.rows >= min(128, available);
+    int banks = overlap ? 2 : 1;
+    int cols = min(128, available / banks);
+    vector<T> ext(resident ? 0 : n * w.width);
+    auto rows = static_cast<T *>(arena);
+    auto acts = resident ? rows + banks * cols * w.width : ext.data();
+    worker->split(n, [&](int lo, int hi) {
+        for (int j = lo; j < hi; ++j)
+            factors[j] = quantize(x.data() + j * w.width, acts + j * w.width, w.width);
+    });
+    const auto peaks = rowPeaks[&w - tensors];
+    auto decode = [&](int bank, int first, int lo, int hi) {
+        alignas(16) float unpacked[1024];
+        for (int i = lo; i < hi; i++) {
+            if (peaks) {
+                const float peak = peaks[first + i];
+                unpackWeights(w, first + i, peak, rows + (bank * cols + i) * w.width);
+                scales[bank][i] = peak * (1.f / limitFor<T>);
+                continue;
+            }
+            w.row(first + i, unpacked);
+            scales[bank][i] = quantize(unpacked, rows + (bank * cols + i) * w.width, w.width);
+        }
+    };
+    auto product = [&](int bank, int first, int count) {
+        alignas(16) T local[1024];
+        int32_t dots[128];
+        auto weights = rows + bank * cols * w.width;
+        for (int j = 0; j < n; ++j) {
+            auto a = acts + j * w.width;
+            if (!resident) {
+                memcpy(local, a, w.width * sizeof(T));
+                a = local;
+            }
+            if constexpr (sizeof(T) == 1)
+                chibi_dot8_tile(a, weights, w.width, count, dots);
+            else
+                chibi_dot16_tile(a, weights, w.width, count, dots);
+            auto out = y.data() + j * w.rows + first;
+            auto b = bias.data() + first;
+            const float scale = factors[j];
+            for (int i = 0; i < count; ++i)
+                out[i] = b[i] + ((sizeof(T) == 1 ? 1.f : 128.f) * float(dots[i])) * scales[bank][i] * scale;
+        }
+    };
+    int bank = 0;
+    if (!end)
+        end = w.rows;
+    for (int first = begin; first < end; first += cols) {
+        if (checkpoint())
+            return;
+        int count = min(cols, end - first);
+        if (!overlap || first == begin)
+            worker->split(count, [&](int lo, int hi) { decode(bank, first, lo, hi); });
+        if (overlap && first + cols < end) {
+            worker->split(2, [&](int lo, int hi) {
+                if (lo == 0)
+                    product(bank, first, count);
+                if (hi == 2)
+                    decode(bank ^ 1, first + cols, 0, min(cols, end - first - cols));
+            });
+            bank ^= 1;
+        } else
+            product(bank, first, count);
+    }
+}
 #endif
 static Vec linear(const Vec &x, const string &name, int begin = 0, int end = 0) {
 
@@ -357,75 +504,15 @@ static Vec linear(const Vec &x, const string &name, int begin = 0, int end = 0) 
         tensor(name + (proj ? "_bias" : ".bias")).row(0, bias.data());
 #ifdef ESP_PLATFORM
     if (w.width % 32 == 0 && w.width <= 1024 && n > 0) {
-        int capacity = int(arenaBytes / sizeof(int16_t));
         if (arena && n <= maxFrames) {
-            alignas(16) float factors[maxFrames], scales[2][128];
-            bool resident = (n + min(w.rows, 16)) * w.width <= capacity;
-            const int available = (capacity - (resident ? n * w.width : 0)) / w.width;
-            // Decode the next tile on CPU1 while CPU0 processes the current
-            // tile. Both tasks join before the buffers swap roles.
-            const bool overlap = resident && n >= 64 && available >= 32 && w.rows >= min(128, available);
-            int banks = overlap ? 2 : 1;
-            int cols = min(128, available / banks);
-            vector<int16_t> ext(resident ? 0 : n * w.width);
-            auto rows = static_cast<int16_t *>(arena);
-            auto acts = resident ? rows + banks * cols * w.width : ext.data();
-            worker->split(n, [&](int lo, int hi) {
-                for (int j = lo; j < hi; ++j)
-                    factors[j] = quantize(x.data() + j * w.width, acts + j * w.width, w.width);
-            });
-            const auto peaks = rowPeaks[&w - tensors];
-            auto decode = [&](int bank, int first, int lo, int hi) {
-                alignas(16) float unpacked[1024];
-                for (int i = lo; i < hi; i++) {
-                    if (peaks) {
-                        const float peak = peaks[first + i];
-                        unpackWeights(w, first + i, peak, rows + (bank * cols + i) * w.width);
-                        scales[bank][i] = peak * (1.f / 16000.f);
-                        continue;
-                    }
-                    w.row(first + i, unpacked);
-                    scales[bank][i] = quantize(unpacked, rows + (bank * cols + i) * w.width, w.width);
-                }
-            };
-            auto product = [&](int bank, int first, int count) {
-                alignas(16) int16_t local[1024];
-                int32_t dots[128];
-                auto weights = rows + bank * cols * w.width;
-                for (int j = 0; j < n; ++j) {
-                    auto a = acts + j * w.width;
-                    if (!resident) {
-                        memcpy(local, a, w.width * sizeof(int16_t));
-                        a = local;
-                    }
-                    chibi_dot16_tile(a, weights, w.width, count, dots);
-                    auto out = y.data() + j * w.rows + first;
-                    auto b = bias.data() + first;
-                    const float scale = factors[j];
-                    for (int i = 0; i < count; ++i)
-                        out[i] = b[i] + (128.f * float(dots[i])) * scales[bank][i] * scale;
-                }
-            };
-            int bank = 0;
-            if (!end)
-                end = w.rows;
-            for (int first = begin; first < end; first += cols) {
-                if (checkpoint())
-                    return y;
-                int count = min(cols, end - first);
-                if (!overlap || first == begin)
-                    worker->split(count, [&](int lo, int hi) { decode(bank, first, lo, hi); });
-                if (overlap && first + cols < end) {
-                    worker->split(2, [&](int lo, int hi) {
-                        if (lo == 0)
-                            product(bank, first, count);
-                        if (hi == 2)
-                            decode(bank ^ 1, first + cols, 0, min(cols, end - first - cols));
-                    });
-                    bank ^= 1;
-                } else
-                    product(bank, first, count);
-            }
+            const bool q4 = w.type == 4 && !begin && !end;
+            if (q4 && kernel == Kernel::Block)
+                block8(x, w, bias, y, n);
+            // Keep the duration and F0 path at the reference precision.
+            else if (q4 && kernel == Kernel::Mixed && name.starts_with("tacoustic_stack."))
+                tile<int8_t>(x, w, bias, y, n, begin, end);
+            else
+                tile<int16_t>(x, w, bias, y, n, begin, end);
             return y;
         }
     }
@@ -493,9 +580,10 @@ static inline float softExp(float x) {
     float scale;
     memcpy(&scale, &exponent, 4);
     return scale *
-           (1 + t * (1 + t * (.5f + t * (1.f / 6 + t * (1.f / 24 + t * (1.f / 120 +
-                                                                        t * (1.f / 720 + t / 5040)))))));
+           (1 + t * (1 + t * (.5f + t * (1.f / 6 +
+                                         t * (1.f / 24 + t * (1.f / 120 + t * (1.f / 720 + t / 5040)))))));
 }
+
 #endif
 static Vec attention(const Vec &x, const string &name, bool speech, const Vec *memory = nullptr) {
     int d = speech ? 192 : 256, h = d / 4, n = x.size() / d, m = memory ? memory->size() / d : n;
@@ -1195,7 +1283,7 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     samples = 0;
 #ifdef ESP_PLATFORM
     Scratch scratch;
-    string pool = "CHIBI_SRAM:" + to_string(arenaBytes);
+    string pool = string("CHIBI_SRAM:") + to_string(arenaBytes) + "\nCHIBI_MATH:" + kernelName();
     checkpoint(pool.c_str());
     unique_ptr<float, decltype(&free)> phases(
         static_cast<float *>(

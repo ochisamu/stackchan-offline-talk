@@ -3,6 +3,11 @@
 #include <stdint.h>
 namespace chibi {
 bool verifyWeights();
+#ifdef ESP_PLATFORM
+enum class Kernel { Full, Block, Mixed };
+void setKernel(Kernel value);
+const char *kernelName();
+#endif
 using Progress = bool (*)(const char *);
 // PCM up to "ready" is immutable until the caller releases the buffer.
 using Stream = bool (*)(void *context, size_t ready, bool last);

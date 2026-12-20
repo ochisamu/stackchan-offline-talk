@@ -81,3 +81,75 @@ chibi_attention_tile:
     addi.n a6,a6,4
     bnez a5,.Latt
     retw.n
+
+// Q4_1 x signed A8 in groups of 32. Each aligned record is 32 signed
+// bytes, a scale, an unrounded input sum or weight minimum, and padding.
+// a2 = input, a3 = weights, a4 = blocks, a5 = rows, a6 = output, a7 = bias.
+    .align 4
+    .global chibi_block8_tile
+    .type chibi_block8_tile,@function
+chibi_block8_tile:
+    entry a1,16
+    movi.n a9,0
+.Lb8row:
+    mov.n a8,a2
+    lsi f0,a7,0
+    loopnez a4,.Lb8end
+        ee.zero.accx
+        lsi f1,a8,32
+        lsi f2,a3,32
+        ee.vld.128.ip q0,a8,16
+        ee.vld.128.ip q1,a3,16
+        ee.vld.128.ip q2,a8,16
+        ee.vld.128.ip q3,a3,16
+        mul.s f1,f1,f2
+        ee.vmulas.s8.accx q0,q1
+        ee.vmulas.s8.accx q2,q3
+        lsi f3,a8,4
+        lsi f4,a3,4
+        ee.srs.accx a10,a9,0
+        float.s f5,a10,0
+        mul.s f3,f3,f4
+        mul.s f1,f1,f5
+        addi a8,a8,16
+        add.s f0,f0,f1
+        addi a3,a3,16
+        add.s f0,f0,f3
+.Lb8end:
+    ssi f0,a6,0
+    addi.n a7,a7,4
+    addi.n a6,a6,4
+    addi.n a5,a5,-1
+    bnez a5,.Lb8row
+    retw.n
+
+// One scale for the entire row. Maximum sum is 1024*127*127.
+    .align 4
+    .global chibi_dot8_tile
+    .type chibi_dot8_tile,@function
+chibi_dot8_tile:
+    entry a1,16
+    movi.n a7,0
+    srli a4,a4,5
+    addi.n a4,a4,-1
+.L8row:
+    mov.n a8,a2
+    ee.zero.accx
+    ee.vld.128.ip q0,a8,16
+    ee.vld.128.ip q1,a3,16
+    ee.vld.128.ip q2,a8,16
+    ee.vld.128.ip q3,a3,16
+    loopnez a4,.L8last
+        ee.vmulas.s8.accx.ld.ip q1,a3,16,q0,q1
+        ee.vld.128.ip q0,a8,16
+        ee.vmulas.s8.accx.ld.ip q3,a3,16,q2,q3
+        ee.vld.128.ip q2,a8,16
+.L8last:
+    ee.vmulas.s8.accx q0,q1
+    ee.vmulas.s8.accx q2,q3
+    ee.srs.accx a9,a7,0
+    s32i.n a9,a6,0
+    addi.n a6,a6,4
+    addi.n a5,a5,-1
+    bnez a5,.L8row
+    retw.n

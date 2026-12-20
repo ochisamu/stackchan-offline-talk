@@ -627,6 +627,17 @@ void command(const char *s) {
             if (usb_serial_jtag_write_bytes(row, sizeof(row), pdMS_TO_TICKS(80)) != sizeof(row)) break;
         }
     }
+    else if (!std::strcmp(s, "CHIBIKERNEL") || !std::strncmp(s, "CHIBIKERNEL ", 12)) {
+        using chibi::Kernel;
+        if (s[11]) {
+            const char *k = s + 12;
+            if (!std::strcmp(k, "block")) chibi::setKernel(Kernel::Block);
+            else if (!std::strcmp(k, "mixed")) chibi::setKernel(Kernel::Mixed);
+            else if (!std::strcmp(k, "full")) chibi::setKernel(Kernel::Full);
+            else { logText("ERROR:KERNEL\n"); return; }
+        }
+        logText("CHIBI_KERNEL:"); logText(chibi::kernelName()); logText("\n");
+    }
     else if (!std::strncmp(s, "CHIBIBENCH ", 11)) tryChibi(s + 11, true, true);
     else if (!std::strcmp(s, "CHIBIBENCH")) tryChibi(demoText, true, true);
     else if (!std::strncmp(s, "CHIBIWAV ", 9)) tryChibi(s + 9, true);
