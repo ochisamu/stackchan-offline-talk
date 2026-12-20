@@ -81,7 +81,22 @@ struct Region {
 // RoPE factors are independent of the spoken text and the layer.
 #ifdef ESP_PLATFORM
 static float *phaseTable;
-static int computed;
+static void preparePhases() {
+    if (phaseTable)
+        return;
+    constexpr int h = 48;
+    phaseTable = static_cast<float *>(heap_caps_aligned_alloc(
+        64, maxFrames * h * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!phaseTable)
+        return;
+    for (int k = 0; k < h; k += 2) {
+        const float freq = powf(1e4f, -float(k) / h);
+        for (int i = 0; i < maxFrames; ++i) {
+            phaseTable[i * h + k] = cosf(i * freq);
+            phaseTable[i * h + k + 1] = sinf(i * freq);
+        }
+    }
+}
 #endif
 static const uint8_t *data[std::size(regions)];
 static Progress notify;
@@ -149,41 +164,12 @@ struct Mapping {
     }
 };
 
-#ifdef ESP_PLATFORM
-// Per-row maxima are properties of the weights, independent of the text.
-// Build this small index once while the verified flash regions are mapped.
-static float *rowPeaks[size(tensors)]{};
-static void preparePeaks() {
-    float row[1024];
-    for (size_t i = 0; i < size(tensors); ++i) {
-        auto &w = tensors[i];
-        if ((w.type != 3 && w.type != 4) || w.width % 32 || w.width > 1024 || w.rows > 1024 ||
-            !strcmp(w.name, "ypos.weight") || strstr(w.name, ".embed.weight") ||
-            strstr(w.name, ".pos.weight") || rowPeaks[i])
-            continue;
-        auto peaks = static_cast<float *>(
-            heap_caps_malloc(w.rows * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!peaks)
-            break;
-        for (int r = 0; r < w.rows; ++r) {
-            w.row(r, row);
-            float peak = 1e-10f;
-            for (int k = 0; k < w.width; k++)
-                peak = max(peak, fabsf(row[k]));
-            peaks[r] = peak;
-        }
-        rowPeaks[i] = peaks;
-        if ((i & 7) == 0)
-            vTaskDelay(1);
-    }
-}
-#endif
 bool verifyWeights() {
     Mapping map;
     if (!map.open())
         return false;
 #ifdef ESP_PLATFORM
-    preparePeaks();
+    preparePhases();
 #endif
     return true;
 }
@@ -249,9 +235,11 @@ void Tensor::row(int index, float *out) const {
     }
 }
 static const Tensor &tensor(const string &name) {
-    for (auto &t : tensors)
-        if (name == t.name)
-            return t;
+    // prepare.py emits the layout in ascending tensor-name order.
+    auto it = lower_bound(begin(tensors), end(tensors), name,
+                          [](const Tensor &t, const string &key) { return key.compare(t.name) > 0; });
+    if (it != end(tensors) && name == it->name)
+        return *it;
     printf("missing %s\n", name.c_str());
     abort();
 }
@@ -384,7 +372,22 @@ static inline int16_t rounded(float a) {
     return int16_t(r);
 }
 
-template <class T> static void unpackWeights(const Tensor &w, int index, float peak, T *dst) {
+struct Codebook {
+    float scales[256], biases[256];
+    void build(const uint8_t *base) {
+        const float a = half(base), b = half(base + 2);
+        const float da = (half(base + 4) - a) / 255.f, db = (half(base + 6) - b) / 255.f;
+        for (int i = 0; i < 256; ++i) {
+            scales[i] = a + da * i;
+            biases[i] = b + db * i;
+        }
+    }
+};
+// Only the synthesis task builds this table, before dispatching either
+// worker. Keep it off both task stacks. Workers only read until joined.
+static Codebook q3Codes;
+template <class T> static void unpackWeights(const Tensor &w, int index, float peak, T *dst,
+                                              const Codebook &codes) {
     auto base = data[w.region] + w.offset;
     const float factor = limitFor<T> / peak;
     if (w.type == 4) {
@@ -400,11 +403,9 @@ template <class T> static void unpackWeights(const Tensor &w, int index, float p
         }
         return;
     }
-    float a = half(base), b = half(base + 2);
-    float da = (half(base + 4) - a) / 255.f, db = (half(base + 6) - b) / 255.f;
     auto p = base + 8 + index * (w.width / 32) * 14;
     for (int i = 0; i < w.width; i += 32, p += 14) {
-        const float scale = a + da * p[0], bias = b + db * p[1];
+        const float scale = codes.scales[p[0]], bias = codes.biases[p[1]];
         int16_t levels[8];
 #pragma GCC unroll 8
         for (int j = 0; j < 8; j++)
@@ -668,13 +669,25 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
             }
         });
     }
-    const auto peaks = rowPeaks[&w - tensors];
+    if (w.type == 3)
+        q3Codes.build(data[w.region] + w.offset);
+    const auto table = tables[&w - tensors];
+    const auto peaks = table.peak < 0 ? nullptr : peaksFlash + table.peak;
     auto decode = [&](int bank, int first, int lo, int hi) {
+        if constexpr (sizeof(T) == 1) {
+            if (table.weights >= 0) {
+                memcpy(rows + (bank * cols + lo) * w.width,
+                       packedFlash + table.weights + (first + lo) * w.width, (hi - lo) * w.width);
+                for (int i = lo; i < hi; ++i)
+                    scales[bank][i] = peaks[first + i] * (1.f / limitFor<T>);
+                return;
+            }
+        }
         alignas(16) float unpacked[1024];
         for (int i = lo; i < hi; i++) {
             if (peaks) {
                 const float peak = peaks[first + i];
-                unpackWeights(w, first + i, peak, rows + (bank * cols + i) * w.width);
+                unpackWeights(w, first + i, peak, rows + (bank * cols + i) * w.width, q3Codes);
                 scales[bank][i] = peak * (1.f / limitFor<T>);
                 continue;
             }
@@ -1005,18 +1018,8 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                                 size_t((m + 3) & ~3) * h * sizeof(float) <= arenaBytes;
 #endif
         if (speech) {
-#ifdef ESP_PLATFORM
-            if (phaseTable && m <= maxFrames && computed < m) {
-                for (int k = 0; k < h; k += 2) {
-                    float freq = powf(1e4f, -float(k) / h);
-                    for (int i = computed; i < m; ++i) {
-                        phaseTable[i * h + k] = cosf(i * freq);
-                        phaseTable[i * h + k + 1] = sinf(i * freq);
-                    }
-                }
-                computed = m;
-            }
-#endif
+            // Host and low-memory fallback. With no phase table the same
+            // angles are computed directly for each position.
             auto rotate = [&](int lo, int hi) {
                 for (int i = lo; i < hi; ++i)
                     for (int j = 0; j < 2 * d; j += h)
@@ -1883,15 +1886,8 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     Scratch scratch;
     string pool = string("CHIBI_SRAM:") + to_string(arenaBytes) + "\nCHIBI_MATH:" + kernelName();
     checkpoint(pool.c_str());
-    unique_ptr<float, decltype(&free)> phases(
-        static_cast<float *>(
-            heap_caps_malloc(maxFrames * 48 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
-        &free);
-    phaseTable = phases.get();
-    computed = 0;
-    struct ResetTable {
-        ~ResetTable() { phaseTable = nullptr; }
-    } reset;
+    // Retry if the boot-time allocation failed.
+    preparePhases();
     Worker aux;
     worker = &aux;
     struct ResetWorker {

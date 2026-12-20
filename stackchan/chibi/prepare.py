@@ -8,6 +8,7 @@ import struct
 import zlib
 from pathlib import Path
 
+from weight_tables import cpp_tables
 from weights import fetch, pack, parse
 
 root = Path(__file__).resolve().parents[2]
@@ -96,12 +97,16 @@ for name, buf, kind, width, rows in sorted(items, key=lambda x: -len(x[1])):
         if end - start - len(buffers[i]) >= len(buf)
     ]
     _, i = min(choices)
-    entries.append(f'{{"{name}",{i},{len(buffers[i])},{width},{rows},{kind}}}')
+    entries.append((name, i, len(buffers[i]), width, rows, kind))
     buffers[i] += buf
     buffers[i] += b"\0" * (-len(buf) % 4)
+entries.sort()
 header = [
     "static const Tensor tensors[] = {",
-    ",\n".join(sorted(entries)),
+    ",\n".join(
+        f'{{"{name}",{region},{offset},{width},{rows},{kind}}}'
+        for name, region, offset, width, rows, kind in entries
+    ),
     "};",
     "static const Region regions[] = {",
 ]
@@ -143,5 +148,7 @@ for m in moras:
     onset, vowel = ([0, 0] + pair)[-2:]
     header.append(f"{{{onset},{vowel}}},")
 header.append("};")
+# Emit both together so table offsets cannot outlive their tensor layout.
+header.extend(["#ifdef ESP_PLATFORM", cpp_tables(entries, buffers), "#endif"])
 (out / "chibi_layout.inc").write_text("\n".join(header) + "\n")
 print("characters", len(keep), "unmapped", [m for m in moras if m not in table][:20])
