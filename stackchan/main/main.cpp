@@ -761,6 +761,12 @@ extern "C" void app_main() {
     // Initialize the shared FFT tables outside the short-lived ASR task.
     ralomi::features_init();
     M5.Power.getKeyState(); // Discard the press that powered the device on.
+    neck.homeOnBoot([] {
+        pollPowerButton();
+        head.released(esp_timer_get_time());
+        return head.pressed();
+    });
+    head.reset();
     ready();
     char line[512];
     size_t used = 0;

@@ -105,7 +105,14 @@ inline void drawSettings() {
 }
 // Paint only the eyes while inference runs. All canvas and I2C access
 // stays on the main task, outside the microphone and playback loops.
-inline void eyes(int cy, int64_t now) {
+struct Gaze {
+    int x, y, radius;
+    bool smile;
+    bool operator==(const Gaze &) const = default;
+};
+static Gaze lastGaze{};
+static int lastEyeY = 0;
+inline Gaze gaze(int64_t now) {
     const int64_t ms = (now-entered)/1000;
     const bool idle=state==State::Ready, listening=state==State::Listening;
     const bool thinking=state==State::Thinking || state==State::Recognizing;
@@ -116,13 +123,19 @@ inline void eyes(int cy, int64_t now) {
     const int gy=thinking ? -4 : idle ? std::lround(2*std::sin(phase/1300)) : 0;
     const int blinkMs=static_cast<int>((now/1000)%4670);
     const float openness=blinkMs<176 ? std::min(1.f,std::abs(blinkMs-88)/80.f) : 1.f;
+    if ((state==State::Recognizing && ms<600) || (responding && ms<420))
+        return {0, 0, 0, true};
+    return {gx, gy, std::max(2,static_cast<int>((listening ? 22 : 18)*openness)), false};
+}
+inline void eyes(int cy, int64_t now) {
+    lastEyeY = cy;
+    lastGaze = gaze(now);
     for(int x:{98,222}) {
-        if((state==State::Recognizing && ms<600) || (responding && ms<420)) {
+        if (lastGaze.smile) {
             canvas.fillEllipse(x,cy,17,12,ink);
             canvas.fillEllipse(x,cy+7,18,12,bg);
         } else {
-            int ry=std::max(2,static_cast<int>((listening ? 22 : 18)*openness));
-            canvas.fillEllipse(x+gx,cy+gy,16,ry,ink);
+            canvas.fillEllipse(x+lastGaze.x,cy+lastGaze.y,16,lastGaze.radius,ink);
         }
     }
 }
@@ -130,11 +143,15 @@ inline void react() {
     int64_t now=esp_timer_get_time();
     if (sleeping || now-painted < 200000 || (state!=State::Recognizing &&
         state!=State::Thinking && state!=State::Rendering)) return;
+    if (gaze(now) == lastGaze) {
+        painted = now;
+        return;
+    }
     int cy=lines.empty()?97:81;
-    for(int x:{98,222}) canvas.fillRect(x-26,cy-24,52,47,bg);
+    for(int x:{98,222}) canvas.fillRect(x-24,cy-23,49,44,bg);
     eyes(cy,now);
     for(int x:{98,222}) {
-        M5.Display.setClipRect(x-26,cy-24,52,47);
+        M5.Display.setClipRect(x-24,cy-23,49,44);
         canvas.pushSprite(0,0);
     }
     M5.Display.clearClipRect();
@@ -171,6 +188,13 @@ inline void speakingFrame(int64_t now) {
     painted = now;
 }
 
+inline void drawCaption(int page) {
+    canvas.setTextDatum(textdatum_t::top_center);
+    canvas.setTextColor(ink, bg);
+    for (int i = 0; i < 2 && page * 2 + i < static_cast<int>(lines.size()); ++i)
+        canvas.drawString(lines[page * 2 + i].c_str(), 160, 151 + i * 22);
+}
+
 inline void draw(int64_t now) {
     updateBattery(now);
     if (state == State::Settings) { drawSettings(); painted = now; return; }
@@ -193,12 +217,7 @@ inline void draw(int64_t now) {
         canvas.fillEllipse(x, cy + 24, 10, 3, cheek);
     }
     drawMouth(cy);
-    if (captioned) {
-        const int page = (ms / 3500) % pages;
-        canvas.setTextColor(ink, bg);
-        for (int i = 0; i < 2 && page * 2 + i < static_cast<int>(lines.size()); ++i)
-            canvas.drawString(lines[page * 2 + i].c_str(), 160, 151 + i * 22);
-    }
+    if (captioned) drawCaption((ms / 3500) % pages);
     if (idle || state == State::Retry) {
         canvas.setTextColor(0xABB7B7, bg);
         canvas.setTextDatum(textdatum_t::middle_center);
@@ -236,11 +255,43 @@ inline bool sleepIfIdle() {
     return true;
 }
 
+// During inference react() updates just the eyes. On the way to playback
+// the mouth stays closed and the new reply remains on subtitle page zero.
 inline void show(State next, const char *label) {
+    const auto previous = state;
     state = next;
     status = label;
     entered = lastActivity = esp_timer_get_time();
     mouth = 0;
+    const bool reply = previous == State::Thinking && next == State::Rendering;
+    const bool startVoice = previous == State::Rendering && next == State::Speaking;
+    const int cy = lines.empty() ? 97 : 81;
+    if ((reply || startVoice) && lastEyeY == cy) {
+        auto send = [](int x, int y, int w, int h) {
+            M5.Display.setClipRect(x, y, w, h);
+            canvas.pushSprite(0, 0);
+        };
+        updateBattery(entered);
+        canvas.fillRect(64, 4, 256, 26, bg);
+        canvas.setTextDatum(textdatum_t::top_center);
+        canvas.setTextColor(mint, bg);
+        canvas.drawString(status.c_str(), 160, 9);
+        drawBattery();
+        send(64, 4, 256, 26);
+        for (int x : {98, 222}) canvas.fillRect(x - 24, cy - 23, 49, 44, bg);
+        eyes(cy, entered);
+        if (startVoice)
+            for (int x : {67, 253}) canvas.fillEllipse(x, cy + 24, 10, 3, 0xCD8273);
+        for (int x : {56, 197}) send(x, cy - 23, 67, 52);
+        if (reply && !lines.empty()) {
+            canvas.fillRect(0, 149, 320, 46, bg);
+            drawCaption(0);
+            send(0, 149, 320, 46);
+        }
+        M5.Display.clearClipRect();
+        painted = entered;
+        return;
+    }
     draw(entered);
 }
 inline void tick(float voice = 0) {

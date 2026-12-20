@@ -796,3 +796,64 @@ chibi_gelu_pairs:
 .LgEnd:
     mov.n a2,a6
     retw.n
+
+// Re-scale a four-column group of mixed acoustic dots in place.
+// a2 dots, a3 scales, a4 biases, a5 activation factor, a6 group count
+    .align 4
+    .global chibi_scatter4
+    .type chibi_scatter4,@function
+chibi_scatter4:
+    entry a1,16
+    lsi f12,a5,0
+    loopnez a6,.LscEnd
+        l32i.n a8,a2,0
+        l32i.n a9,a2,4
+        l32i.n a10,a2,8
+        l32i.n a11,a2,12
+        ee.ldf.128.ip f7,f6,f5,f4,a3,16
+        float.s f0,a8,0
+        float.s f1,a9,0
+        float.s f2,a10,0
+        float.s f3,a11,0
+        ee.ldf.128.ip f11,f10,f9,f8,a4,16
+        mul.s f0,f0,f4
+        mul.s f1,f1,f5
+        mul.s f2,f2,f6
+        mul.s f3,f3,f7
+        madd.s f8,f0,f12
+        madd.s f9,f1,f12
+        madd.s f10,f2,f12
+        madd.s f11,f3,f12
+        ee.stf.128.ip f11,f10,f9,f8,a2,16
+.LscEnd:
+    retw.n
+
+// Convert four aligned activations while keeping the FP32 factor in f4.
+// The quantizer bounds the magnitude before the signed stores.
+    .macro pack_acts bits, shift
+    .align 4
+    .global chibi_pack\bits
+    .type chibi_pack\bits,@function
+chibi_pack\bits:
+    entry a1,16
+    lsi f4,a5,0
+    loopnez a4,.LpackEnd\@
+        ee.ldf.128.ip f3,f2,f1,f0,a2,16
+        mul.s f0,f0,f4
+        mul.s f1,f1,f4
+        mul.s f2,f2,f4
+        mul.s f3,f3,f4
+        round.s a8,f0,0
+        round.s a9,f1,0
+        round.s a10,f2,0
+        round.s a11,f3,0
+        s\bits\()i a8,a3,0
+        s\bits\()i a9,a3,1<<\shift
+        s\bits\()i a10,a3,2<<\shift
+        s\bits\()i a11,a3,3<<\shift
+        addi.n a3,a3,4<<\shift
+.LpackEnd\@:
+    retw.n
+    .endm
+    pack_acts 8,0
+    pack_acts 16,1

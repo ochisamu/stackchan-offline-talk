@@ -335,6 +335,26 @@ class Worker {
         if (joined)
             vSemaphoreDelete(joined);
     }
+    // Run consecutive stages on the two pinned cores with just one
+    // FreeRTOS dispatch. At each bank swap publish completed writes and
+    // wait for the other core to stop reading that bank.
+    template <class F> void stages(int count, F fn) {
+        if (!task || count < 2 || xPortGetCoreID() != 0 || xTaskGetCoreID(nullptr) != 0) {
+            for (int step = 0; step < count; ++step)
+                fn(step, 0, 2);
+            return;
+        }
+        unsigned done[2] = {};
+        split(2, [&](int lo, int hi) {
+            for (unsigned step = 0; step < unsigned(count); ++step) {
+                fn(step, lo, hi);
+                if (step + 1 == unsigned(count))
+                    break;
+                __atomic_store_n(&done[lo], step + 1, __ATOMIC_RELEASE);
+                while (__atomic_load_n(&done[lo ^ 1], __ATOMIC_ACQUIRE) <= step) {}
+            }
+        });
+    }
     template <class F> void split(int n, F fn) {
         if (!task || n < 2) {
             fn(0, n);
@@ -350,6 +370,7 @@ class Worker {
     }
 };
 static Worker *worker;
+extern "C" void chibi_scatter4(int32_t *, const float *, const float *, const float *, int);
 static bool beforePlayback;
 extern "C" void chibi_dot16_tile(const int16_t *, const int16_t *, int, int, int32_t *);
 static Kernel kernel = Kernel::Mixed;
@@ -360,6 +381,8 @@ const char *kernelName() {
 }
 void setKernel(Kernel value) { kernel = value; }
 template <class T> constexpr float limitFor = sizeof(T) == 1 ? 127.f : 16000.f;
+extern "C" void chibi_pack8(const float *, int8_t *, int, const float *);
+extern "C" void chibi_pack16(const float *, int16_t *, int, const float *);
 template <class T> static float quantize(const float *a, T *out, int width, uint32_t largest = 0) {
     // For finite values, clearing the sign bit makes integer order match
     // magnitude order. This avoids a floating-point branch for each sample.
@@ -371,6 +394,13 @@ template <class T> static float quantize(const float *a, T *out, int width, uint
     }
     const float peak = fromBits(largest);
     float factor = limitFor<T> / peak;
+    if (!(uintptr_t(a) & 15) && !(width & 3)) {
+        if constexpr (sizeof(T) == 1)
+            chibi_pack8(a, out, width / 4, &factor);
+        else
+            chibi_pack16(a, out, width / 4, &factor);
+        return peak * (1.f / limitFor<T>);
+    }
 #pragma GCC unroll 4
     for (int k = 0; k < width; k++) {
         int r;
@@ -867,34 +897,40 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
             // Split the two dot banks into three smaller banks. CPU0
             // computes batch j, CPU1 scales j-1 in place and GDMA writes
             // j-2. Finish the transfer before CPU0 can reuse that bank.
+            alignas(16) float cachedBias[128];
+            if constexpr (sizeof(T) == 1)
+                memcpy(cachedBias, bias.data() + first, count * sizeof(float));
             stage(0, 0);
-            for (int j = 0, buf = 0; j < n + chunk; j += chunk, buf = (buf + 1) % 3) {
-                worker->split(2, [&](int lo, int hi) {
-                    if (lo == 0)
-                        for (int r = 0; r < chunk && j + r < n; ++r)
-                            dot(0, resident ? acts + (j + r) * w.width : inputs + (buf * chunk + r) * w.width,
-                                count, base + (buf * chunk + r) * cols);
-                    if (hi == 2)
-                        stage((buf + 1) % 3, j + chunk);
-                    if (hi == 2 && j >= chunk) {
-                        const int prev = j - chunk, len = min(chunk, n - prev);
-                        auto bank = base + ((buf + 2) % 3) * chunk * cols;
-                        for (int r = 0; r < len; ++r) {
-                            auto row = bank + r * cols;
+            worker->stages((n + chunk - 1) / chunk + 1, [&](int step, int lo, int hi) {
+                const int j = step * chunk, buf = step % 3;
+                if (lo == 0)
+                    for (int r = 0; r < chunk && j + r < n; ++r)
+                        dot(0, resident ? acts + (j + r) * w.width : inputs + (buf * chunk + r) * w.width,
+                            count, base + (buf * chunk + r) * cols);
+                if (hi == 2)
+                    stage((buf + 1) % 3, j + chunk);
+                if (hi == 2 && j >= chunk) {
+                    const int prev = j - chunk, len = min(chunk, n - prev);
+                    auto bank = base + ((buf + 2) % 3) * chunk * cols;
+                    for (int r = 0; r < len; ++r) {
+                        auto row = bank + r * cols;
+                        if constexpr (sizeof(T) == 1) {
+                            chibi_scatter4(row, scales[0], cachedBias, factors + prev + r, count / 4);
+                        } else {
                             float scale = factors[prev + r];
                             for (int k = 0; k < count; ++k)
                                 row[k] = bit_cast<int32_t>(bias[first + k] +
-                                    ((sizeof(T) == 1 ? 1.f : 128.f) * float(row[k])) * scales[0][k] * scale);
-                        }
-                        writer.wait();
-                        if (writer.ok()) {
-                            for (int r = 0; r < len; ++r)
-                                writer.add(bank + r * cols, y.data() + (prev + r) * w.rows + first, count * 4);
-                            writer.start();
+                                    (128.f * float(row[k])) * scales[0][k] * scale);
                         }
                     }
-                });
-            }
+                    writer.wait();
+                    if (writer.ok()) {
+                        for (int r = 0; r < len; ++r)
+                            writer.add(bank + r * cols, y.data() + (prev + r) * w.rows + first, count * 4);
+                        writer.start();
+                    }
+                }
+            });
             writer.wait();
             if (writer.ok())
                 return;
