@@ -85,30 +85,72 @@ inline void drawBattery() {
     }
 }
 
-static bool chibiSelected = true;
+static bool chibiSelected = true, briefSelected = true;
 inline void drawSettings() {
     canvas.fillScreen(bg);
     canvas.setTextDatum(textdatum_t::middle_center);
     canvas.setTextColor(ink, bg);
     canvas.drawString("声の設定", 160, 17);
-    canvas.drawString("音量", 160, 49);
+    canvas.drawString("音量", 42, 56);
     const char *levels[] = {"小さめ", "ふつう", "大きめ"};
-    for (int i = 0; i < 3; ++i) settingsButton(i * 320 / 3, 64, 106, levels[i], volumeChoice == i);
-    canvas.setTextColor(ink, bg);
-    canvas.drawString("話す速さ", 160, 124);
-    settingsButton(0, 140, 160, "ゆっくり", speedChoice == 0);
-    settingsButton(160, 140, 160, "ふつう", speedChoice == 1);
-    settingsButton(0, 193, 160, chibiSelected ? "声：chibi" : "声：Sano", true);
-    settingsButton(160, 193, 160, "完了", false);
+    for (int i=0; i<3; ++i) settingsButton(80+80*i,35,80,levels[i],volumeChoice==i);
+    canvas.setTextColor(ink,bg);
+    canvas.drawString("速さ",42,107);
+    settingsButton(80,86,120,"ゆっくり",speedChoice==0);
+    settingsButton(200,86,120,"ふつう",speedChoice==1);
+    if(chibiSelected) {
+        canvas.setTextColor(ink,bg);
+        canvas.drawString("返事",42,158);
+        settingsButton(80,137,120,"ひとこと",briefSelected);
+        settingsButton(200,137,120,"全文",!briefSelected);
+    }
+    settingsButton(0,193,160,chibiSelected ? "声：chibi" : "声：Sano",true);
+    settingsButton(160,193,160,"完了",false);
     drawBattery();
     canvas.pushSprite(0, 0);
+}
+// Paint only the eyes while inference runs. All canvas and I2C access
+// stays on the main task, outside the microphone and playback loops.
+inline void eyes(int cy, int64_t now) {
+    const int64_t ms = (now-entered)/1000;
+    const bool idle=state==State::Ready, listening=state==State::Listening;
+    const bool thinking=state==State::Thinking || state==State::Recognizing;
+    const bool responding=state==State::Rendering;
+    const float phase=float((now/1000)%60000);
+    const int gx=thinking ? (ms<1200 ? 6 : -5) : idle ? std::lround(3*std::sin(phase/1160)) :
+                 responding ? std::lround(3*std::sin(ms/540.f)) : 0;
+    const int gy=thinking ? -4 : idle ? std::lround(2*std::sin(phase/1300)) : 0;
+    const int blinkMs=static_cast<int>((now/1000)%4670);
+    const float openness=blinkMs<176 ? std::min(1.f,std::abs(blinkMs-88)/80.f) : 1.f;
+    for(int x:{98,222}) {
+        if((state==State::Recognizing && ms<600) || (responding && ms<420)) {
+            canvas.fillEllipse(x,cy,17,12,ink);
+            canvas.fillEllipse(x,cy+7,18,12,bg);
+        } else {
+            int ry=std::max(2,static_cast<int>((listening ? 22 : 18)*openness));
+            canvas.fillEllipse(x+gx,cy+gy,16,ry,ink);
+        }
+    }
+}
+inline void react() {
+    int64_t now=esp_timer_get_time();
+    if (sleeping || now-painted < 200000 || (state!=State::Recognizing &&
+        state!=State::Thinking && state!=State::Rendering)) return;
+    int cy=lines.empty()?97:81;
+    for(int x:{98,222}) canvas.fillRect(x-26,cy-24,52,47,bg);
+    eyes(cy,now);
+    for(int x:{98,222}) {
+        M5.Display.setClipRect(x-26,cy-24,52,47);
+        canvas.pushSprite(0,0);
+    }
+    M5.Display.clearClipRect();
+    painted=now;
 }
 inline void draw(int64_t now) {
     updateBattery(now);
     if (state == State::Settings) { drawSettings(); painted = now; return; }
     const int64_t ms = (now - entered) / 1000;
     const bool idle = state == State::Ready, listening = state == State::Listening;
-    const bool pondering = state == State::Thinking || state == State::Recognizing || state == State::Rendering;
     const int pages = (lines.size() + 1) / 2;
     bool captioned = !lines.empty() && (!idle || ms < std::max(8500, pages * 3500));
     canvas.fillScreen(bg);
@@ -120,15 +162,7 @@ inline void draw(int64_t now) {
     }
     // Compact the face only while captions need the space below its mouth.
     const int cy = captioned ? 81 : 97;
-    const float phase = static_cast<float>((now / 1000) % 60000);
-    const int gx = pondering ? 7 : idle ? std::lround(3 * std::sin(phase / 1160)) : 0;
-    const int gy = pondering ? -5 : idle ? std::lround(2 * std::sin(phase / 1300)) : 0;
-    const int blinkMs = static_cast<int>((now / 1000) % 4670);
-    const float openness = blinkMs < 176 ? std::min(1.f, std::abs(blinkMs - 88) / 80.f) : 1.f;
-    for (int x : {98, 222}) {
-        int ry = std::max(2, static_cast<int>((listening ? 22 : 18) * openness));
-        canvas.fillEllipse(x + gx, cy + gy, 16, ry, ink);
-    }
+    eyes(cy,now);
     const uint32_t cheek = listening || state == State::Speaking ? 0xCD8273 : 0x83584F;
     for (int x : {67, 253}) {
         canvas.fillEllipse(x, cy + 24, 10, 3, cheek);

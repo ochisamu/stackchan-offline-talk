@@ -43,6 +43,7 @@ bool replied = false;
 int followups = 0;
 void showSettings() {
     screen::chibiSelected=useChibi;
+    screen::briefSelected=controls.brief;
     screen::volumeChoice = controls.volume;
     screen::speedChoice = controls.speed;
     screen::show(State::Settings, "");
@@ -211,26 +212,38 @@ void speakSano(const char *reading, const char *display) {
     ready();
 }
 
-void tryChibi(const char *text,bool exportAudio=false,bool silent=false,const char *display=nullptr);
+void tryChibi(const char *text,bool exportAudio=false,bool silent=false,const char *display=nullptr,
+              const char *fullCaption=nullptr);
+static int64_t turnStart=0;
 void speak(const char *reading,const char *display) {
-    if(useChibi) tryChibi(reading,false,false,display ? display : reading);
-    else speakSano(reading,display);
+    if (!useChibi) { speakSano(reading,display); return; }
+    const char *caption=display ? display : reading;
+    auto voice=controls.brief ? shortVoice(reading,caption) : reply_fact{nullptr,reading,caption};
+    logText(voice.id ? "SAY_BRIEF:" : "SAY_FULL:");
+    logText(voice.reading); logText("\n");
+    tryChibi(voice.reading,false,false,voice.display,caption);
 }
-
-void replyTo(const char *text) {
+void onInference() {
+    pollPowerButton();
+    neck.pollStart();
+    screen::react();
+}
+void replyTo(const char *text, bool fromMic=false) {
     const int64_t started = esp_timer_get_time();
     pollPowerButton();
     wakeForInput();
     screen::caption(text);
     screen::show(State::Thinking, "考えています");
-    neck.think(useChibi);
+    if (!fromMic) turnStart = started;
+    if (!fromMic || !useChibi) neck.think(useChibi);
+    else neck.pollStart();
     char output[256] = {};
     reply_fact fact{};
     if (stackchan_lookup(text, fact)) {
         logText("LOCAL_REPLY:"); logText(fact.id); logText("\n");
         logDuration("REPLY_MS", started);
         speak(fact.reading, fact.display);
-    } else if (lm_bridge_reply(text, output, sizeof(output), logText)) {
+    } else if (lm_bridge_reply_progress(text, output, sizeof(output), logText, onInference)) {
         const auto reply = stackchan_generated(output);
         logDuration("REPLY_MS", started);
         speak(reply.reading, reply.display);
@@ -240,14 +253,13 @@ void replyTo(const char *text) {
 void recognize(const float *samples, int count) {
     const int64_t started = esp_timer_get_time();
     pollPowerButton();
-    screen::show(State::Recognizing, "聞きとっています");
     char text[1024] = {};
-    if (!ralomi_transcribe(samples, count, text, sizeof(text))) {
+    if (!ralomi_transcribe_progress(samples, count, text, sizeof(text), onInference)) {
         retry("NO_WORDS", "聞きとれませんでした"); return;
     }
     logDuration("ASR_MS", started);
     logText("HEARD:"); logText(text); logText("\n");
-    replyTo(text);
+    replyTo(text,true);
 }
 
 bool usbBytes(const void *data, size_t size) {
@@ -321,6 +333,11 @@ void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int1
         ready();
         return;
     }
+    // React as soon as capture stops, before conditioning the clip.
+    screen::caption("");
+    screen::show(State::Recognizing, "聞きとっています");
+    logDuration("VAD_TO_FACE_MS", turnStart);
+    if (useChibi) neck.think(true);
     int count = vad.endSample() - vad.firstSample();
     char metric[120];
     std::snprintf(metric, sizeof(metric), "VAD_END:%s elapsed_ms=%d kept_ms=%d\n",
@@ -389,6 +406,7 @@ void listen(bool follow = false) {
         if (follow && !vad.started() && vad.analyzedMs() >= 2800) result = Utterance::Result::Silence;
         if (vad.started()) screen::tick(vad.meter());
     }
+    turnStart=esp_timer_get_time();
     stopMic();
     if (follow && result == Utterance::Result::Silence) {
         logText("FOLLOWUP:idle\n");
@@ -425,6 +443,7 @@ void testAudio() {
     auto result = Utterance::Result::More;
     for (int i = 0; i < size && result == Utterance::Result::More; i += frame)
         result = vad.push(stereo.get() + 2*i);
+    turnStart=esp_timer_get_time();
     finishUtterance(result, vad, std::move(stereo));
 }
 void reportModelHash() {
@@ -488,7 +507,10 @@ struct ChibiPlayback {
                 if (!queued) {
                     playAt = esp_timer_get_time();
                     logDuration("CHIBI_FIRST_QUEUE_MS", start);
-                    if (conversation) neck.nod();
+                    if (conversation) {
+                        logDuration("TURN_FIRST_QUEUE_MS", turnStart);
+                        neck.nod();
+                    }
                 }
                 queued = ready;
             }
@@ -511,7 +533,7 @@ struct ChibiPlayback {
     }
 };
 
-void tryChibi(const char *text, bool exportAudio, bool silent,const char *display) {
+void tryChibi(const char *text, bool exportAudio, bool silent,const char *display,const char *fullCaption) {
     const bool conversation = display != nullptr;
     if(!conversation && !std::strcmp(text,demoText)) {
         display=demoText;
@@ -524,8 +546,9 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
     wakeForInput();
     head.reset();
     if(!conversation) followups = 0;
-    screen::caption(display ? display : text);
-    screen::show(State::Thinking, "コハクの声を準備中");
+    screen::caption(fullCaption ? fullCaption : (display ? display : text));
+    screen::show(State::Rendering, "声をつくっています");
+    if(conversation) logDuration("TURN_CAPTION_MS", turnStart);
     size_t initial = heap_caps_get_free_size(external);
     bool monitoring = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
     auto pcm = allocate<int16_t>(chibi::maxFrames * 256);
@@ -539,10 +562,8 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
         if (stage) {
             logText(stage);
             logText("\n");
-            if (!std::strncmp(stage, "YOMI:", 5))
-                screen::show(State::Rendering, "声をつくっています");
         }
-        if (screen::state != State::Speaking && esp_timer_get_time() - screen::painted >= 1750000) screen::tick();
+        screen::react();
         return !head.released(esp_timer_get_time());
     };
     ChibiPlayback playback{pcm.get(), start, conversation};
@@ -648,7 +669,18 @@ void command(const char *s) {
     else if (!std::strcmp(s, "SANOMODE")) { useChibi=false; logText("VOICE:sano\n"); }
     else if (!std::strcmp(s, "CHAT")) listen();
     else if (!std::strcmp(s, "REC")) recordDiagnostic();
+    else if (!std::strcmp(s, "VOICESETTINGS")) {
+        if(screen::state==State::Settings) ready();
+        else showSettings();
+        logText(screen::state==State::Settings ? "VOICESETTINGS:on\n" : "VOICESETTINGS:off\n");
+    }
     else if (!std::strcmp(s, "TESTCHAT")) testAudio();
+    else if (!std::strcmp(s, "TESTFULL")) {
+        bool saved=controls.brief;
+        controls.brief=false;
+        testAudio();
+        controls.brief=saved;
+    }
     else if (!std::strcmp(s, "TESTFOLLOW")) { replied = false; testAudio(); followups = replied ? 1 : 0; }
     else if (!std::strncmp(s, "ASKSAY ", 7)) replyTo(s + 7);
     else if (*s) logText("ERROR:COMMAND\n");
@@ -697,8 +729,11 @@ extern "C" void app_main() {
             if (headTap || (touch.y >= 193 && touch.y < 235 && touch.x >= 160 && touch.x < 320)) ready();
             else {
                 if (touch.y >= 193 && touch.y < 235 && touch.x < 160) useChibi=!useChibi;
-                if (touch.y >= 64 && touch.y < 106) controls.select(true, std::clamp(int(touch.x) * 3 / 320, 0, 2));
-                if (touch.y >= 140 && touch.y < 182) controls.select(false, touch.x >= 160);
+                if (touch.x >= 80) {
+                    if (touch.y >= 35 && touch.y < 77) controls.select(true, std::clamp((int(touch.x)-80)/80,0,2));
+                    if (touch.y >= 86 && touch.y < 128) controls.select(false, touch.x >= 200);
+                    if (useChibi && touch.y >= 137 && touch.y < 179) controls.setBrief(touch.x < 200);
+                }
                 showSettings();
             }
             touchArmed = false;

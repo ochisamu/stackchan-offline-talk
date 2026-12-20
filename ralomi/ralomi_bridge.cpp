@@ -157,6 +157,9 @@ extern "C" bool ralomi_finish(char *out, size_t capacity, long long *run_us) {
     return true;
 }
 extern "C" bool ralomi_transcribe(const float *pcm, int samples, char *out, size_t capacity) {
+    return ralomi_transcribe_progress(pcm,samples,out,capacity,nullptr);
+}
+extern "C" bool ralomi_transcribe_progress(const float *pcm, int samples, char *out, size_t capacity, void (*progress)(void)) {
     if (out && capacity) out[0] = 0;
     if (!pcm || samples < 880 || samples > 240000 || !ralomi_open()) return false;
     bool ok = true;
@@ -164,6 +167,7 @@ extern "C" bool ralomi_transcribe(const float *pcm, int samples, char *out, size
     for (int frame = 0; frame < total && ok; frame += 100) {
         int count = std::min(100, total - frame);
         ok = ralomi_feed(pcm + frame * 160, (count - 1) * 160 + 400);
+        if (progress) progress();
     }
     if (ok) ok = ralomi_finish(out, capacity, nullptr);
     ralomi_close();

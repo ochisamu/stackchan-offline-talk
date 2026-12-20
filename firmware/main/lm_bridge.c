@@ -21,6 +21,9 @@ static bool copy_model(const esp_partition_t *p,void *dest,size_t bytes) {
 }
 
 bool lm_bridge_reply(const char *question,char *answer,size_t capacity,void (*send)(const char *)) {
+    return lm_bridge_reply_progress(question,answer,capacity,send,NULL);
+}
+bool lm_bridge_reply_progress(const char *question,char *answer,size_t capacity,void (*send)(const char *),void (*progress)(void)) {
     const esp_partition_t *p=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,0x43,"tiny_lm");
     uint32_t header[12];void *blob=NULL;klm *m=NULL;bool ok=false;
     char line[300];int ids[82],token=-1,count=0,n;int64_t begin=esp_timer_get_time();
@@ -44,10 +47,18 @@ bool lm_bridge_reply(const char *question,char *answer,size_t capacity,void (*se
     n=klm_encode(m,question,ids,82);
     if(n<0) {send("ERROR:LM_INPUT_USE_KANA_MAX80\n");goto done;}
     send("LM_RUNNING:ON_ESP32_EXPERIMENTAL\n");
-    for(int i=0;i<n;i++) {token=i+1<n ? klm_prefill_token(m,ids[i]) : klm_step(m,ids[i],NULL);if(token<0)break;vTaskDelay(1);}
+    for(int i=0;i<n-1;) {
+        int batch=n-1-i<8 ? n-1-i : 8;
+        if(klm_prefill(m,ids+i,batch)<0) {send("ERROR:LM_PREFILL\n");goto done;}
+        i+=batch;
+        if(progress)progress();
+        vTaskDelay(1);
+    }
+    token=klm_step(m,ids[n-1],NULL);
     int64_t first=esp_timer_get_time();
     while(token>=0 && token!=3 && count<40) {
         if(klm_append(m,token,answer,capacity)) {token=-1;break;}
+        if(progress)progress();
         count++;token=klm_step(m,token,NULL);vTaskDelay(1);
     }
     int64_t end=esp_timer_get_time();ok=token==3 && count>0;

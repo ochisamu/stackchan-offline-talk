@@ -9,6 +9,8 @@ void klm_close(klm *m);
 void klm_reset(klm *m);
 int klm_encode(const klm *m, const char *text, int *ids, int capacity);
 /* Consume a prompt token without predicting. Use klm_step on the last one. */
+/* Consume 1..8 known prompt tokens with no output. */
+int klm_prefill(klm *m, const int *tokens, int count);
 int klm_prefill_token(klm *m, int token);
 int klm_step(klm *m, int token, float *logits); /* next token or negative error */
 int klm_append(const klm *m, int token, char *out, size_t capacity);

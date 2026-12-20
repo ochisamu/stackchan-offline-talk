@@ -177,14 +177,30 @@ static void norm(float *out,const float *in,const float *w) {
     float gain=1/sqrtf(square/D+1e-5f);
     for(int i=0;i<D;i++)out[i]=in[i]*gain*w[i];
 }
-static void linear(klm *m,float *out,const float *in,const Matrix *w) {
+static float pack_row(int8_t *dst,const float *in,const Matrix *w) {
     float peak=1e-8f;for(int i=0;i<w->cols;i++)if(fabsf(in[i])>peak)peak=fabsf(in[i]);
     float inv=127/peak,scale=peak/127;
     for(int i=0;i<w->cols;i++) {
-        int q=(int)lrintf(in[i]*inv);if(q>127)q=127;if(q< -127)q=-127;m->quant[i]=(int8_t)q;
+        int q=(int)lrintf(in[i]*inv);if(q>127)q=127;if(q< -127)q=-127;dst[i]=(int8_t)q;
     }
+    return scale;
+}
+static void linear(klm *m,float *out,const float *in,const Matrix *w) {
+    float scale=pack_row(m->quant,in,w);
     for(int o=0;o<w->rows;o++)out[o]=(float)dot(w->w+(size_t)o*w->cols,m->quant,w->cols)*scale*w->scale[o];
 }
+static void attend(klm *m,const float *query,const float *k,const float *v,int p,float *out) {
+        for(int h=0;h<H;h++) {
+            float max=-INFINITY;
+            for(int t=0;t<=p;t++) {
+                float s=0;for(int i=0;i<HD;i++)s+=query[h*HD+i]*k[t*D+h*HD+i];
+                m->scores[t]=s/sqrtf((float)HD);if(m->scores[t]>max)max=m->scores[t];
+            }
+            float sum=0;for(int t=0;t<=p;t++) {m->scores[t]=expf(m->scores[t]-max);sum+=m->scores[t];}
+            for(int i=0;i<HD;i++) {float s=0;for(int t=0;t<=p;t++)s+=m->scores[t]*v[t*D+h*HD+i];out[h*HD+i]=s/sum;}
+        }
+}
+
 static int step(klm *m,int token,float *logits,int prefix) {
     if(!m || token<0 || token>=V || m->position>=T)return -1;
     int p=m->position;
@@ -196,15 +212,7 @@ static int step(klm *m,int token,float *logits,int prefix) {
         /* Earlier prompt positions only contribute KV to future tokens.
            Once the last layer has stored them its output is dead. */
         if(prefix && l==L-1) {m->position++;return 0;}
-        for(int h=0;h<H;h++) {
-            float max=-INFINITY;
-            for(int t=0;t<=p;t++) {
-                float s=0;for(int i=0;i<HD;i++)s+=m->qkv[h*HD+i]*k[t*D+h*HD+i];
-                m->scores[t]=s/sqrtf((float)HD);if(m->scores[t]>max)max=m->scores[t];
-            }
-            float sum=0;for(int t=0;t<=p;t++) {m->scores[t]=expf(m->scores[t]-max);sum+=m->scores[t];}
-            for(int i=0;i<HD;i++) {float s=0;for(int t=0;t<=p;t++)s+=m->scores[t]*v[t*D+h*HD+i];m->att[h*HD+i]=s/sum;}
-        }
+        attend(m,m->qkv,k,v,p,m->att);
         linear(m,m->z,m->att,&b->o);for(int i=0;i<D;i++)m->x[i]+=m->z[i];
         norm(m->z,m->x,b->n2);linear(m,m->ff,m->z,&b->up);
         for(int i=0;i<F;i++)if(m->ff[i]<0)m->ff[i]=0;
@@ -226,6 +234,73 @@ static int step(klm *m,int token,float *logits,int prefix) {
 }
 int klm_step(klm *m,int token,float *logits) {return step(m,token,logits,0);}
 int klm_prefill_token(klm *m,int token) {return step(m,token,NULL,1);}
+/* Reuse each PSRAM weight row across several prompt positions. The
+   attention loop still sees only keys up to and including its position. */
+enum { BATCH=8 };
+typedef struct {
+    _Alignas(16) int8_t q[BATCH][F];
+    float scale[BATCH];
+} Packed;
+
+static void pack_input(Packed *b,int i,const float *src,const Matrix *w) {
+    b->scale[i]=pack_row(b->q[i],src,w);
+}
+static void project_batch(const Packed *b,int n,const Matrix *w,float *out) {
+    for(int o=0;o<w->rows;o++) {
+        const int8_t *row=w->w+(size_t)o*w->cols;
+        for(int i=0;i<n;i++)
+            out[i*w->rows+o]=(float)dot(row,b->q[i],w->cols)*b->scale[i]*w->scale[o];
+    }
+}
+int klm_prefill(klm *m,const int *ids,int n) {
+    if(!m || !ids || n<1 || n>BATCH || m->position>T-n)return -1;
+    for(int i=0;i<n;i++)if(ids[i]<0 || ids[i]>=V)return -1;
+    Packed *b=n>1 ? alloc_mem(sizeof(Packed),1) : NULL;
+    const int width=F>3*D?F:3*D;
+    float *x=b ? alloc_mem((size_t)n*(D+width)*sizeof(float),0) : NULL;
+    if(!x) {
+        free(b);
+        for(int i=0;i<n;i++)if(klm_prefill_token(m,ids[i]))return -1;
+        return 0;
+    }
+    float *tmp=x+n*D;
+    int base=m->position;
+    for(int i=0;i<n;i++)for(int j=0;j<D;j++)
+        x[i*D+j]=m->emb.w[ids[i]*D+j]*m->emb.scale[ids[i]]+m->pos[(base+i)*D+j];
+    for(int l=0;l<L;l++) {
+        const Block *blk=&m->block[l];
+        float *k=m->kv+(size_t)(2*l)*T*D,*v=k+T*D;
+        for(int i=0;i<n;i++) {
+            norm(m->z,x+i*D,blk->n1);
+            pack_input(b,i,m->z,&blk->qkv);
+        }
+        project_batch(b,n,&blk->qkv,tmp);
+        for(int i=0;i<n;i++) {
+            int p=base+i;
+            float *q=tmp+i*3*D;
+            memcpy(k+p*D,q+D,D*sizeof(float));
+            memcpy(v+p*D,q+2*D,D*sizeof(float));
+            if(l==L-1)continue;
+            attend(m,q,k,v,p,m->att);
+            pack_input(b,i,m->att,&blk->o);
+        }
+        if(l==L-1)break;
+        project_batch(b,n,&blk->o,tmp);
+        for(int j=0;j<n*D;j++)x[j]+=tmp[j];
+        for(int i=0;i<n;i++) {
+            norm(m->z,x+i*D,blk->n2);
+            pack_input(b,i,m->z,&blk->up);
+        }
+        project_batch(b,n,&blk->up,tmp);
+        for(int j=0;j<n*F;j++)if(tmp[j]<0)tmp[j]=0;
+        for(int i=0;i<n;i++)pack_input(b,i,tmp+i*F,&blk->down);
+        project_batch(b,n,&blk->down,tmp);
+        for(int j=0;j<n*D;j++)x[j]+=tmp[j];
+    }
+    m->position+=n;
+    free(x);free(b);
+    return 0;
+}
 int klm_encode(const klm *m,const char *text,int *ids,int capacity) {
     if(!m || !text || !ids || capacity<3)return -1;
     const unsigned char *p=(const unsigned char*)text;int n=0;ids[n++]=1;
