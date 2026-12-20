@@ -52,7 +52,47 @@ template <class T> int check() {
     return cases;
 }
 
+// Tag each activation and deferred dot with its original frame number.
+// Include the drain iteration, where the final batch may be partial.
+void checkProject640() {
+    using Work = chibi::Project640Scratch;
+    constexpr int batch = Work::batch;
+    static_assert(sizeof(Work) == 145152);
+    static_assert(Work::width * sizeof(float) < 4096 && Work::width * sizeof(float) % 64 == 0);
+    for (int n = 64; n <= chibi::maxFrames; ++n) {
+        int tags[2 * batch]{}, pending[2] = {-1, -1};
+        int writes[chibi::maxFrames]{};
+        for (int j = 0, bank = 0; j < n + batch; j += batch, bank ^= 1) {
+            const int prev = bank ^ 1;
+            if (j) {
+                assert(pending[prev] == -1);
+                for (int r = 0; r < batch && j - batch + r < n; ++r) {
+                    int frame = tags[prev * batch + r];
+                    assert(frame == j - batch + r);
+                    if (Work::defer(j, r, n)) {
+                        assert(pending[prev] == -1);
+                        pending[prev] = frame;
+                    } else {
+                        ++writes[frame];
+                    }
+                }
+            }
+            if (j >= 2 * batch) {
+                assert(pending[bank] == j - 2 * batch && tags[bank * batch] == pending[bank]);
+                ++writes[pending[bank]];
+                pending[bank] = -1;
+            }
+            for (int r = 0; r < batch && j + r < n; ++r)
+                tags[bank * batch + r] = j + r;
+        }
+        assert(pending[0] == -1 && pending[1] == -1);
+        for (int j = 0; j < n; ++j)
+            assert(writes[j] == 1);
+    }
+}
+
 int main() {
+    checkProject640();
     constexpr int bytes = 144 * 1024;
     // The short text encoder can decode ahead from the fourth input row.
     assert(!chibi::tileLayout<int16_t>(bytes, 3, 256, 768, false).overlap);

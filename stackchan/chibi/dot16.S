@@ -640,3 +640,159 @@ chibi_affine192:
         ee.stf.128.ip f11,f10,f9,f8,a7,16
 .LaffineEnd:
     retw.n
+
+// Expand four 3-bit codes. The stack holds the eight rounded halfwords.
+// Group the independent loads to avoid load/use stalls.
+    .macro q3four word, bit, off
+        extui a12,\word,\bit,3
+        extui a13,\word,\bit+3,3
+        extui a14,\word,\bit+6,3
+        extui a15,\word,\bit+9,3
+        addx2 a12,a12,a1
+        addx2 a13,a13,a1
+        addx2 a14,a14,a1
+        addx2 a15,a15,a1
+        l16ui a12,a12,0
+        l16ui a13,a13,0
+        l16ui a14,a14,0
+        l16ui a15,a15,0
+        s16i a12,a3,\off
+        s16i a13,a3,\off+2
+        s16i a14,a3,\off+4
+        s16i a15,a3,\off+6
+    .endm
+
+// The middle halfword straddles two little-endian 24-bit groups.
+    .macro q3sixteen src, dst
+        l16ui a8,a2,\src
+        l16ui a9,a2,\src+2
+        l16ui a10,a2,\src+4
+        slli a11,a9,16
+        or a8,a8,a11
+        srli a9,a9,8
+        slli a10,a10,8
+        or a9,a9,a10
+        q3four a8,0,\dst
+        q3four a8,12,\dst+8
+        q3four a9,0,\dst+16
+        q3four a9,12,\dst+24
+    .endm
+
+// a2: Q3 blocks, a3: signed weights, a4: number of blocks, a5: factor,
+// a6: Codebook, a7: FP32 levels 0..7. Preserve the fused scale + bias,
+// then multiply by the row factor and round just once.
+    .align 4
+    .global chibi_q3_row
+    .type chibi_q3_row,@function
+chibi_q3_row:
+    entry a1,32
+    lsi f0,a5,0
+    ee.ldf.128.ip f11,f10,f9,f8,a7,16
+    ee.ldf.128.ip f15,f14,f13,f12,a7,16
+    addmi a7,a6,1024
+.Lq3:
+    l8ui a8,a2,0
+    l8ui a9,a2,1
+    addx4 a8,a8,a6
+    addx4 a9,a9,a7
+    lsi f1,a8,0
+    lsi f2,a9,0
+    mov.s f3,f2
+    mov.s f4,f2
+    mov.s f5,f2
+    mov.s f6,f2
+    mov.s f7,f2
+    madd.s f4,f1,f10
+    madd.s f5,f1,f11
+    madd.s f6,f1,f12
+    madd.s f7,f1,f13
+    mul.s f4,f4,f0
+    mul.s f5,f5,f0
+    mul.s f6,f6,f0
+    mul.s f7,f7,f0
+    round.s a8,f4,0
+    round.s a9,f5,0
+    round.s a10,f6,0
+    round.s a11,f7,0
+    mov.s f4,f2
+    mov.s f5,f2
+    madd.s f2,f1,f8
+    madd.s f3,f1,f9
+    madd.s f4,f1,f14
+    madd.s f5,f1,f15
+    s16i a8,a1,4
+    s16i a9,a1,6
+    s16i a10,a1,8
+    s16i a11,a1,10
+    mul.s f2,f2,f0
+    mul.s f3,f3,f0
+    mul.s f4,f4,f0
+    mul.s f5,f5,f0
+    round.s a8,f2,0
+    round.s a9,f3,0
+    round.s a10,f4,0
+    round.s a11,f5,0
+    s16i a8,a1,0
+    s16i a9,a1,2
+    s16i a10,a1,12
+    s16i a11,a1,14
+    q3sixteen 2,0
+    q3sixteen 8,32
+    addi a2,a2,14
+    addi a3,a3,64
+    addi.n a4,a4,-1
+    beqz a4,.Lq3Done
+    j .Lq3
+.Lq3Done:
+    retw.n
+
+// Two independent interpolations. Convert |v| to a table index with
+// eight fractional bits. Values outside [0, 5) select the ReLU branch.
+// a2: input, a3: output (may alias input), a4: pair count,
+// a5: aligned value/slope table, a6: initial positive peak bits.
+    .align 4
+    .global chibi_gelu_pairs
+    .type chibi_gelu_pairs,@function
+chibi_gelu_pairs:
+    entry a1,16
+    movi a7,1280
+    float.s f14,a7,8
+    const.s f15,0
+    loopnez a4,.LgEnd
+        ee.ldf.64.ip f1,f0,a2,8
+        abs.s f2,f0
+        abs.s f3,f1
+        trunc.s a8,f2,8
+        trunc.s a9,f3,8
+        olt.s b0,f0,f15
+        olt.s b1,f1,f15
+        minu a8,a8,a7
+        minu a9,a9,a7
+        addx8 a10,a8,a5
+        addx8 a11,a9,a5
+        float.s f4,a8,8
+        float.s f5,a9,8
+        ee.ldf.64.ip f7,f6,a10,0
+        ee.ldf.64.ip f9,f8,a11,0
+        sub.s f4,f2,f4
+        sub.s f5,f3,f5
+        olt.s b2,f2,f14
+        olt.s b3,f3,f14
+        madd.s f6,f4,f7
+        madd.s f8,f5,f9
+        movf.s f0,f15,b0
+        movf.s f1,f15,b1
+        movf.s f6,f2,b2
+        movf.s f8,f3,b3
+        add.s f0,f6,f0
+        add.s f1,f8,f1
+        abs.s f2,f0
+        abs.s f3,f1
+        ee.stf.64.ip f1,f0,a3,8
+        rfr a8,f2
+        rfr a9,f3
+        maxu a6,a6,a8
+        maxu a6,a6,a9
+.LgEnd:
+    mov.n a2,a6
+    retw.n

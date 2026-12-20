@@ -12,6 +12,24 @@ template<class T> constexpr int activationRows(std::size_t bytes) {
 }
 constexpr int scatterRows(int batch) { return 2 * batch / 3; }
 
+// The mixed acoustic projection can keep all weights and both input
+// banks in SRAM. One deferred dot row per bank, plus a local dot row.
+struct alignas(16) Project640Scratch {
+    static constexpr int width = 640, cols = 192, batch = 3;
+    std::int8_t rows[width * cols];
+    float in[2 * batch * width];
+    std::int8_t acts[2 * batch * width];
+    float scales[cols];
+    std::int32_t pending[2 * cols], dots[cols];
+
+    static constexpr bool defer(int next, int row, int n) {
+        return row == 0 && next < n;
+    }
+};
+static_assert(sizeof(Project640Scratch) <= 144 * 1024);
+static_assert(offsetof(Project640Scratch, in) % 16 == 0 && offsetof(Project640Scratch, acts) % 16 == 0);
+static_assert(Project640Scratch::batch <= transferRows);
+
 constexpr int ringFloats = 8 * 192;
 struct TileLayout {
     bool resident, overlap;

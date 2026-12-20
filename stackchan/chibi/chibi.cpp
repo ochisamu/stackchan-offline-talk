@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <string>
 #include <bit>
 #include <utility>
@@ -398,11 +399,14 @@ struct Codebook {
 // Only the synthesis task builds this table, before dispatching either
 // worker. Keep it off both task stacks. Workers only read until joined.
 static Codebook q3Codes;
+static_assert(offsetof(Codebook, biases) == 1024);
+extern "C" void chibi_q3_row(const uint8_t *, int16_t *, int, const float *, const Codebook *, const float *);
+alignas(16) static DRAM_ATTR const float q3Levels[8] = {0, 1, 2, 3, 4, 5, 6, 7};
 template <class T> static void unpackWeights(const Tensor &w, int index, float peak, T *dst,
                                               const Codebook &codes) {
     auto base = data[w.region] + w.offset;
     const float factor = limitFor<T> / peak;
-    if (w.type == 4) {
+    if (sizeof(T) == 1 || w.type == 4) {
         auto p = base + index * (w.width / 32) * 20;
         for (int i = 0; i < w.width; i += 32, p += 20) {
             float scale = half(p), bias = half(p + 2);
@@ -415,31 +419,10 @@ template <class T> static void unpackWeights(const Tensor &w, int index, float p
         }
         return;
     }
-    auto p = base + 8 + index * (w.width / 32) * 14;
-    for (int i = 0; i < w.width; i += 32, p += 14) {
-        const float scale = codes.scales[p[0]], bias = codes.biases[p[1]];
-        int16_t levels[8];
-#pragma GCC unroll 8
-        for (int j = 0; j < 8; j++)
-            levels[j] = rounded((bias + scale * j) * factor);
-        // Decode two packed Q3 groups from three little-endian words.
-        // The middle word straddles the boundary between the groups.
-#pragma GCC unroll 2
-        for (int k = 0; k < 2; k++) {
-            const auto q = p + 2 + k * 6;
-            auto word = [&](int offset) {
-                return unsigned(q[offset]) | (unsigned(q[offset + 1]) << 8);
-            };
-            const unsigned mid = word(2);
-            const unsigned low = word(0) | (mid << 16);
-            const unsigned high = (mid >> 8) | (word(4) << 8);
-#pragma GCC unroll 8
-            for (int j = 0; j < 8; j++)
-                dst[i + k * 16 + j] = levels[(low >> (3 * j)) & 7];
-#pragma GCC unroll 8
-            for (int j = 0; j < 8; j++)
-                dst[i + k * 16 + 8 + j] = levels[(high >> (3 * j)) & 7];
-        }
+    // Only Q4 acoustic matrices run with signed 8-bit products.
+    if constexpr (sizeof(T) == 2) {
+        auto p = base + 8 + index * (w.width / 32) * 14;
+        chibi_q3_row(p, dst, w.width / 32, &factor, &codes, q3Levels);
     }
 }
 
@@ -507,26 +490,33 @@ static void block8(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n
     }
 }
 
-static float lut[1281];
+struct alignas(8) GeluSegment { float value, slope; };
+static GeluSegment lut[1281];
+extern "C" uint32_t chibi_gelu_pairs(const float *, float *, int, const GeluSegment *, uint32_t);
+
 static void initActivation() {
-    if (!lut[1280]) {
-        for (int i = 0; i <= 1280; ++i) {
-            float a = i / 256.f;
-            lut[i] = .5f * a * (1.f + erff(a * .70710678f));
-        }
+    if (lut[1280].value)
+        return;
+    for (int i = 0; i <= 1280; ++i) {
+        float a = i / 256.f;
+        lut[i].value = .5f * a * (1.f + erff(a * .70710678f));
+        // Move the exact power-of-two multiplier from the distance
+        // to the slope, keeping the same single FMA rounding.
+        if (i)
+            lut[i - 1].slope = (lut[i].value - lut[i - 1].value) * 256.f;
     }
 }
 static uint32_t gelu(const float *src, float *dst, int count) {
     uint32_t peak = bit_cast<uint32_t>(1e-10f);
-#pragma GCC unroll 2
+    if (!((uintptr_t(src) | uintptr_t(dst)) & 7) && !(count & 1))
+        return chibi_gelu_pairs(src, dst, count / 2, lut, peak);
     for (int j = 0; j < count; ++j) {
-        float v = src[j];
-        float t = fabsf(v) * 256.f;
-        if (t >= 1280)
+        float v = src[j], t = fabsf(v);
+        if (t >= 5.f)
             v = max(v, 0.f);
         else {
-            int i = int(t);
-            float a = lut[i] + (t - i) * (lut[i + 1] - lut[i]);
+            int i = int(t * 256.f);
+            float a = lut[i].value + (t - i / 256.f) * lut[i].slope;
             v = v < 0 ? a + v : a;
         }
         dst[j] = v;
@@ -657,6 +647,90 @@ struct SpeechRows {
         }
     }
 };
+
+
+// The whole INT8 project matrix fits alongside two sets of three
+// floating-point inputs and two corresponding INT8 activation banks.
+// GDMA fetches the next batch, CPU1 prepares this one, and CPU0 consumes
+// the previous bank. No quantized activation needs to visit PSRAM.
+static bool project640(const Vec &x, const Tensor &w, const Vec &bias, Vec &residual, int n) {
+    using Work = Project640Scratch;
+    constexpr int width = Work::width, cols = Work::cols, batch = Work::batch;
+    if (arenaBytes < sizeof(Work) || n < 64 || !esp_ptr_dma_capable(arena) ||
+        (uintptr_t(x.data()) & 63) || !esp_ptr_external_ram(x.data()))
+        return false;
+    auto table = tables[&w - tensors];
+    auto &dma = transfers;
+    if (table.peak < 0 || !dma.open() ||
+        esp_cache_msync(const_cast<float *>(x.data()), x.size() * sizeof(float),
+                        ESP_CACHE_MSYNC_FLAG_DIR_C2M) != ESP_OK)
+        return false;
+    auto &buf = *::new (arena) Work;
+    auto rows = buf.rows;
+    auto in = buf.in;
+    auto acts = buf.acts;
+    auto scales = buf.scales;
+    auto pending = buf.pending;
+    auto dots = buf.dots;
+    float factors[2 * batch];
+    worker->split(cols, [&](int lo, int hi) {
+        if (table.weights >= 0)
+            memcpy(rows + lo * width, packedFlash + table.weights + lo * width, (hi - lo) * width);
+        for (int i = lo; i < hi; ++i) {
+            float peak = peaksFlash[table.peak + i];
+            if (table.weights < 0)
+                unpackWeights(w, i, peak, rows + i * width, q3Codes);
+            scales[i] = peak * (1.f / limitFor<int8_t>);
+        }
+    });
+    auto fetch = [&](int bank, int j) {
+        if (!dma.ok())
+            return;
+        for (int r = 0; r < batch && j + r < n; ++r)
+            dma.add(x.data() + (j + r) * width, in + (bank * batch + r) * width, width * sizeof(float));
+        dma.start();
+    };
+    auto apply = [&](int j, float scale, const int32_t *products) {
+        auto out = residual.data() + j * cols;
+#pragma GCC unroll 4
+        for (int i = 0; i < cols; ++i)
+            out[i] += bias[i] + float(products[i]) * scales[i] * scale;
+    };
+    fetch(0, 0);
+    for (int j = 0, bank = 0; j < n + batch; j += batch, bank ^= 1) {
+        dma.wait();
+        // Earlier rows already include the residual update. On a transfer
+        // failure finish with CPU copies instead of restarting the layer.
+        if (!dma.ok() && j < n)
+            memcpy(in + bank * batch * width, x.data() + j * width, min(batch, n - j) * width * sizeof(float));
+        fetch(bank ^ 1, j + batch);
+        worker->split(2, [&](int lo, int hi) {
+            if (!lo && j) {
+                for (int r = 0; r < batch && j - batch + r < n; ++r) {
+                    int slot = (bank ^ 1) * batch + r;
+                    // Delay one residual update until the opposite bank
+                    // is free. Drain every row locally in the last batch.
+                    bool defer = Work::defer(j, r, n);
+                    auto target = defer ? pending + (bank ^ 1) * cols : dots;
+                    chibi_dot8_tile(acts + slot * width, rows, width, cols, target);
+                    if (!defer)
+                        apply(j - batch + r, factors[slot], target);
+                }
+            }
+            if (hi == 2) {
+                if (j >= 2 * batch)
+                    apply(j - 2 * batch, factors[bank * batch], pending + bank * cols);
+                for (int r = 0; r < batch && j + r < n; ++r) {
+                    int slot = bank * batch + r;
+                    auto src = in + slot * width;
+                    uint32_t peak = gelu(src, src, width);
+                    factors[slot] = quantize(src, acts + slot * width, width, peak);
+                }
+            }
+        });
+    }
+    return true;
+}
 
 template <class T>
 static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, int begin, int end,
@@ -916,9 +990,12 @@ static Vec linear(const Vec &x, const string &name, int begin = 0, int end = 0,
             if (q4 && kernel == Kernel::Block)
                 block8(x, w, bias, y, n);
             // Keep the duration and F0 path at the reference precision.
-            else if (q4 && kernel == Kernel::Mixed && name.starts_with("tacoustic_stack."))
-                tile<int8_t>(x, w, bias, y, n, begin, end, activateInput, residual, prep);
-            else
+            else if (q4 && kernel == Kernel::Mixed && name.starts_with("tacoustic_stack.")) {
+                const bool fused = activateInput && residual && w.width == Project640Scratch::width &&
+                                   w.rows == Project640Scratch::cols && project640(x, w, bias, *residual, n);
+                if (!fused)
+                    tile<int8_t>(x, w, bias, y, n, begin, end, activateInput, residual, prep);
+            } else
                 tile<int16_t>(x, w, bias, y, n, begin, end, activateInput, residual, prep);
             if (cancelled)
                 fill(y.begin(), y.end(), 0.f);
