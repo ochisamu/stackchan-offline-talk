@@ -23,12 +23,20 @@ CASES = {
 
 
 # Reference PCM from the previous K151 mixed kernel, before memory fusion.
-# These use whole-utterance normalization, so compare in silent mode only.
+# For these four cases, streaming on 60edca2 produced the same PCM as
+# whole-utterance normalization. This is not true of arbitrary input.
 EXTENDED = {
     "CHIBIBENCH ありがとお。うれしいな": "bd5721df294425b41c97fe12105194218dac49a2f4f55d22fede0c17d8522e01",
     "CHIBIBENCH すたっくちゃんだよ。よろしくね": "ab72dfadb16d923766657077ff4e80aa663e102bdc9d3e1f3a8934261661e157",
     "CHIBIBENCH きょおわなにしてあそぶ": "bedc3a13ea67eb3431ee0da7622e085bc3fe501702a84bed66248116a8b29a64",
     "CHIBIBENCH おつかれさま。すこしやすもおね": "66b0048f6f790fac2d4826906f6f0bac4351e31607171f2c3a0cde1a1122e23c",
+}
+
+
+# Longer than the streaming acoustic tail limit. Check the full-layer path
+# with a separate streaming reference from the same K151 on 60edca2.
+LONG_PLAYBACK = {
+    "CHIBIWAV おつかれさま。すこしやすもおね。うん": "6d00a78df9ba91f086de1a396a0536ce7c7d81c7c823574867b18894ecfa39fc",
 }
 
 
@@ -87,10 +95,10 @@ def main():
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--play", action="store_true", help="Play on the device and check streaming")
     parser.add_argument("--kernel", choices=(*CASES, "all"), help="Temporarily change the active kernel")
-    parser.add_argument("--extended", action="store_true", help="Check four more silent mixed-kernel replies")
+    parser.add_argument("--extended", action="store_true", help="Check additional mixed-kernel replies")
     args = parser.parse_args()
-    if args.extended and (args.play or args.kernel not in (None, "mixed")):
-        parser.error("--extended requires silent mixed-kernel synthesis")
+    if args.extended and args.kernel not in (None, "mixed"):
+        parser.error("--extended requires mixed-kernel synthesis")
     if args.extended:
         args.kernel = "mixed"
     if args.repeat < 1:
@@ -107,6 +115,8 @@ def main():
             for mode in modes:
                 kernel(port, mode)
                 cases = CASES[mode] | EXTENDED if args.extended else CASES[mode]
+                if args.extended and args.play:
+                    cases = cases | LONG_PLAYBACK
                 for i in range(args.repeat):
                     for cmd, expected in cases.items():
                         if args.play:

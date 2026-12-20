@@ -329,13 +329,15 @@ const char *kernelName() {
 }
 void setKernel(Kernel value) { kernel = value; }
 template <class T> constexpr float limitFor = sizeof(T) == 1 ? 127.f : 16000.f;
-template <class T> static float quantize(const float *a, T *out, int width) {
+template <class T> static float quantize(const float *a, T *out, int width, uint32_t largest = 0) {
     // For finite values, clearing the sign bit makes integer order match
     // magnitude order. This avoids a floating-point branch for each sample.
-    uint32_t largest = bit_cast<uint32_t>(1e-10f);
+    if (!largest) {
+        largest = bit_cast<uint32_t>(1e-10f);
 #pragma GCC unroll 4
-    for (int k = 0; k < width; k++)
-        largest = max(largest, bit_cast<uint32_t>(a[k]) & 0x7fffffffu);
+        for (int k = 0; k < width; k++)
+            largest = max(largest, bit_cast<uint32_t>(a[k]) & 0x7fffffffu);
+    }
     const float peak = fromBits(largest);
     float factor = limitFor<T> / peak;
 #pragma GCC unroll 4
@@ -459,9 +461,11 @@ static void initActivation() {
         }
     }
 }
-static void gelu(const float *src, float *dst, int count) {
-    while (count-- > 0) {
-        float v = *src++;
+static uint32_t gelu(const float *src, float *dst, int count) {
+    uint32_t peak = bit_cast<uint32_t>(1e-10f);
+#pragma GCC unroll 2
+    for (int j = 0; j < count; ++j) {
+        float v = src[j];
         float t = fabsf(v) * 256.f;
         if (t >= 1280)
             v = max(v, 0.f);
@@ -470,8 +474,10 @@ static void gelu(const float *src, float *dst, int count) {
             float a = lut[i] + (t - i) * (lut[i + 1] - lut[i]);
             v = v < 0 ? a + v : a;
         }
-        *dst++ = v;
+        dst[j] = v;
+        peak = max(peak, bit_cast<uint32_t>(v) & 0x7fffffff);
     }
+    return peak;
 }
 struct SpeechRows {
     float scale[192], offset[192], taps[7][192], bias[192];
@@ -546,7 +552,7 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
     const int available = (capacity - (resident ? n * w.width : 0)) / w.width;
     // With many frames CPU1 applies scales and residuals while CPU0
     // computes the next batch. Small tiles instead overlap weight decoding.
-    const bool pipeline = n >= 96 && w.width >= 192 && available >= 64 && w.rows >= 128;
+    const bool pipeline = n >= 64 && w.width >= 192 && available >= 64 && w.rows >= 128;
     // Encoder inputs can already hide the next weight decode at 24 rows.
     // For shorter sequences, split the decode itself across both cores.
     const bool overlap = !pipeline && resident && n >= 24 && available >= 32 && w.rows >= min(128, available);
@@ -576,11 +582,12 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
             alignas(16) float local[1024];
             for (int j = lo; j < hi; ++j) {
                 const float *src = x.data() + j * w.width;
+                uint32_t peak = 0;
                 if (activateInput) {
-                    gelu(src, local, w.width);
+                    peak = gelu(src, local, w.width);
                     src = local;
                 }
-                factors[j] = quantize(src, acts + j * w.width, w.width);
+                factors[j] = quantize(src, acts + j * w.width, w.width, peak);
             }
         });
     }
@@ -810,30 +817,36 @@ static float softmaxWeights(float *row, int count, float peak) {
 }
 #endif
 static Vec attention(const Vec &x, const string &name, bool speech, const Vec *memory = nullptr,
-                     Vec *residual = nullptr, const SpeechRows *prep = nullptr) {
+                     Vec *residual = nullptr, const SpeechRows *prep = nullptr,
+                     Vec *cached = nullptr, int offset = 0) {
     int d = speech ? 192 : 256, h = d / 4, n = x.size() / d, m = memory ? memory->size() / d : n;
     string input = name + (speech ? ".qkv" : ".in_proj");
-    Vec q = linear(x, input, 0, memory ? d : 0, false, nullptr, prep), cross;
+    Vec owned, cross;
+    if (cached)
+        m = cached->size() / (3 * d);
+    else
+        owned = linear(x, input, 0, memory ? d : 0, false, nullptr, prep);
+    Vec &q = cached ? *cached : owned;
     if (memory)
         cross = linear(*memory, input, d);
     Vec mixed(n * d), scores(m);
     {
         const Vec &kv = memory ? cross : q;
 #ifdef ESP_PLATFORM
-        const bool packRotary = speech && phaseTable && n <= maxFrames && arena &&
+        const bool packRotary = speech && phaseTable && m <= maxFrames && arena &&
                                 size_t((m + 3) & ~3) * h * sizeof(float) <= arenaBytes;
 #endif
         if (speech) {
 #ifdef ESP_PLATFORM
-            if (phaseTable && n <= maxFrames && computed < n) {
+            if (phaseTable && m <= maxFrames && computed < m) {
                 for (int k = 0; k < h; k += 2) {
                     float freq = powf(1e4f, -float(k) / h);
-                    for (int i = computed; i < n; ++i) {
+                    for (int i = computed; i < m; ++i) {
                         phaseTable[i * h + k] = cosf(i * freq);
                         phaseTable[i * h + k + 1] = sinf(i * freq);
                     }
                 }
-                computed = n;
+                computed = m;
             }
 #endif
             auto rotate = [&](int lo, int hi) {
@@ -842,7 +855,7 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                         for (int k = 0; k < h; k += 2) {
                             float c, sn;
 #ifdef ESP_PLATFORM
-                            if (phaseTable && n <= maxFrames) {
+                            if (phaseTable && m <= maxFrames) {
                                 c = phaseTable[i * h + k];
                                 sn = phaseTable[i * h + k + 1];
                             } else
@@ -971,7 +984,7 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                 worker->split(n, [&](int lo, int hi) {
                     alignas(16) float weights[maxFrames + 4]{}, query[64];
                     for (int i = lo; i < hi; ++i) {
-                        pack(query, q.data() + i * 3 * d + head, i);
+                        pack(query, q.data() + (i + offset) * 3 * d + head, i + offset);
                         float peak = -1e30f;
                         if (first)
                             chibi_attention_tile(query, keys, h, first, weights, &attScale);
@@ -1096,7 +1109,23 @@ static Vec depthwise(const Vec &x, const string &name) {
 #endif
     return y;
 }
-static void stack(Vec &x, const string &name, int layers, const Vec *memory = nullptr) {
+// Keep all keys and values until the last query. Only the final acoustic
+// block can be split: every earlier layer feeds full-sentence attention.
+struct AcousticTail {
+    Vec x, qkv;
+    string block;
+    int attended = 0;
+};
+#ifdef ESP_PLATFORM
+static void feedForward(Vec &x, const string &at, SpeechRows &prep) {
+    prep.load(at, true);
+    auto expanded = linear(x, at + ".expand", 0, 0, false, nullptr, &prep);
+    initActivation();
+    linear(expanded, at + ".project", 0, 0, true, &x);
+}
+#endif
+static void stack(Vec &x, const string &name, int layers, const Vec *memory = nullptr,
+                  AcousticTail *pending = nullptr) {
     bool speech = name[0] == 't';
     for (int i = 0; i < layers; ++i) {
         if (checkpoint())
@@ -1107,13 +1136,21 @@ static void stack(Vec &x, const string &name, int layers, const Vec *memory = nu
         if (speech && arena && kernel != Kernel::Block && !x.empty() && x.size() / 192 <= maxFrames) {
             unique_ptr<SpeechRows> prep(new SpeechRows);
             prep->load(at, false);
+            // Split only on the fast RoPE path with both K and V in SRAM.
+            // Keep the original schedule if memory or playback margin is tight.
+            const size_t stride = (x.size() / 192 + 3) & ~size_t(3);
+            if (pending && i + 1 == layers && kernel == Kernel::Mixed && phaseTable &&
+                stride * 2 * 48 * sizeof(float) <= arenaBytes &&
+                heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= 3 * 1024 * 1024) {
+                pending->block = at;
+                pending->qkv = linear(x, at + ".attention.qkv", 0, 0, false, nullptr, prep.get());
+                pending->x = std::move(x);
+                return;
+            }
             attention(x, at + ".attention", true, nullptr, &x, prep.get());
             if (cancelled)
                 return;
-            prep->load(at, true);
-            auto expanded = linear(x, at + ".expand", 0, 0, false, nullptr, prep.get());
-            initActivation();
-            linear(expanded, at + ".project", 0, 0, true, &x);
+            feedForward(x, at, *prep);
             continue;
         }
 #endif
@@ -1320,9 +1357,10 @@ static Vec durationLayer(const Vec &x, int d, int which) {
 
 struct Spectrum {
     Vec f0, harmonic, noise;
+    AcousticTail pending;
     int lead, trail;
 };
-static bool predict(const Input &in, Spectrum &spec, float speed) {
+static bool predict(const Input &in, Spectrum &spec, float speed, bool streaming) {
     const int voice = kohakuVoice;
     auto hidden = embeddings("ttokens", in.ids);
     add(hidden, embeddings("tstress", in.pitch));
@@ -1373,33 +1411,107 @@ static bool predict(const Input &in, Spectrum &spec, float speed) {
         melody[3 * i + 2] = clamp(melody[3 * i + 2], -4.5f, 3.f);
     }
     add(x, linear(melody, "tprosody_projection"));
-    stack(x, "tacoustic_stack", 5);
-    if (checkpoint("CHIBI:acoustic"))
+    bool split = streaming && owner.size() >= 90 && owner.size() <= 280;
+    stack(x, "tacoustic_stack", 5, nullptr, split ? &spec.pending : nullptr);
+    if (checkpoint(spec.pending.x.empty() ? "CHIBI:acoustic" : "CHIBI:acoustic_stream"))
         return false;
+    if (!spec.pending.x.empty()) {
+        spec.harmonic.reserve(owner.size() * 98);
+        spec.noise.reserve(owner.size() * 36);
+        return true;
+    }
     spec.harmonic = linear(x, "tvocoder.harmonic");
     spec.noise = linear(x, "tvocoder.noise");
     return !cancelled;
 }
+
+#ifdef ESP_PLATFORM
+// Interleave the next attention pass with waveform generation. Running
+// both attention and the FFN between two audio callbacks risks underrun.
+static bool extendSpectrum(Spectrum &s, int frames, int needed) {
+    auto &tail = s.pending;
+    const auto &at = tail.block;
+    int start = s.harmonic.size() / 98;
+    if (start == frames)
+        return true;
+    // Use whole six-frame chunks plus two rows for interpolation.
+    const int batch = frames > 200 ? 78 : 60;
+    int end = start + batch + (start ? 0 : 2);
+    if (end + 20 > frames)
+        end = frames;
+    // The seven-tap depthwise filter reads three neighbours on either side.
+    const int lo = max(0, start - 3), hi = min(frames, end + 3);
+    if (hi > tail.attended) {
+        auto first = tail.x.begin() + tail.attended * 192;
+        Vec query(first, tail.x.begin() + hi * 192);
+        attention(query, at + ".attention", true, nullptr, &query, nullptr, &tail.qkv, tail.attended);
+        if (cancelled)
+            return false;
+        copy(query.begin(), query.end(), first);
+        tail.attended = hi;
+    }
+    if (needed > start) {
+        Vec x(tail.x.begin() + lo * 192, tail.x.begin() + hi * 192);
+        unique_ptr<SpeechRows> prep(new SpeechRows);
+        feedForward(x, at, *prep);
+        norm(x, "tacoustic_stack.norm");
+        auto append = [&](Vec &dst, const char *name, int width) {
+            auto y = linear(x, name);
+            if (!cancelled)
+                dst.insert(dst.end(), y.begin() + (start - lo) * width, y.begin() + (end - lo) * width);
+        };
+        append(s.harmonic, "tvocoder.harmonic", 98);
+        append(s.noise, "tvocoder.noise", 36);
+        if (cancelled)
+            return false;
+    }
+    return true;
+}
+#endif
 
 constexpr float pi = 3.14159265358979323846f;
 struct Complex {
     float re = 0, im = 0;
     Complex operator*(Complex b) const { return {re * b.re - im * b.im, re * b.im + im * b.re}; }
 };
+#ifdef ESP_PLATFORM
+// ESP-IDF 5.5 newlib uses the same reduction and kernels for sinf and
+// cosf. Share the reduction and keep both terms, including the low part.
+extern "C" float __kernel_sinf(float, float, int);
+extern "C" float __kernel_cosf(float, float);
+extern "C" int __ieee754_rem_pio2f(float, float *);
+extern "C" float __ieee754_expf(float);
+
+static inline Complex unitPhase(float a) {
+    unsigned bits = bit_cast<unsigned>(a) & 0x7fffffff;
+    if (bits <= 0x3f490fd8)
+        return {__kernel_cosf(a, 0), __kernel_sinf(a, 0, 0)};
+    if (bits >= 0x7f800000)
+        return {cosf(a), sinf(a)};
+    float r[2];
+    int quadrant = __ieee754_rem_pio2f(a, r) & 3;
+    float c = __kernel_cosf(r[0], r[1]), s = __kernel_sinf(r[0], r[1], 1);
+    switch (quadrant) {
+    case 1: return {-s, c};
+    case 2: return {-c, -s};
+    case 3: return {s, -c};
+    default: return {c, s};
+    }
+}
+#else
+static inline Complex unitPhase(float a) { return {cosf(a), sinf(a)}; }
+#endif
+
 static void fft(Complex *x, Complex *roots, int n, bool fast, bool inverse = false) {
 #ifdef ESP_PLATFORM
     if (fast) {
         // Private twiddles avoid modifying the FFT tables used by ASR.
         static_assert(sizeof(Complex) == 2 * sizeof(float));
         auto ptr = reinterpret_cast<float *>(x);
-        if (inverse)
-            for (int k = 0; k < n; ++k)
-                x[k].im = -x[k].im;
+        // For the inverse, filter() already conjugated the spectrum
+        // and only reads the real part of the result.
         dsps_fft2r_fc32_aes3_(ptr, n, reinterpret_cast<float *>(roots));
-        dsps_bit_rev_fc32_ansi(ptr, n);
-        if (inverse)
-            for (int k = 0; k < n; ++k)
-                x[k].im = -x[k].im;
+        // The consumer gathers in bit-reversed order.
         return;
     }
 #endif
@@ -1434,6 +1546,9 @@ struct Band {
     vector<Complex> fallback;
     float phase = 0;
     int step = 0;
+    bool dirty = false;
+    vector<uint16_t> order;
+    float lifter[96];
     void extend(const Vec &f0, bool voiced, size_t limit) {
         size_t start = src.size() / 256;
         src.resize(limit * 256);
@@ -1441,8 +1556,9 @@ struct Band {
             for (size_t i = start * 256; i < src.size(); i += 2) {
                 float radius = sqrtf(-2.f * logf(1.f - uniform(i)));
                 float angle = 2 * pi * uniform(i + 1);
-                src[i] = radius * cosf(angle);
-                src[i + 1] = radius * sinf(angle);
+                auto z = unitPhase(angle);
+                src[i] = radius * z.re;
+                src[i + 1] = radius * z.im;
             }
             return;
         }
@@ -1470,19 +1586,17 @@ struct Band {
         const int n = voiced ? 512 : 256, hop = n / 4, steps = 256 / hop, frames = s.f0.size();
         const auto &coeff = voiced ? s.harmonic : s.noise;
         const int width = voiced ? 98 : 36;
-        if (!step) {
-            src.reserve(audio.size());
-            window.resize(n);
-        }
         // Complete every window touching the requested prefix, including
         // its right context. Keep the overlapping tail for the following call.
         int end = ready == frames ? frames * steps + 3 : ready * steps + 2;
+        if (!step)
+            src.reserve(audio.size());
         extend(s.f0, voiced, min(frames, ready + 2));
         bool fast = false;
         Complex *roots = nullptr;
 #ifdef ESP_PLATFORM
-        if (arena && arenaBytes >= 3 * 768 * sizeof(Complex)) {
-            roots = static_cast<Complex *>(arena) + (voiced ? 0 : 3 * 512);
+        if (arena && arenaBytes >= 4 * 768 * sizeof(Complex)) {
+            roots = static_cast<Complex *>(arena) + (voiced ? 0 : 4 * 512);
             fast = true;
         }
 #endif
@@ -1491,7 +1605,24 @@ struct Band {
             roots = fallback.data();
         }
         auto frame = roots + n, cep = frame + n;
+        auto spectrum = fast ? cep + n : frame;
         if (!step) {
+            window.resize(n);
+            order.resize(n);
+            for (int i = 0, j = 0; i < n; ++i) {
+                order[i] = fast ? j : i;
+                int bit = n / 2;
+                for (; j & bit; bit >>= 1)
+                    j ^= bit;
+                j ^= bit;
+            }
+            for (int j = 0; j < width - steps; ++j) {
+                int k = j < 80 ? j : n - 1 - (j - 80);
+                lifter[j] = !j ? 2.f : 4.f / (4 + min(k, n - k));
+            }
+        }
+        if (!step || dirty) {
+            dirty = false;
             for (int i = 0; i < n; ++i) {
                 float a = 2 * pi * i / n;
                 roots[i] = {cosf(a), -sinf(a)};
@@ -1520,20 +1651,29 @@ struct Band {
             fill(cep, cep + n, Complex{});
             for (int j = 0; j < width - steps; ++j) {
                 int k = j < 80 ? j : n - 1 - (j - 80);
-                float lifter = !j ? 2.f : 4.f / (4 + min(k, n - k));
-                cep[k].re = lifter * (voiced ? .5f * (row[j] + next[j]) : row[j]);
+                cep[k].re = lifter[j] * (voiced ? .5f * (row[j] + next[j]) : row[j]);
             }
             cep[0].re += row[width - steps + sub % steps];
             fft(frame, roots, n, fast);
             fft(cep, roots, n, fast);
             for (int j = 0; j <= n / 2; ++j) {
-                float mag = expf(clamp(cep[j].re, -14.f, 6.f)), angle = cep[j].im;
-                auto z = frame[j] * Complex{mag * cosf(angle), mag * sinf(angle)};
-                frame[j] = z;
+                const int bin = order[j];
+                float v = clamp(cep[bin].re, -14.f, 6.f);
+#ifdef ESP_PLATFORM
+                // The clamped argument cannot overflow or underflow.
+                float mag = __ieee754_expf(v);
+#else
+                float mag = expf(v);
+#endif
+                auto phase = unitPhase(cep[bin].im);
+                auto z = frame[bin] * Complex{mag * phase.re, mag * phase.im};
+                if (fast)
+                    z.im = -z.im;
+                spectrum[j] = z;
                 if (j && j < n / 2)
-                    frame[n - j] = {z.re, -z.im};
+                    spectrum[n - j] = {z.re, -z.im};
             }
-            fft(frame, roots, n, fast, true);
+            fft(spectrum, roots, n, fast, true);
             for (int j = 0; j < n; ++j) {
                 int k = offset + j;
                 if (k < 0 || k >= int(audio.size()))
@@ -1541,7 +1681,7 @@ struct Band {
                 float weight = 1.5f;
                 if (k < hop)
                     weight -= window[k + 3 * hop] * window[k + 3 * hop];
-                audio[k] += frame[j].re * window[j] / (n * weight);
+                audio[k] += spectrum[order[j]].re * window[j] / (n * weight);
             }
         }
     }
@@ -1580,12 +1720,8 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     if (!readText(text, input, caption))
         return false;
     Spectrum spec;
-    if (!predict(input, spec, speed))
+    if (!predict(input, spec, speed, stream != nullptr))
         return false;
-#ifdef ESP_PLATFORM
-    if (checkpoint(("CHIBI_STACK:" + to_string(uxTaskGetStackHighWaterMark(nullptr))).c_str()))
-        return false;
-#endif
     Vec audio(spec.f0.size() * 256, 0.f);
     Band harmonic, hiss;
 #ifdef ESP_PLATFORM
@@ -1600,6 +1736,16 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
         const int ready = min(frames, f + chunk);
         const bool last = ready == frames;
 #ifdef ESP_PLATFORM
+        const int needed = min(frames, ready + 2);
+        const int available = spec.harmonic.size() / 98;
+        const int advance = frames > 200 ? 18 : 6;
+        if (!spec.pending.x.empty() && available < frames &&
+            (available < needed || available == needed + advance)) {
+            if (!extendSpectrum(spec, frames, needed))
+                return false;
+            // Projection tiles reuse the FFT scratch, including its twiddles.
+            harmonic.dirty = hiss.dirty = true;
+        }
         worker->split(2, [&](int lo, int hi) {
             if (!lo)
                 harmonic.filter(spec, audio, true, ready);
@@ -1646,6 +1792,10 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     }
     if (!frames)
         return false;
+#ifdef ESP_PLATFORM
+    if (checkpoint(("CHIBI_STACK:" + to_string(uxTaskGetStackHighWaterMark(nullptr))).c_str()))
+        return false;
+#endif
     samples = audio.size();
     return true;
 }
