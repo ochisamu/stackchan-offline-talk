@@ -85,27 +85,21 @@ inline void drawBattery() {
     }
 }
 
-static bool chibiSelected = true, briefSelected = true;
+static bool chibiSelected = true;
 inline void drawSettings() {
     canvas.fillScreen(bg);
     canvas.setTextDatum(textdatum_t::middle_center);
     canvas.setTextColor(ink, bg);
     canvas.drawString("声の設定", 160, 17);
-    canvas.drawString("音量", 42, 56);
+    canvas.drawString("音量", 160, 49);
     const char *levels[] = {"小さめ", "ふつう", "大きめ"};
-    for (int i=0; i<3; ++i) settingsButton(80+80*i,35,80,levels[i],volumeChoice==i);
-    canvas.setTextColor(ink,bg);
-    canvas.drawString("速さ",42,107);
-    settingsButton(80,86,120,"ゆっくり",speedChoice==0);
-    settingsButton(200,86,120,"ふつう",speedChoice==1);
-    if(chibiSelected) {
-        canvas.setTextColor(ink,bg);
-        canvas.drawString("返事",42,158);
-        settingsButton(80,137,120,"ひとこと",briefSelected);
-        settingsButton(200,137,120,"全文",!briefSelected);
-    }
-    settingsButton(0,193,160,chibiSelected ? "声：chibi" : "声：Sano",true);
-    settingsButton(160,193,160,"完了",false);
+    for (int i = 0; i < 3; ++i) settingsButton(i * 320 / 3, 64, 106, levels[i], volumeChoice == i);
+    canvas.setTextColor(ink, bg);
+    canvas.drawString("話す速さ", 160, 124);
+    settingsButton(0, 140, 160, "ゆっくり", speedChoice == 0);
+    settingsButton(160, 140, 160, "ふつう", speedChoice == 1);
+    settingsButton(0, 193, 160, chibiSelected ? "声：chibi" : "声：Sano", true);
+    settingsButton(160, 193, 160, "完了", false);
     drawBattery();
     canvas.pushSprite(0, 0);
 }

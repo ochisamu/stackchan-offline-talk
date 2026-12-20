@@ -7,6 +7,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #ifdef ESP_PLATFORM
 extern "C" void chibi_attention_tile(const float *, const float *, int, int, float *, const float *);
@@ -25,7 +26,17 @@ extern "C" void chibi_attention_tile(const float *, const float *, int, int, flo
 
 namespace chibi {
 using namespace std;
-using Vec = vector<float>;
+// Large tensors live in PSRAM. Avoid a separate zero-fill pass only
+// when the producer overwrites every element, including padding.
+template <typename T> struct TensorAllocator : allocator<T> {
+    using allocator<T>::allocator;
+    template <class U> struct rebind { using other = TensorAllocator<U>; };
+    template <class U> void construct(U *p) { ::new (p) U; }
+    template <class U, class... A> void construct(U *p, A&&... args) {
+        ::new (p) U(std::forward<A>(args)...);
+    }
+};
+using Vec = vector<float, TensorAllocator<float>>;
 struct Tensor {
     const char *name;
     int region, offset, width, rows, type;
@@ -229,7 +240,9 @@ static void *arena;
 static size_t arenaBytes;
 struct Scratch {
     Scratch() {
-        for (size_t bytes : {96u * 1024, 80u * 1024, 72u * 1024, 64u * 1024, 56u * 1024, 48u * 1024, 32u * 1024, 24u * 1024}) {
+        // 104 KiB fits both 48-wide FP32 matrices for up to 276 frames.
+        for (size_t bytes : {104u * 1024, 96u * 1024, 80u * 1024, 72u * 1024, 64u * 1024,
+                             56u * 1024, 48u * 1024, 32u * 1024, 24u * 1024}) {
             arena = heap_caps_aligned_alloc(16, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
             if (arena) {
                 arenaBytes = bytes;
@@ -418,8 +431,32 @@ static void block8(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n
     }
 }
 
+static float lut[1281];
+static void initActivation() {
+    if (!lut[1280]) {
+        for (int i = 0; i <= 1280; ++i) {
+            float a = i / 256.f;
+            lut[i] = .5f * a * (1.f + erff(a * .70710678f));
+        }
+    }
+}
+static void gelu(const float *src, float *dst, int count) {
+    while (count-- > 0) {
+        float v = *src++;
+        float t = fabsf(v) * 256.f;
+        if (t >= 1280)
+            v = max(v, 0.f);
+        else {
+            int i = int(t);
+            float a = lut[i] + (t - i) * (lut[i + 1] - lut[i]);
+            v = v < 0 ? a + v : a;
+        }
+        *dst++ = v;
+    }
+}
 template <class T>
-static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, int begin, int end) {
+static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, int begin, int end,
+                 bool activateInput, Vec *residual) {
     int capacity = int(arenaBytes / sizeof(T));
     alignas(16) float factors[maxFrames], scales[2][128];
     bool resident = (n + min(w.rows, 16)) * w.width <= capacity;
@@ -429,12 +466,19 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
     const bool overlap = resident && n >= 64 && available >= 32 && w.rows >= min(128, available);
     int banks = overlap ? 2 : 1;
     int cols = min(128, available / banks);
-    vector<T> ext(resident ? 0 : n * w.width);
+    vector<T, TensorAllocator<T>> ext(resident ? 0 : n * w.width);
     auto rows = static_cast<T *>(arena);
     auto acts = resident ? rows + banks * cols * w.width : ext.data();
     worker->split(n, [&](int lo, int hi) {
-        for (int j = lo; j < hi; ++j)
-            factors[j] = quantize(x.data() + j * w.width, acts + j * w.width, w.width);
+        alignas(16) float local[1024];
+        for (int j = lo; j < hi; ++j) {
+            const float *src = x.data() + j * w.width;
+            if (activateInput) {
+                gelu(src, local, w.width);
+                src = local;
+            }
+            factors[j] = quantize(src, acts + j * w.width, w.width);
+        }
     });
     const auto peaks = rowPeaks[&w - tensors];
     auto decode = [&](int bank, int first, int lo, int hi) {
@@ -464,11 +508,19 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
                 chibi_dot8_tile(a, weights, w.width, count, dots);
             else
                 chibi_dot16_tile(a, weights, w.width, count, dots);
-            auto out = y.data() + j * w.rows + first;
+            auto out = (residual ? residual->data() : y.data()) + j * w.rows + first;
             auto b = bias.data() + first;
             const float scale = factors[j];
-            for (int i = 0; i < count; ++i)
-                out[i] = b[i] + ((sizeof(T) == 1 ? 1.f : 128.f) * float(dots[i])) * scales[bank][i] * scale;
+            auto value = [&](int i) {
+                return b[i] + ((sizeof(T) == 1 ? 1.f : 128.f) * float(dots[i])) * scales[bank][i] * scale;
+            };
+            if (residual) {
+                for (int i = 0; i < count; ++i)
+                    out[i] += value(i);
+            } else {
+                for (int i = 0; i < count; ++i)
+                    out[i] = value(i);
+            }
         }
     };
     int bank = 0;
@@ -493,13 +545,18 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
     }
 }
 #endif
-static Vec linear(const Vec &x, const string &name, int begin = 0, int end = 0) {
+static Vec linear(const Vec &x, const string &name, int begin = 0, int end = 0,
+                  bool activateInput = false, Vec *residual = nullptr) {
 
     bool proj = name.ends_with("in_proj");
     const auto key = name + (proj ? "_weight" : ".weight");
     const auto &w = tensor(key);
     int n = x.size() / w.width;
-    Vec y(n * w.rows), bias(w.rows);
+    // Only the known 192/640-wide speech projections below can add
+    // directly to a residual. The block and scalar paths materialize y.
+    Vec y(residual ? 0 : n * w.rows), bias(w.rows, 0.f);
+    if (begin || end)
+        fill(y.begin(), y.end(), 0.f);
     if (name != "yembed.1")
         tensor(name + (proj ? "_bias" : ".bias")).row(0, bias.data());
 #ifdef ESP_PLATFORM
@@ -510,20 +567,29 @@ static Vec linear(const Vec &x, const string &name, int begin = 0, int end = 0) 
                 block8(x, w, bias, y, n);
             // Keep the duration and F0 path at the reference precision.
             else if (q4 && kernel == Kernel::Mixed && name.starts_with("tacoustic_stack."))
-                tile<int8_t>(x, w, bias, y, n, begin, end);
+                tile<int8_t>(x, w, bias, y, n, begin, end, activateInput, residual);
             else
-                tile<int16_t>(x, w, bias, y, n, begin, end);
+                tile<int16_t>(x, w, bias, y, n, begin, end, activateInput, residual);
+            if (cancelled)
+                fill(y.begin(), y.end(), 0.f);
             return y;
         }
     }
 #endif
+    // Residual fusion is only selected for the tiled path.
+    if (residual || activateInput) {
+        cancelled = true;
+        return {};
+    }
     // Expand a single output row, then reuse it across all input positions.
     if (!end)
         end = w.rows;
     alignas(16) float row[1024];
     for (int i = begin; i < end; ++i) {
-        if (!(i % 32) && checkpoint())
+        if (!(i % 32) && checkpoint()) {
+            fill(y.begin(), y.end(), 0.f);
             break;
+        }
         w.row(i, row);
         for (int j = 0; j < n; ++j) {
             const float *a = x.data() + j * w.width;
@@ -542,7 +608,8 @@ static Vec linear(const Vec &x, const string &name, int begin = 0, int end = 0) 
     }
     return y;
 }
-static void norm(Vec &x, const string &name) {
+static void norm(Vec &x, const string &name, const Vec *input = nullptr) {
+    const auto &src = input ? *input : x;
     auto scale = tensor(name + ".weight");
     int d = scale.width;
     Vec w(d), b(d);
@@ -551,16 +618,22 @@ static void norm(Vec &x, const string &name) {
     auto run = [&](int start, int end) {
         for (int i = start * d; i < end * d; i += d) {
             float mean = 0, var = 0;
+            float local[256];
+            const float *row = src.data() + i;
+            if (d <= 256) {
+                memcpy(local, row, d * sizeof(float));
+                row = local;
+            }
             for (int k = 0; k < d; ++k)
-                mean += x[i + k];
+                mean += row[k];
             mean /= d;
             for (int k = 0; k < d; ++k) {
-                float v = x[i + k] - mean;
+                float v = row[k] - mean;
                 var += v * v;
             }
             float inv = 1.f / sqrtf(var / d + 1e-5f);
             for (int k = 0; k < d; ++k)
-                x[i + k] = (x[i + k] - mean) * inv * w[k] + b[k];
+                x[i + k] = (row[k] - mean) * inv * w[k] + b[k];
         }
     };
 #ifdef ESP_PLATFORM
@@ -585,7 +658,8 @@ static inline float softExp(float x) {
 }
 
 #endif
-static Vec attention(const Vec &x, const string &name, bool speech, const Vec *memory = nullptr) {
+static Vec attention(const Vec &x, const string &name, bool speech, const Vec *memory = nullptr,
+                     Vec *residual = nullptr) {
     int d = speech ? 192 : 256, h = d / 4, n = x.size() / d, m = memory ? memory->size() / d : n;
     string input = name + (speech ? ".qkv" : ".in_proj");
     Vec q = linear(x, input, 0, memory ? d : 0), cross;
@@ -608,27 +682,33 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                 computed = n;
             }
 #endif
-            for (int i = 0; i < n; ++i)
-                for (int k = 0; k < h; k += 2) {
-                    float c, s;
+            auto rotate = [&](int lo, int hi) {
+                for (int i = lo; i < hi; ++i)
+                    for (int j = 0; j < 2 * d; j += h)
+                        for (int k = 0; k < h; k += 2) {
+                            float c, sn;
 #ifdef ESP_PLATFORM
-                    if (phaseTable && n <= maxFrames) {
-                        c = phaseTable[i * h + k];
-                        s = phaseTable[i * h + k + 1];
-                    } else
+                            if (phaseTable && n <= maxFrames) {
+                                c = phaseTable[i * h + k];
+                                sn = phaseTable[i * h + k + 1];
+                            } else
 #endif
-                    {
-                        float angle = i * powf(1e4f, -float(k) / h);
-                        c = cosf(angle);
-                        s = sinf(angle);
-                    }
-                    for (int j = 0; j < 2 * d; j += h) {
-                        float *p = q.data() + i * 3 * d + j + k;
-                        float a = p[0], b = p[1];
-                        p[0] = a * c - b * s;
-                        p[1] = a * s + b * c;
-                    }
-                }
+                            {
+                                float angle = i * powf(1e4f, -float(k) / h);
+                                c = cosf(angle);
+                                sn = sinf(angle);
+                            }
+                            float *p = q.data() + i * 3 * d + j + k;
+                            float a = p[0], b = p[1];
+                            p[0] = a * c - b * sn;
+                            p[1] = a * sn + b * c;
+                        }
+            };
+#ifdef ESP_PLATFORM
+            worker->split(n, rotate);
+#else
+            rotate(0, n);
+#endif
         }
 #ifdef ESP_PLATFORM
         // Process one head at a time. Pack keys by token and values by channel
@@ -642,11 +722,11 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
             const int keysPerTile = arenaBytes / (sizeof(float) * h);
             const int channelsPerTile = arenaBytes / (sizeof(float) * stride);
             const float scale = 1.f / sqrtf(float(h));
-            Vec probs(n * stride), inv(n);
+            Vec probs(n * stride, 0.f), inv(n);
             for (int head = 0; head < d; head += h) {
                 for (int j = 0; j < m; j += keysPerTile) {
                     if (checkpoint())
-                        return mixed;
+                        return Vec(mixed.size(), 0.f);
                     int count = min(m - j, keysPerTile);
                     for (int r = 0; r < count; r++)
                         memcpy(tile + r * h, kv.data() + (j + r) * 3 * d + d + head, h * sizeof(float));
@@ -672,7 +752,7 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                 });
                 for (int k = 0; k < h; k += channelsPerTile) {
                     if (checkpoint())
-                        return mixed;
+                        return Vec(mixed.size(), 0.f);
                     int count = min(h - k, channelsPerTile);
                     for (int j = 0; j < stride; j++)
                         for (int r = 0; r < count; r++)
@@ -710,7 +790,7 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                         for (int j = m; j < stride; ++j)
                             values[k * stride + j] = 0;
                 if (checkpoint())
-                    return mixed;
+                    return Vec(mixed.size(), 0.f);
                 worker->split(n, [&](int lo, int hi) {
                     alignas(16) float weights[maxFrames + 4]{}, query[64];
                     for (int i = lo; i < hi; ++i) {
@@ -737,7 +817,7 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                 });
                 if (separate) {
                     if (checkpoint())
-                        return mixed;
+                        return Vec(mixed.size(), 0.f);
                     for (int j = 0; j < stride; ++j) {
                         for (int k = 0; k < h; ++k)
                             values[k * stride + j] = j < m ? kv[j * 3 * d + 2 * d + head + k] : 0.f;
@@ -755,6 +835,8 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
             }
         } else
 #endif
+        {
+            fill(mixed.begin(), mixed.end(), 0.f);
             for (int i = 0; i < n; ++i) {
                 if (checkpoint())
                     break;
@@ -783,33 +865,18 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                     }
                 }
             }
+        }
     }
-    return linear(mixed, name + (speech ? ".out" : ".out_proj"));
+    return linear(mixed, name + (speech ? ".out" : ".out_proj"), 0, 0, false, residual);
 }
 
 static void activate(Vec &x, bool speech) {
 
 #ifdef ESP_PLATFORM
     if (speech) {
-        static float lut[1281];
-        if (!lut[1280]) {
-            for (int i = 0; i <= 1280; ++i) {
-                float a = i / 256.f;
-                lut[i] = .5f * a * (1.f + erff(a * .70710678f));
-            }
-        }
+        initActivation();
         worker->split(x.size(), [&](int lo, int hi) {
-            for (int j = lo; j < hi; ++j) {
-                float &v = x[j];
-                float t = fabsf(v) * 256.f;
-                if (t >= 1280)
-                    v = max(v, 0.f);
-                else {
-                    int i = int(t);
-                    float a = lut[i] + (t - i) * (lut[i + 1] - lut[i]);
-                    v = v < 0 ? a + v : a;
-                }
-            }
+            gelu(x.data() + lo, x.data() + lo, hi - lo);
         });
         return;
     }
@@ -828,6 +895,17 @@ static Vec depthwise(const Vec &x, const string &name) {
     auto channels = [&](int start, int end) {
         for (int j = start * 192; j < end * 192; j += 192) {
             int lo = max(-3, -j / 192), hi = min(3, (int(x.size()) - j) / 192 - 1);
+            if (lo == -3 && hi == 3) {
+                const float *a = x.data() + j;
+                for (int i = 0; i < 192; ++i) {
+                    float v = b[i];
+#pragma GCC unroll 7
+                    for (int k = -3; k <= 3; ++k)
+                        v += a[i + k * 192] * taps[i][k + 3];
+                    y[j + i] = v;
+                }
+                continue;
+            }
             for (int i = 0; i < 192; ++i) {
                 float v = b[i];
                 for (int k = lo; k <= hi; ++k)
@@ -849,19 +927,35 @@ static void stack(Vec &x, const string &name, int layers, const Vec *memory = nu
         if (checkpoint())
             return;
         string at = name + (speech ? ".blocks." : ".layers.") + to_string(i);
-        Vec y = x;
-        norm(y, at + ".norm1");
-        add(x, attention(y, at + (speech ? ".attention" : ".self_attn"), speech));
+        Vec y(x.size());
+        norm(y, at + ".norm1", &x);
+#ifdef ESP_PLATFORM
+        // Both speech projections produce one full 192-channel row per frame.
+        // Fuse the residual stores and apply GELU in SRAM just before packing.
+        const bool fused = speech && arena && kernel != Kernel::Block &&
+                           !x.empty() && x.size() / 192 <= maxFrames;
+        if (fused)
+            attention(y, at + ".attention", true, nullptr, &x);
+        else
+#endif
+            add(x, attention(y, at + (speech ? ".attention" : ".self_attn"), speech));
         if (memory) {
-            y = x;
-            norm(y, at + ".norm2");
+            norm(y, at + ".norm2", &x);
             add(x, attention(y, at + ".multihead_attn", false, memory));
         }
-        y = x;
-        norm(y, at + (memory ? ".norm3" : ".norm2"));
+        norm(y, at + (memory ? ".norm3" : ".norm2"), &x);
+        if (cancelled)
+            return;
         if (speech)
             y = depthwise(y, at + ".depthwise");
         y = linear(y, at + (speech ? ".expand" : ".linear1"));
+#ifdef ESP_PLATFORM
+        if (fused) {
+            initActivation();
+            linear(y, at + ".project", 0, 0, true, &x);
+            continue;
+        }
+#endif
         activate(y, speech);
         add(x, linear(y, at + (speech ? ".project" : ".linear2")));
     }
@@ -1039,7 +1133,7 @@ static bool readText(const string &text, Input &out, const char *caption) {
 
 static Vec durationLayer(const Vec &x, int d, int which) {
     string suffix = to_string(which);
-    Vec padded(x.size() + 2 * d);
+    Vec padded(x.size() + 2 * d, 0.f);
     copy(x.begin(), x.end(), padded.begin() + d);
     Vec patches(3 * x.size());
     for (size_t i = 0; i < x.size(); i += d)
@@ -1311,10 +1405,10 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     Spectrum spec;
     if (!predict(input, spec, speed))
         return false;
-    Vec audio(spec.f0.size() * 256);
+    Vec audio(spec.f0.size() * 256, 0.f);
     Band harmonic, hiss;
 #ifdef ESP_PLATFORM
-    Vec noise(audio.size());
+    Vec noise(audio.size(), 0.f);
 #endif
     float peak = 0, gain = 30000.f;
     const int frames = spec.f0.size();

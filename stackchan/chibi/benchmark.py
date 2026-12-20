@@ -22,6 +22,16 @@ CASES = {
 }
 
 
+# Reference PCM from the previous K151 mixed kernel, before memory fusion.
+# These use whole-utterance normalization, so compare in silent mode only.
+EXTENDED = {
+    "CHIBIBENCH ありがとお。うれしいな": "bd5721df294425b41c97fe12105194218dac49a2f4f55d22fede0c17d8522e01",
+    "CHIBIBENCH すたっくちゃんだよ。よろしくね": "ab72dfadb16d923766657077ff4e80aa663e102bdc9d3e1f3a8934261661e157",
+    "CHIBIBENCH きょおわなにしてあそぶ": "bedc3a13ea67eb3431ee0da7622e085bc3fe501702a84bed66248116a8b29a64",
+    "CHIBIBENCH おつかれさま。すこしやすもおね": "66b0048f6f790fac2d4826906f6f0bac4351e31607171f2c3a0cde1a1122e23c",
+}
+
+
 def kernel(port, name=None):
     cmd = "CHIBIKERNEL" if name is None else "CHIBIKERNEL " + name
     port.write((cmd + "\n").encode())
@@ -77,7 +87,12 @@ def main():
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--play", action="store_true", help="Play on the device and check streaming")
     parser.add_argument("--kernel", choices=(*CASES, "all"), help="Temporarily change the active kernel")
+    parser.add_argument("--extended", action="store_true", help="Check four more silent mixed-kernel replies")
     args = parser.parse_args()
+    if args.extended and (args.play or args.kernel not in (None, "mixed")):
+        parser.error("--extended requires silent mixed-kernel synthesis")
+    if args.extended:
+        args.kernel = "mixed"
     if args.repeat < 1:
         parser.error("repeat must be positive")
     with serial.Serial(args.port, 115200, timeout=3) as port:
@@ -91,8 +106,9 @@ def main():
         try:
             for mode in modes:
                 kernel(port, mode)
+                cases = CASES[mode] | EXTENDED if args.extended else CASES[mode]
                 for i in range(args.repeat):
-                    for cmd, expected in CASES[mode].items():
+                    for cmd, expected in cases.items():
                         if args.play:
                             cmd = cmd.replace("CHIBIBENCH", "CHIBIWAV")
                         elapsed = run(port, cmd, expected)

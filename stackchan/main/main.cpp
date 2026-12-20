@@ -43,7 +43,6 @@ bool replied = false;
 int followups = 0;
 void showSettings() {
     screen::chibiSelected=useChibi;
-    screen::briefSelected=controls.brief;
     screen::volumeChoice = controls.volume;
     screen::speedChoice = controls.speed;
     screen::show(State::Settings, "");
@@ -118,6 +117,7 @@ float speechLevel(const int16_t *pcm, size_t samples) {
     return std::clamp((rms - .008f) * 9.f, 0.f, 1.f);
 }
 
+static int64_t turnStart = 0, voiceStart = 0;
 void speakSano(const char *reading, const char *display) {
     pollPowerButton();
     const int64_t renderAt = esp_timer_get_time();
@@ -181,6 +181,8 @@ void speakSano(const char *reading, const char *display) {
             if (!queued) {
                 playbackAt = esp_timer_get_time();
                 logDuration("TTS_FIRST_QUEUE_MS", renderAt);
+                logDuration("VOICE_TO_QUEUE_MS", voiceStart);
+                logDuration("TURN_FIRST_QUEUE_MS", turnStart);
                 screen::show(State::Speaking, "お話し中");
                 neck.nod();
             } else if (!slots) {
@@ -212,17 +214,14 @@ void speakSano(const char *reading, const char *display) {
     ready();
 }
 
-void tryChibi(const char *text,bool exportAudio=false,bool silent=false,const char *display=nullptr,
-              const char *fullCaption=nullptr);
-static int64_t turnStart=0;
+void tryChibi(const char *text,bool exportAudio=false,bool silent=false,const char *display=nullptr);
 void speak(const char *reading,const char *display) {
-    if (!useChibi) { speakSano(reading,display); return; }
-    const char *caption=display ? display : reading;
-    auto voice=controls.brief ? shortVoice(reading,caption) : reply_fact{nullptr,reading,caption};
-    logText(voice.id ? "SAY_BRIEF:" : "SAY_FULL:");
-    logText(voice.reading); logText("\n");
-    tryChibi(voice.reading,false,false,voice.display,caption);
+    // Time both engines from receipt of the complete reply, including LCD updates.
+    voiceStart = esp_timer_get_time();
+    if (useChibi) tryChibi(reading, false, false, display ? display : reading);
+    else speakSano(reading, display);
 }
+
 void onInference() {
     pollPowerButton();
     neck.pollStart();
@@ -508,6 +507,7 @@ struct ChibiPlayback {
                     playAt = esp_timer_get_time();
                     logDuration("CHIBI_FIRST_QUEUE_MS", start);
                     if (conversation) {
+                        logDuration("VOICE_TO_QUEUE_MS", voiceStart);
                         logDuration("TURN_FIRST_QUEUE_MS", turnStart);
                         neck.nod();
                     }
@@ -533,7 +533,7 @@ struct ChibiPlayback {
     }
 };
 
-void tryChibi(const char *text, bool exportAudio, bool silent,const char *display,const char *fullCaption) {
+void tryChibi(const char *text, bool exportAudio, bool silent,const char *display) {
     const bool conversation = display != nullptr;
     if(!conversation && !std::strcmp(text,demoText)) {
         display=demoText;
@@ -546,7 +546,7 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
     wakeForInput();
     head.reset();
     if(!conversation) followups = 0;
-    screen::caption(fullCaption ? fullCaption : (display ? display : text));
+    screen::caption(display ? display : text);
     screen::show(State::Rendering, "声をつくっています");
     if(conversation) logDuration("TURN_CAPTION_MS", turnStart);
     size_t initial = heap_caps_get_free_size(external);
@@ -674,13 +674,7 @@ void command(const char *s) {
         else showSettings();
         logText(screen::state==State::Settings ? "VOICESETTINGS:on\n" : "VOICESETTINGS:off\n");
     }
-    else if (!std::strcmp(s, "TESTCHAT")) testAudio();
-    else if (!std::strcmp(s, "TESTFULL")) {
-        bool saved=controls.brief;
-        controls.brief=false;
-        testAudio();
-        controls.brief=saved;
-    }
+    else if (!std::strcmp(s, "TESTCHAT") || !std::strcmp(s, "TESTFULL")) testAudio();
     else if (!std::strcmp(s, "TESTFOLLOW")) { replied = false; testAudio(); followups = replied ? 1 : 0; }
     else if (!std::strncmp(s, "ASKSAY ", 7)) replyTo(s + 7);
     else if (*s) logText("ERROR:COMMAND\n");
@@ -729,11 +723,8 @@ extern "C" void app_main() {
             if (headTap || (touch.y >= 193 && touch.y < 235 && touch.x >= 160 && touch.x < 320)) ready();
             else {
                 if (touch.y >= 193 && touch.y < 235 && touch.x < 160) useChibi=!useChibi;
-                if (touch.x >= 80) {
-                    if (touch.y >= 35 && touch.y < 77) controls.select(true, std::clamp((int(touch.x)-80)/80,0,2));
-                    if (touch.y >= 86 && touch.y < 128) controls.select(false, touch.x >= 200);
-                    if (useChibi && touch.y >= 137 && touch.y < 179) controls.setBrief(touch.x < 200);
-                }
+                if (touch.y >= 64 && touch.y < 106) controls.select(true, std::clamp(int(touch.x) * 3 / 320, 0, 2));
+                if (touch.y >= 140 && touch.y < 182) controls.select(false, touch.x >= 160);
                 showSettings();
             }
             touchArmed = false;
