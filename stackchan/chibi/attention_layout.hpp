@@ -7,4 +7,20 @@ namespace chibi {
 constexpr int pairedOffset(int j, int w) {
     return (j & 2 ? w : 0) + (j & ~3) + (j & 1);
 }
+
+// The QKV tensor has three consecutive groups of four 48-channel heads.
+// Reuse the same 96-row INT8 bank for K+V first, then Q.
+constexpr int headChannels = 48;
+constexpr int headWidth = 4 * headChannels;
+constexpr int headWeightRows = 2 * headChannels;
+constexpr int headWeightBytes = headWeightRows * headWidth;
+constexpr int projectionRow(int head, int block, int row) {
+    return head + (block + row / headChannels) * headWidth + row % headChannels;
+}
+// Each padded K, V or phase row occupies 48 floats, the same space
+// as one row of 192 signed bytes in the projection bank.
+static_assert(headWidth == headChannels * sizeof(float));
+constexpr int spareHeadRows(int frames, int bytes) {
+    return bytes / headWidth - 2 * ((frames + 3) & ~3);
+}
 } // namespace chibi

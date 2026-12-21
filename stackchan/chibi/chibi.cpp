@@ -638,6 +638,21 @@ struct SpeechRows {
             }
         }
     }
+    // The SIMD path needs 16-byte aligned coefficients. Both the tiled
+    // and per-head paths borrow the same space above the two input rings
+    // until weight decoding begins. Skip uninitialized taps for norm1.
+    static constexpr int ringBytes = 2 * ringFloats * sizeof(float);
+    const SpeechRows *stage() const {
+        auto dest = static_cast<uint8_t *>(arena) + ringBytes;
+        if (filter)
+            return ::new (dest) SpeechRows(*this);
+        auto local = ::new (dest) SpeechRows;
+        local->filter = false;
+        memcpy(local->scale, scale, sizeof(scale));
+        memcpy(local->offset, offset, sizeof(offset));
+        return local;
+    }
+
     // Each worker owns a seven-frame ring, including up to three rows
     // from its neighbour on either side. Preserve tap and reduction order.
     template <class T>
@@ -792,23 +807,8 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
     auto rows = static_cast<T *>(arena);
     auto acts = resident ? rows + banks * cols * w.width : ext.data();
     if (prep) {
-        // Borrow the unused space after both normalization rings until
-        // the weight decode starts. Keep filter taps resident in SRAM.
-        constexpr int occupied = 2 * ringFloats * sizeof(float);
-        if (size_t(banks * cols * w.width) * sizeof(T) >= occupied + sizeof(SpeechRows)) {
-            auto local = reinterpret_cast<SpeechRows *>(static_cast<uint8_t *>(arena) + occupied);
-            if (prep->filter) {
-                prep = ::new (local) SpeechRows(*prep);
-            } else {
-                // Do not copy unused depthwise taps. Keep normalization
-                // coefficients aligned in SRAM for both workers.
-                ::new (local) SpeechRows;
-                local->filter = false;
-                memcpy(local->scale, prep->scale, sizeof(local->scale));
-                memcpy(local->offset, prep->offset, sizeof(local->offset));
-                prep = local;
-            }
-        }
+        if (size_t(banks * cols * w.width) * sizeof(T) >= SpeechRows::ringBytes + sizeof(SpeechRows))
+            prep = prep->stage();
         worker->split(n, [&](int lo, int hi) {
             prep->pack(x, acts, factors, lo, hi, static_cast<float *>(arena) + (lo ? ringFloats : 0));
         });
@@ -1216,6 +1216,60 @@ static float normalizeScores(float *row, int m) {
         peak = max(peak, row[j]);
     return softmaxWeights(row, m, peak);
 }
+
+// Project one acoustic attention head at a time. Keep K and V in their
+// final SRAM layout, then make two Q rows as the dot kernel needs them.
+struct HeadProjection {
+    static constexpr int minFrames = 96, width = headWidth, channels = headChannels;
+    const Tensor &w;
+    vector<int8_t, TensorAllocator<int8_t>> inputs;
+    unique_ptr<int8_t, decltype(&free)> bank{nullptr, &free};
+    int8_t *weights = nullptr;
+    alignas(16) float bias[3 * width], scales[headWeightRows], factors[maxFrames];
+
+    HeadProjection(const Vec &x, const string &name, const SpeechRows &prep, const Tensor &weight)
+        : w(weight), inputs(x.size()) {
+        // Leave space for phase rows in the arena when a separate bank fits.
+        const int frames = x.size() / width;
+        const int spare = spareHeadRows(frames, arenaBytes);
+        constexpr int caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+        if (spare < frames + headWeightRows && heap_caps_get_free_size(caps) >= headWeightBytes + 16 * 1024)
+            bank.reset(static_cast<int8_t *>(heap_caps_aligned_alloc(16, headWeightBytes, caps)));
+        if (bank)
+            weights = bank.get();
+        else if (spare >= headWeightRows)
+            weights = static_cast<int8_t *>(arena) + arenaBytes - headWeightBytes;
+        else
+            return;
+        tensor(name + ".bias").row(0, bias);
+        static_assert(2 * minFrames * headWidth >= SpeechRows::ringBytes + sizeof(SpeechRows));
+        const auto *local = prep.stage();
+        worker->split(frames, [&](int lo, int hi) {
+            local->pack(x, inputs.data(), factors, lo, hi, static_cast<float *>(arena) + (lo ? ringFloats : 0));
+        });
+    }
+
+    void load(int head, int first, int count) {
+        const auto peaks = peaksFlash + tables[&w - tensors].peak;
+        worker->split(count * channels, [&](int lo, int hi) {
+            for (int r = lo; r < hi; ++r) {
+                int id = projectionRow(head, first, r);
+                unpackWeights(w, id, peaks[id], weights + r * width, q3Codes);
+                scales[r] = peaks[id] * (1.f / limitFor<int8_t>);
+            }
+        });
+    }
+
+    void project(float *out, int j, int head, int first, int count) const {
+        alignas(16) int8_t a[width];
+        alignas(16) int32_t dots[2 * channels];
+        memcpy(a, inputs.data() + j * width, width);
+        chibi_dot8_tile(a, weights, width, count * channels, dots);
+        for (int block = 0; block < count; ++block)
+            chibi_store4(dots + block * channels, scales + block * channels,
+                         bias + (first + block) * width + head, factors + j, channels / 4, out + block * channels);
+    }
+};
 #endif
 static Vec attention(const Vec &x, const string &name, bool speech, const Vec *memory = nullptr,
                      Vec *residual = nullptr, const SpeechRows *prep = nullptr,
@@ -1225,12 +1279,32 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
     Vec owned, cross;
     if (cached)
         m = cached->size() / (3 * d);
-    else
+    Vec mixed(n * d), scores(m);
+#ifdef ESP_PLATFORM
+    unique_ptr<HeadProjection> direct;
+    if (!cached && !memory && !offset && prep && speech && kernel == Kernel::Mixed && beforePlayback &&
+        phaseTable && arena && n >= HeadProjection::minFrames && n <= maxFrames &&
+        name.starts_with("tacoustic_stack.") && spareHeadRows(n, arenaBytes) >= 0 &&
+        !(uintptr_t(mixed.data()) & 7)) {
+        const string weightName = input + ".weight";
+        const auto &w = tensor(weightName);
+        const auto &table = tables[&w - tensors];
+        if (w.width == headWidth && w.rows == 3 * headWidth && w.type == 4 && table.peak >= 0 &&
+            table.weights < 0) {
+            direct = make_unique<HeadProjection>(x, input, *prep, w);
+            if (!direct->weights)
+                direct.reset();
+        }
+    }
+    const bool projectAll = !cached && !direct;
+#else
+    const bool projectAll = !cached;
+#endif
+    if (projectAll)
         owned = linear(x, input, 0, memory ? d : 0, false, nullptr, prep);
     Vec &q = cached ? *cached : owned;
     if (memory)
         cross = linear(*memory, input, d);
-    Vec mixed(n * d), scores(m);
     {
         const Vec &kv = memory ? cross : q;
 #ifdef ESP_PLATFORM
@@ -1347,7 +1421,8 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
             // rows shared by the four heads. Partial copies are sufficient.
             // Center the cached range so each worker sees a similar
             // number of phase rows that still require PSRAM reads.
-            const int localRows = packRotary ? clamp(room - stride, 0, m) : 0;
+            const int reserved = direct && !direct->bank ? headWeightRows : 0;
+            const int localRows = packRotary ? clamp(room - stride - reserved, 0, m) : 0;
             float *local = localRows ? keys + stride * h : nullptr;
             const int phaseStart = (m - localRows) / 2;
             if (localRows)
@@ -1379,23 +1454,37 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
             // input paths below for fragmented SRAM and unaligned rows.
             const bool paired = packRotary && h == 48 && room >= stride && m >= 64 && n >= 8 &&
                                 !(uintptr_t(mixed.data()) & 7) &&
-                                ((uintptr_t(q.data()) | uintptr_t(kv.data())) & 15) == 0;
+                                (direct || ((uintptr_t(q.data()) | uintptr_t(kv.data())) & 15) == 0);
             for (int head = 0; head < d; head += h) {
                 if (paired) {
                     static_assert(maxFrames % 4 == 0);
                     const float scales[2] = {attScale, attScale};
+                    if (direct)
+                        direct->load(head, 1, 2);
                     worker->split((m + 1) / 2, [&](int lo, int hi) {
                         for (int r = lo; r < hi; ++r) {
                             const int j = 2 * r;
                             const int next = min(j + 1, m - 1);
-                            auto a = kv.data() + j * 3 * d + d + head;
-                            auto b = kv.data() + next * 3 * d + d + head;
+                            alignas(16) float localKV[2][2 * headChannels];
+                            const float *a, *b;
+                            if (direct) {
+                                direct->project(localKV[0], j, head, 1, 2);
+                                direct->project(localKV[1], next, head, 1, 2);
+                                a = localKV[0];
+                                b = localKV[1];
+                            } else {
+                                a = kv.data() + j * 3 * d + d + head;
+                                b = kv.data() + next * 3 * d + d + head;
+                            }
                             chibi_rotate_pair48(keys + j * h, a, b, phaseAt(j), phaseAt(next));
                             // Store two consecutive time steps for each channel pair.
                             auto v = values + pairedOffset(j, stride);
-                            chibi_zip_values48(v, a + d, b + d, stride * 2 * sizeof(float));
+                            const int valueOffset = direct ? h : d;
+                            chibi_zip_values48(v, a + valueOffset, b + valueOffset, stride * 2 * sizeof(float));
                         }
                     });
+                    if (direct)
+                        direct->load(head, 0, 1);
                     // The value product includes all padded lanes, even on odd tails.
                     if (m & 3)
                         for (int k = 0; k < h; k += 2)
@@ -1412,10 +1501,16 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                             // Repeat a final unpaired query. Both results then write
                             // identical bits to the same destination in this worker.
                             const int second = min(i + 1, n - 1);
-                            const auto src = q.data() + head;
-                            chibi_rotate_pair48(zipped, src + (i + offset) * 3 * d,
-                                                src + (second + offset) * 3 * d,
-                                                phaseAt(i + offset), phaseAt(second + offset));
+                            if (direct) {
+                                direct->project(weights[0], i, head, 0, 1);
+                                direct->project(weights[1], second, head, 0, 1);
+                                chibi_rotate_pair48(zipped, weights[0], weights[1], phaseAt(i), phaseAt(second));
+                            } else {
+                                const auto src = q.data() + head;
+                                chibi_rotate_pair48(zipped, src + (i + offset) * 3 * d,
+                                                    src + (second + offset) * 3 * d,
+                                                    phaseAt(i + offset), phaseAt(second + offset));
+                            }
                             float *out[2] = {weights[0], weights[1]};
                             chibi_dot2x2(zipped, keys, 12, (m + 1) / 2, out, scales);
                             float inv[2];
@@ -1520,6 +1615,9 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
             }
         }
     }
+#ifdef ESP_PLATFORM
+    direct.reset(); // Release the bank before the output projection borrows SRAM.
+#endif
     return linear(mixed, name + (speech ? ".out" : ".out_proj"), 0, 0, false, residual);
 }
 

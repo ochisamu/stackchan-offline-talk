@@ -24,7 +24,33 @@ static float reference(const float *a, const float *b, int width) {
     return reduce(sums);
 }
 
+static void checkProjection() {
+    // One pass loads K and V together, the next overwrites them with Q.
+    bool seen[3 * headWidth]{};
+    for (int head = 0; head < headWidth; head += headChannels) {
+        for (int first : {1, 0}) {
+            int count = first ? 2 : 1;
+            for (int r = 0; r < count * headChannels; ++r) {
+                int id = projectionRow(head, first, r);
+                assert(id >= 0 && id < 3 * headWidth && !seen[id]);
+                assert(id / headWidth == first + r / headChannels);
+                assert(id % headWidth == head + r % headChannels);
+                seen[id] = true;
+            }
+        }
+    }
+    for (bool hit : seen) assert(hit);
+    for (int m = 1; m <= maxFrames; ++m) {
+        int kv = 2 * ((m + 3) & ~3) * headChannels * sizeof(float);
+        assert(spareHeadRows(m, kv - 1) < 0);
+        assert(spareHeadRows(m, kv) == 0);
+        assert(spareHeadRows(m, kv + headWeightBytes - 1) < headWeightRows);
+        assert(spareHeadRows(m, kv + headWeightBytes) == headWeightRows);
+    }
+}
+
 int main() {
+    checkProjection();
     std::mt19937 rng(275);
     int checks = 0;
     for (int m = 1; m <= maxFrames; ++m) {
