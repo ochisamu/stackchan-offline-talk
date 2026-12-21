@@ -59,7 +59,7 @@ def kernel(port, name=None):
     raise TimeoutError(cmd)
 
 
-def run(port, cmd, expected):
+def run(port, cmd, expected, min_lead_ms=1):
     port.write((cmd + "\n").encode())
     deadline = time.monotonic() + 35
     elapsed = digest = first = lead = volume = None
@@ -92,8 +92,8 @@ def run(port, cmd, expected):
             if digest != expected or elapsed is None:
                 raise ValueError(f"{cmd} unexpected output {digest}, time {elapsed}")
             if cmd.startswith("CHIBIWAV"):
-                if first is None or first >= elapsed or lead is None or lead <= 0:
-                    raise ValueError(f"{cmd} timing check failed: {first=} {elapsed=} {lead=}")
+                if first is None or first >= elapsed or lead is None or lead < min_lead_ms:
+                    raise ValueError(f"{cmd} timing check failed: {first=} {elapsed=} {lead=} {min_lead_ms=}")
                 # Older firmwares do not report the mixer setting.
                 level = volume if volume is not None else "unknown"
                 return f"{path}, volume {level}, queue {first} ms, min lead {lead} ms, total {elapsed}"
@@ -108,7 +108,11 @@ def main():
     parser.add_argument("--play", action="store_true", help="Play on the device and check streaming")
     parser.add_argument("--kernel", choices=(*CASES, "all"), help="Temporarily change the active kernel")
     parser.add_argument("--extended", action="store_true", help="Check additional mixed-kernel replies")
+    parser.add_argument("--min-lead-ms", type=int,
+                        help="Require this many milliseconds of estimated audio left at each refill")
     args = parser.parse_args()
+    if args.min_lead_ms is not None and (not args.play or args.min_lead_ms < 1):
+        parser.error("--min-lead-ms requires --play and a positive integer")
     if args.extended and args.kernel not in (None, "mixed"):
         parser.error("--extended requires mixed-kernel synthesis")
     if args.extended:
@@ -133,7 +137,7 @@ def main():
                     for cmd, expected in cases.items():
                         if args.play:
                             cmd = cmd.replace("CHIBIBENCH", "CHIBIWAV")
-                        elapsed = run(port, cmd, expected)
+                        elapsed = run(port, cmd, expected, args.min_lead_ms or 1)
                         print(mode, i + 1, cmd, elapsed, "ms, PCM OK", flush=True)
         finally:
             kernel(port, original)

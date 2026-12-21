@@ -1,0 +1,38 @@
+#include "../main/playback_queue.hpp"
+#include "../chibi/acoustic_plan.hpp"
+#include <cassert>
+#include <cstdio>
+
+int main() {
+    using namespace chibi_queue;
+    constexpr size_t total = 309 * 256;
+    constexpr size_t batch = 6 * 256;
+    assert(!shouldQueue(0, initialSamples - 1, 0, total));
+    assert(shouldQueue(0, initialSamples, 0, total));
+    assert(shouldQueue(0, 256, 0, 256));
+
+    // First slot filled at frame 30. With headroom, wait until frame
+    // 54 for the second slot. The next attention pass must come later.
+    for (int frames : {201, 271, 309, 368, 380}) {
+        auto plan = chibi::acousticPlan(frames);
+        const int available = plan.end(0, frames);
+        for (int f = 36; f <= 54; f += 6)
+            assert(!plan.due(available, f + 2, frames));
+        assert(plan.due(available, 60 + 2, frames));
+    }
+    assert(!shouldQueue(initialSamples, initialSamples + 3 * batch, 222000, total));
+    assert(shouldQueue(initialSamples, initialSamples + 4 * batch, 216000, total));
+    assert(shouldQueue(initialSamples, initialSamples + 3 * batch, 222000, 200 * 256));
+    assert(!shouldQueue(initialSamples, initialSamples + 3 * batch, 222000, 201 * 256));
+    // Slower callbacks (e.g. servo I/O) must release the second slot early.
+    assert(shouldQueue(initialSamples, initialSamples + 3 * batch, 190000, total));
+    assert(shouldQueue(initialSamples, initialSamples + batch, 154999, total));
+    constexpr size_t queued = initialSamples + 4 * batch;
+    assert(!shouldQueue(queued, queued + 3 * batch, 240000, total));
+    assert(shouldQueue(queued, queued + 4 * batch, 240000, total));
+    assert(shouldQueue(queued, queued + 4096, 190000, total));
+    assert(!shouldQueue(queued, queued + batch, 155000, total));
+    assert(shouldQueue(queued, queued + 1, 300000, queued + 1));
+    assert(!shouldQueue(queued, queued, -1, queued));
+    std::puts("Streaming queue thresholds OK");
+}

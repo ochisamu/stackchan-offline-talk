@@ -189,7 +189,7 @@ chibi_attention_tile:
 .Ldone:
     retw.n
 
-// Softmax numerator and sum. a2: padded scores, a3: number of pairs,
+// Softmax numerator and sum. a2: 8-byte aligned padded scores, a3: number of pairs,
 // a4: peak (overwritten with sum), a5: aligned constants. Interleave
 // two independent polynomials, then add to the sum in input order.
     .align 4
@@ -205,8 +205,7 @@ chibi_softmax:
     wfr f14,a10
     const.s f15,0
     loopnez a3,.Lsoftend
-        lsi f0,a2,0
-        lsi f1,a2,4
+        ee.ldf.64.ip f1,f0,a2,0
         mov.n a6,a5
         sub.s f0,f0,f2
         sub.s f1,f1,f2
@@ -262,10 +261,8 @@ chibi_softmax:
         mul.s f10,f10,f12
         mul.s f11,f11,f13
         add.s f3,f3,f10
-        ssi f10,a2,0
-        ssi f11,a2,4
+        ee.stf.64.ip f11,f10,a2,8
         add.s f3,f3,f11
-        addi.n a2,a2,8
 .Lsoftend:
     ssi f3,a4,0
     retw.n
@@ -467,32 +464,37 @@ chibi_zip:
         \op f7,f11,f15
     .endm
 
-// a2: zipped queries, a3: zipped columns, a4: width/4, a5: column pairs,
-// a6: pointers to the two output rows, a7: two post-reduction scales.
-    .align 4
-    .global chibi_dot2x2
-    .type chibi_dot2x2,@function
-chibi_dot2x2:
-    entry a1,32
-    l32i.n a9,a6,0
-    l32i.n a10,a6,4
-    addi.n a4,a4,-1
-.Lquad:
+// Q.K always has 12 groups of four. Keep the same reductions for
+// the variable-width value product and the unrolled 48-channel path.
+    .macro dotPairs label,fixed
+\label:
     mov.n a8,a2
     mov.n a11,a1
     outer2 mul.s
-    loopnez a4,.LfirstHalf
+    .if \fixed
+        .rept 11
+            outer2 madd.s
+        .endr
+    .else
+    loopnez a4,.LfirstHalf\@
         outer2 madd.s
-.LfirstHalf:
+.LfirstHalf\@:
+    .endif
     add.s f0,f0,f1
     add.s f2,f2,f3
     add.s f4,f4,f5
     add.s f6,f6,f7
     ee.stf.128.ip f6,f4,f2,f0,a11,0
     outer2 mul.s
-    loopnez a4,.LsecondHalf
+    .if \fixed
+        .rept 11
+            outer2 madd.s
+        .endr
+    .else
+    loopnez a4,.LsecondHalf\@
         outer2 madd.s
-.LsecondHalf:
+.LsecondHalf\@:
+    .endif
     ee.ldf.128.ip f11,f10,f9,f8,a11,0
     add.s f8,f8,f0
     add.s f9,f9,f2
@@ -509,14 +511,27 @@ chibi_dot2x2:
     mul.s f10,f10,f13
     mul.s f11,f11,f13
     addi.n a5,a5,-1
-    ssi f8,a9,0
-    ssi f9,a9,4
-    ssi f10,a10,0
-    ssi f11,a10,4
-    addi.n a9,a9,8
-    addi.n a10,a10,8
-    bnez a5,.Lquad
+    ee.stf.64.ip f9,f8,a9,8
+    ee.stf.64.ip f11,f10,a10,8
+    bnez a5,\label
     retw.n
+    .endm
+
+// a2: zipped queries, a3: zipped columns, a4: width/4, a5: column pairs,
+// a6: pointers to the two output rows, a7: two post-reduction scales.
+    .align 4
+    .global chibi_dot2x2
+    .type chibi_dot2x2,@function
+chibi_dot2x2:
+    entry a1,32
+    l32i.n a9,a6,0
+    l32i.n a10,a6,4
+    addi.n a4,a4,-1
+    movi.n a11,11
+    beq a4,a11,.Lq48
+    dotPairs .Lquad,0
+    .align 4
+    dotPairs .Lq48,1
 
 // Transpose and zip a pair of 48-channel value rows directly into SRAM.
 // a2: first output, a3/a4: inputs, a5: byte stride between column pairs.
@@ -922,4 +937,136 @@ chibi_fft:
         add.s f11,f3,f7
         ee.stf.128.ip f9,f8,f11,f10,a7,16
 .LfftEnd:
+    retw.n
+
+// Round the 16 levels once per block, then look up both nibbles of each byte.
+// Expand finite binary16 using the same bit construction as half().
+// For a zero exponent, interpret the fraction as units of 2^-24.
+    .macro q4_half dst, off
+        l16ui a8,a2,\off
+        extui a9,a8,10,5
+        extui a10,a8,0,15
+        beqz a9,.Lsub\@
+        slli a10,a10,13
+        add.n a10,a10,a12
+        srli a8,a8,15
+        slli a8,a8,31
+        or a10,a10,a8
+        wfr \dst,a10
+        j .Lnormal\@
+.Lsub\@:
+        float.s \dst,a10,12
+        mul.s \dst,\dst,f14
+        bbci a8,15,.Lnormal\@
+        neg.s \dst,\dst
+.Lnormal\@:
+    .endm
+
+    .macro q4_four off
+        ee.ldf.128.ip f7,f6,f5,f4,a7,16
+        mov.s f8,f2
+        mov.s f9,f2
+        mov.s f10,f2
+        mov.s f11,f2
+        madd.s f8,f1,f4
+        madd.s f9,f1,f5
+        madd.s f10,f1,f6
+        madd.s f11,f1,f7
+        mul.s f8,f8,f0
+        mul.s f9,f9,f0
+        mul.s f10,f10,f0
+        mul.s f11,f11,f0
+        round.s a8,f8,0
+        round.s a9,f9,0
+        round.s a10,f10,0
+        round.s a11,f11,0
+        s16i a8,a1,\off
+        s16i a9,a1,\off+2
+        s16i a10,a1,\off+4
+        s16i a11,a1,\off+6
+    .endm
+    .macro q4_data bits, step, off
+        l16ui a7,a2,\off+4
+        extui a8,a7,0,4
+        extui a9,a7,4,4
+        extui a10,a7,8,4
+        extui a11,a7,12,4
+        addx2 a8,a8,a1
+        addx2 a9,a9,a1
+        addx2 a10,a10,a1
+        addx2 a11,a11,a1
+        l16ui a8,a8,0
+        l16ui a9,a9,0
+        l16ui a10,a10,0
+        l16ui a11,a11,0
+        s\bits\()i a8,a3,\off*\step
+        s\bits\()i a9,a3,(\off+16)*\step
+        s\bits\()i a10,a3,(\off+1)*\step
+        s\bits\()i a11,a3,(\off+17)*\step
+    .endm
+    .macro q4_gen bits, step
+    .align 4
+    .global chibi_unpack4_i\bits
+    .type chibi_unpack4_i\bits,@function
+chibi_unpack4_i\bits:
+    entry a1,48
+    lsi f0,a5,0
+    movi a12,112
+    slli a12,a12,23
+    movi a8,1
+    float.s f14,a8,12
+.Lblock\@:
+    q4_half f1,0
+    q4_half f2,2
+    mov.n a7,a6
+    q4_four 0
+    q4_four 8
+    q4_four 16
+    q4_four 24
+    .irp off,0,2,4,6,8,10,12,14
+        q4_data \bits,\step,\off
+    .endr
+    addi a2,a2,20
+    addi a3,a3,32*\step
+    addi.n a4,a4,-1
+    bnez a4,.Lblock\@
+    retw.n
+    .endm
+    q4_gen 8,1
+    q4_gen 16,2
+
+// Four channels in registers for the entire seven-tap convolution.
+// a2 destination, a3 bias, a4 taps[7][192], a5 ordered ring pointers.
+    .align 4
+    .global chibi_taps7
+    .type chibi_taps7,@function
+chibi_taps7:
+    entry a1,16
+    l32i.n a6,a5,0
+    l32i.n a7,a5,4
+    l32i.n a8,a5,8
+    l32i.n a9,a5,12
+    l32i.n a10,a5,16
+    l32i.n a11,a5,20
+    l32i.n a12,a5,24
+    movi a13,768
+    // Advance one vector after backing up six rows (16 - 6 * 768).
+    movi a14,-4592
+    movi.n a15,48
+    loopnez a15,.Ltap7End
+        ee.ldf.128.ip f11,f10,f9,f8,a3,16
+        .irp row,a6,a7,a8,a9,a10,a11,a12
+        ee.ldf.128.ip f3,f2,f1,f0,\row,16
+        .ifc \row,a12
+        ee.ldf.128.xp f7,f6,f5,f4,a4,a14
+        .else
+        ee.ldf.128.xp f7,f6,f5,f4,a4,a13
+        .endif
+        madd.s f8,f0,f4
+        madd.s f9,f1,f5
+        madd.s f10,f2,f6
+        madd.s f11,f3,f7
+        .endr
+        ee.stf.128.ip f11,f10,f9,f8,a2,16
+.Ltap7End:
     retw.n

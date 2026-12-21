@@ -18,12 +18,10 @@ struct AcousticPlan {
 };
 
 constexpr AcousticPlan acousticPlan(int frames) {
-    // Larger attention matrices need more playback headroom. Prime a
-    // longer first segment, then keep each subsequent job short.
-    if (frames > 280)
-        return {78, 72, 18};
+    // For longer utterances start attention at frame 60, after the
+    // second enqueue at frame 54. Run feed-forward at frame 72.
     if (frames > 200)
-        return {60, 72, 12};
+        return {66, 72, 6};
     return {48, 54, 6};
 }
 } // namespace chibi

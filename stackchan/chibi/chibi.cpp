@@ -443,21 +443,19 @@ static Codebook q3Codes;
 static_assert(offsetof(Codebook, biases) == 1024);
 extern "C" void chibi_q3_row(const uint8_t *, int16_t *, int, const float *, const Codebook *, const float *);
 alignas(16) static DRAM_ATTR const float q3Levels[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+extern "C" void chibi_unpack4_i8(const uint8_t *, int8_t *, int, const float *, const float *);
+extern "C" void chibi_unpack4_i16(const uint8_t *, int16_t *, int, const float *, const float *);
+alignas(16) static DRAM_ATTR const float q4Levels[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 template <class T> static void unpackWeights(const Tensor &w, int index, float peak, T *dst,
                                               const Codebook &codes) {
     auto base = data[w.region] + w.offset;
     const float factor = limitFor<T> / peak;
     if (sizeof(T) == 1 || w.type == 4) {
         auto p = base + index * (w.width / 32) * 20;
-        for (int i = 0; i < w.width; i += 32, p += 20) {
-            float scale = half(p), bias = half(p + 2);
-#pragma GCC unroll 4
-            for (int j = 0; j < 16; j++) {
-                unsigned v = p[4 + j];
-                dst[i + j] = rounded((bias + scale * (v & 15)) * factor);
-                dst[i + j + 16] = rounded((bias + scale * (v >> 4)) * factor);
-            }
-        }
+        if constexpr (sizeof(T) == 1)
+            chibi_unpack4_i8(p, dst, w.width / 32, &factor, q4Levels);
+        else
+            chibi_unpack4_i16(p, dst, w.width / 32, &factor, q4Levels);
         return;
     }
     // Only Q4 acoustic matrices run with signed 8-bit products.
@@ -614,6 +612,7 @@ static bool streamGelu(const Vec &x, T *acts, float *factors, int n) {
 }
 
 extern "C" void chibi_tap(float *, const float *, const float *);
+extern "C" void chibi_taps7(float *, const float *, const float *, const float *const *);
 extern "C" uint32_t chibi_sum192(float *, const float *);
 extern "C" uint32_t chibi_center192(float *, const float *);
 extern "C" void chibi_affine192(float *, const float *, const float *, const float *);
@@ -672,7 +671,12 @@ struct SpeechRows {
                 for (int i = 0; i < 192; ++i)
                     row[i] = (row[i] - mean) * inv * scale[i] + offset[i];
             }
-            if (filter) {
+            if (filter && right - left == 6 && !(uintptr_t(taps) & 15)) {
+                const float *input[7];
+                for (int i = 0; i < 7; ++i)
+                    input[i] = ring[(left + i) % 7];
+                chibi_taps7(local, bias, taps[0], input);
+            } else if (filter) {
                 memcpy(local, bias, sizeof(bias));
                 for (int k = left; k <= right; ++k) {
                     const float *row = ring[k % 7];
@@ -1232,7 +1236,10 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
             const int keysPerTile = arenaBytes / (sizeof(float) * h);
             const int channelsPerTile = arenaBytes / (sizeof(float) * stride);
             const float scale = 1.f / sqrtf(float(h));
-            Vec probs(n * stride, 0.f), inv(n);
+            // Even the fragmented-heap fallback needs eight-byte
+            // alignment for the two-score softmax loads and stores.
+            Vec storage(n * stride + 1, 0.f), inv(n);
+            float *probs = storage.data() + ((uintptr_t(storage.data()) & 7) != 0);
             for (int head = 0; head < d; head += h) {
                 for (int j = 0; j < m; j += keysPerTile) {
                     if (checkpoint())
@@ -1244,14 +1251,14 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                         alignas(16) float query[64];
                         for (int i = lo; i < hi; i++) {
                             memcpy(query, q.data() + i * 3 * d + head, h * sizeof(float));
-                            chibi_attention_tile(query, tile, h, count, probs.data() + i * stride + j,
+                            chibi_attention_tile(query, tile, h, count, probs + i * stride + j,
                                                  &scale);
                         }
                     });
                 }
                 worker->split(n, [&](int lo, int hi) {
                     for (int i = lo; i < hi; i++) {
-                        auto row = probs.data() + i * stride;
+                        auto row = probs + i * stride;
                         inv[i] = softmaxWeights(row, m, *max_element(row, row + m));
                     }
                 });
@@ -1265,7 +1272,7 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
                     worker->split(n, [&](int lo, int hi) {
                         alignas(16) float row[maxFrames + 4];
                         for (int i = lo; i < hi; i++) {
-                            memcpy(row, probs.data() + i * stride, stride * sizeof(float));
+                            memcpy(row, probs + i * stride, stride * sizeof(float));
                             float factor = inv[i];
                             chibi_attention_tile(row, tile, stride, count, mixed.data() + i * d + head + k,
                                                  &factor);
@@ -1326,6 +1333,7 @@ static Vec attention(const Vec &x, const string &name, bool speech, const Vec *m
             // Both padded banks must fit. Keep the split-bank and small
             // input paths below for fragmented SRAM and unaligned rows.
             const bool paired = packRotary && h == 48 && room >= stride && m >= 64 && n >= 8 &&
+                                !(uintptr_t(mixed.data()) & 7) &&
                                 ((uintptr_t(q.data()) | uintptr_t(kv.data())) & 15) == 0;
             for (int head = 0; head < d; head += h) {
                 if (paired) {
@@ -2316,7 +2324,7 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
         gain = target;
         if (last && peak < .001f)
             return false;
-        if (stream && !stream(context, emitted, last))
+        if (stream && !stream(context, emitted, audio.size()))
             return false;
     }
     if (!frames)

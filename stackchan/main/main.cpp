@@ -26,6 +26,7 @@ extern "C" {
 #include "early_asr.hpp"
 #include "features.h"
 #include "neck.hpp"
+#include "playback_queue.hpp"
 #include "voice_controls.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -524,10 +525,11 @@ struct ChibiPlayback {
     bool opened = false, failed = false, stopped = false;
     int64_t minLead = INT64_MAX;
 
-    bool pump(size_t ready, bool last) {
+    bool pump(size_t ready, size_t total) {
+        const bool last = ready == total;
         // With partial face updates, five six-frame chunks leave enough
         // audio for the first paint and servo I/O (299 ms after lookahead).
-        if (!last && ready < 7168u) return true;
+        if (!last && ready < chibi_queue::initialSamples) return true;
         if (!opened) {
             if (!M5.Speaker.begin()) return false;
             opened = true;
@@ -541,8 +543,7 @@ struct ChibiPlayback {
             if (playAt && now - playAt > 7000000) return false;
             size_t slots = M5.Speaker.isPlaying(0);
             const auto remaining = playAt + int64_t(queued) * 1000000LL / chibi::sampleRate - now;
-            if (slots < 2 && queued < ready &&
-                (last || ready - queued >= 4096 || remaining < 135000)) {
+            if (slots < 2 && chibi_queue::shouldQueue(queued, ready, remaining, total)) {
                 if (queued) {
                     minLead = std::min<int64_t>(minLead, remaining);
                     if (!slots) logText("SPEAKER:queue_empty\n");
@@ -570,9 +571,9 @@ struct ChibiPlayback {
         } while (true);
     }
 
-    static bool push(void *context, size_t ready, bool last) {
+    static bool push(void *context, size_t ready, size_t total) {
         auto &self = *static_cast<ChibiPlayback *>(context);
-        if (self.pump(ready, last)) return true;
+        if (self.pump(ready, total)) return true;
         self.failed = !self.stopped;
         return false;
     }

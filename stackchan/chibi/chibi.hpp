@@ -9,8 +9,9 @@ void setKernel(Kernel value);
 const char *kernelName();
 #endif
 using Progress = bool (*)(const char *);
+// "ready" and "total" count samples. The last callback has ready == total.
 // PCM up to "ready" is immutable until the caller releases the buffer.
-using Stream = bool (*)(void *context, size_t ready, bool last);
+using Stream = bool (*)(void *context, size_t ready, size_t total);
 bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progress,
                 const char *caption = nullptr, float speed = 1.f, Stream stream = nullptr, void *context = nullptr);
 constexpr int maxFrames = 380;

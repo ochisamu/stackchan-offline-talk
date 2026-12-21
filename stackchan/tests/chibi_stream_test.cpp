@@ -12,13 +12,14 @@ struct Sink {
     int16_t *pcm;
     std::vector<int16_t> queued;
     bool finished = false;
-    static bool push(void *arg, size_t count, bool last) {
+    static bool push(void *arg, size_t count, size_t total) {
         auto &self = *static_cast<Sink *>(arg);
         assert(!self.finished && count > self.queued.size());
         assert(count <= 256 * chibi::maxFrames);
         assert(std::equal(self.queued.begin(), self.queued.end(), self.pcm));
         self.queued.assign(self.pcm, self.pcm + count);
-        self.finished = last;
+        assert(count <= total);
+        self.finished = count == total;
         return true;
     }
 };
@@ -57,7 +58,7 @@ int main() {
     assert(cases);
     size_t count = 0;
     bool cancelled = chibi::synthesize("こんにちわ", pcm, count, nullptr, "こんにちは", 1.f,
-                                       [](void *, size_t, bool) { return false; });
+                                       [](void *, size_t, size_t) { return false; });
     assert(!cancelled && count == 0);
     std::printf("cases %d exact %d peak %d min cosine %.8f\n", cases, exact, peak, minimum);
 }
