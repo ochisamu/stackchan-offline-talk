@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>スタックチャンの返事が速くなるまで｜chibi-tts × ESP32-S3</title>
+  <meta name="description" content="スタックチャン単体で、同じ2文の音声合成が293.92秒から4.10秒に。6段階の工夫と実機での会話を60秒にまとめました。">
+  <meta property="og:type" content="video.other">
+  <meta property="og:title" content="スタックチャンの返事が速くなるまで">
+  <meta property="og:description" content="chibi-tts × ESP32-S3。音声合成を293.92秒から4.10秒に縮めた6段階と実機デモ。">
+  <meta property="og:url" content="https://ochisamu.github.io/stackchan-offline-talk/speed.html">
+  <meta property="og:image" content="https://ochisamu.github.io/stackchan-offline-talk/media/stackchan-chibi-speed.jpg">
+  <meta property="og:image:alt" content="おなかがすいた、と話しかけられたスタックチャンの返事">
+  <meta name="twitter:card" content="summary_large_image">
+  <style>
+    body { margin: auto; max-width: 64rem; padding: 1rem clamp(1rem,4vw,3rem); background: #fdfaec; color: #141a2c; font: 1rem/1.7 system-ui,sans-serif; }
+    h1 { margin: .15em 0 .6em; font-size: clamp(1.25rem,4.4vw,2rem); line-height: 1.35; text-wrap: balance; }
+    video { display: block; width: 100%; aspect-ratio: 16/9; max-height: 74vh; background: #141a2c; border-radius: .65rem; }
+    p { margin: .8rem 0; }
+    b, a { color: #2244bf; }
+    nav { display: flex; flex-wrap: wrap; column-gap: 1.4rem; row-gap: .5rem; }
+    footer { margin-top: 1rem; padding-top: .85rem; font-size: .875rem; border-top: 1px solid #80808065; }
+    @media (prefers-color-scheme: dark) { body { background: #13192b; color: #fdfaec; } b, a { color: #87f4dd; } }
+  </style>
+</head>
+<body>
+  <main>
+    <b>ESP32-S3 × chibi-tts　／　開発版・60秒</b>
+    <h1>スタックチャンの返事が速くなるまで</h1>
+    <video controls playsinline preload="metadata" poster="media/stackchan-chibi-speed.jpg" aria-label="実機での会話と音声合成を高速化した6つの工夫。音声と日本語字幕付き">
+      <source src="media/stackchan-chibi-speed.mp4" type="video/mp4">
+    </video>
+    <p>「おなかがすいたんだね。ごはんにしよう。」<br>この2文を最後まで合成する時間が、<strong>293.92秒から4.10秒</strong>になりました。同じスタックチャンで7つの開発版を起動し、それぞれ最初の1回を測りました。</p>
+    <nav>
+      <a href="media/stackchan-chibi-speed.mp4" download>音付きMP4を保存</a>
+      <a href="chibi.html">実機の会話だけ見る（22秒）</a>
+      <a href="https://github.com/ochisamu/stackchan-offline-talk">GitHub</a>
+    </nav>
+  </main>
+  <footer>学習データ：<a href="https://amitaro.net/">あみたろの声素材工房</a>。本動画は実機の動作紹介用です。音声素材としての再利用はできません。</footer>
+</body>
+</html>
