@@ -18,4 +18,11 @@ constexpr bool shouldQueue(size_t queued, size_t ready, int64_t remainingUs, siz
     const size_t target = early || remainingUs <= 190000 ? 4096 : 6144;
     return ready - queued >= target || remainingUs < 155000;
 }
+
+// With both slots occupied, a slot may open during an attention pass
+// (~110 ms). Near that boundary, publish the five batches already in
+// hand before doing more work. The pump keeps polling touch and power.
+constexpr bool waitForSlot(size_t queued, size_t ready, int64_t remainingUs) {
+    return ready >= queued + 5 * 6 * 256 && remainingUs <= 285000;
+}
 } // namespace chibi_queue

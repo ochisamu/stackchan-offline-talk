@@ -370,7 +370,9 @@ class Worker {
     }
 };
 static Worker *worker;
-extern "C" void chibi_scatter4(int32_t *, const float *, const float *, const float *, int);
+extern "C" void chibi_project3(float *, const float *, const float *);
+extern "C" void chibi_store4(const int32_t *, const float *, const float *, const float *, int, float *);
+extern "C" void chibi_accumulate4(const int32_t *, const float *, const float *, const float *, int, float *);
 static bool beforePlayback;
 // The current utterance owns this handoff only while the acoustic stack
 // is running. Its pitch trajectory is complete by then.
@@ -563,7 +565,7 @@ static uint32_t gelu(const float *src, float *dst, int count) {
     }
     return peak;
 }
-static RowTransfer transfers;
+
 // While one bank is being quantized, drain the previous quantized
 // rows and fetch the next activations into the other bank.
 template<class T>
@@ -613,9 +615,9 @@ static bool streamGelu(const Vec &x, T *acts, float *factors, int n) {
 
 extern "C" void chibi_tap(float *, const float *, const float *);
 extern "C" void chibi_taps7(float *, const float *, const float *, const float *const *);
-extern "C" uint32_t chibi_sum192(float *, const float *);
-extern "C" uint32_t chibi_center192(float *, const float *);
-extern "C" void chibi_affine192(float *, const float *, const float *, const float *);
+extern "C" uint32_t chibi_copy_sum(float *, const float *, int);
+extern "C" uint32_t chibi_center(float *, const float *, int);
+extern "C" void chibi_affine(float *, const float *, const float *, const float *, int);
 
 struct SpeechRows {
     float scale[192], offset[192], taps[7][192], bias[192];
@@ -652,10 +654,10 @@ struct SpeechRows {
                 float *row = ring[next % 7];
                 const float *src = x.data() + next * 192;
                 if (((uintptr_t(src) | uintptr_t(scale)) & 15) == 0) {
-                    float mean = fromBits(chibi_sum192(row, src)) / 192;
-                    float var = fromBits(chibi_center192(row, &mean));
+                    float mean = fromBits(chibi_copy_sum(row, src, 48)) / 192;
+                    float var = fromBits(chibi_center(row, &mean, 48));
                     float inv = 1.f / sqrtf(var / 192 + 1e-5f);
-                    chibi_affine192(row, scale, offset, &inv);
+                    chibi_affine(row, scale, offset, &inv, 48);
                     continue;
                 }
                 memcpy(row, src, 192 * sizeof(float));
@@ -737,6 +739,10 @@ static bool project640(const Vec &x, const Tensor &w, const Vec &bias, Vec &resi
     };
     auto apply = [&](int j, float scale, const int32_t *products) {
         auto out = residual.data() + j * cols;
+        if (!((uintptr_t(out) | uintptr_t(bias.data())) & 15)) {
+            chibi_accumulate4(products, scales, bias.data(), &scale, cols / 4, out);
+            return;
+        }
 #pragma GCC unroll 4
         for (int i = 0; i < cols; ++i)
             out[i] += bias[i] + float(products[i]) * scales[i] * scale;
@@ -826,6 +832,9 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
         q3Codes.build(data[w.region] + w.offset);
     const auto table = tables[&w - tensors];
     const auto peaks = table.peak < 0 ? nullptr : peaksFlash + table.peak;
+    // The S16 kernel shifts each dot right by seven bits. Restore
+    // that exact power of two once per weight row, including fallback.
+    constexpr float restore = sizeof(T) == 1 ? 1.f : 128.f;
     auto decode = [&](int bank, int first, int lo, int hi) {
         if constexpr (sizeof(T) == 1) {
             if (table.weights >= 0) {
@@ -841,11 +850,11 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
             if (peaks) {
                 const float peak = peaks[first + i];
                 unpackWeights(w, first + i, peak, rows + (bank * cols + i) * w.width, q3Codes);
-                scales[bank][i] = peak * (1.f / limitFor<T>);
+                scales[bank][i] = peak * (1.f / limitFor<T>) * restore;
                 continue;
             }
             w.row(first + i, unpacked);
-            scales[bank][i] = quantize(unpacked, rows + (bank * cols + i) * w.width, w.width);
+            scales[bank][i] = quantize(unpacked, rows + (bank * cols + i) * w.width, w.width) * restore;
         }
     };
     auto dot = [&](int bank, const T *a, int count, int32_t *dst) {
@@ -858,9 +867,14 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
     auto store = [&](int bank, int j, int first, int count, const int32_t *dots) {
         auto out = (residual ? residual->data() : y.data()) + j * w.rows + first;
         auto b = bias.data() + first;
+        if (!(count & 3) && !((uintptr_t(out) | uintptr_t(b)) & 15)) {
+            auto apply = residual ? chibi_accumulate4 : chibi_store4;
+            apply(dots, scales[bank], b, factors + j, count / 4, out);
+            return;
+        }
         const float scale = factors[j];
         auto value = [&](int i) {
-            return b[i] + ((sizeof(T) == 1 ? 1.f : 128.f) * float(dots[i])) * scales[bank][i] * scale;
+            return b[i] + float(dots[i]) * scales[bank][i] * scale;
         };
         if (residual) {
 #pragma GCC unroll 4
@@ -913,8 +927,7 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
             // computes batch j, CPU1 scales j-1 in place and GDMA writes
             // j-2. Finish the transfer before CPU0 can reuse that bank.
             alignas(16) float cachedBias[128];
-            if constexpr (sizeof(T) == 1)
-                memcpy(cachedBias, bias.data() + first, count * sizeof(float));
+            memcpy(cachedBias, bias.data() + first, count * sizeof(float));
             stage(0, 0);
             worker->stages((n + chunk - 1) / chunk + 1, [&](int step, int lo, int hi) {
                 const int j = step * chunk, buf = step % 3;
@@ -929,14 +942,8 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
                     auto bank = base + ((buf + 2) % 3) * chunk * cols;
                     for (int r = 0; r < len; ++r) {
                         auto row = bank + r * cols;
-                        if constexpr (sizeof(T) == 1) {
-                            chibi_scatter4(row, scales[0], cachedBias, factors + prev + r, count / 4);
-                        } else {
-                            float scale = factors[prev + r];
-                            for (int k = 0; k < count; ++k)
-                                row[k] = bit_cast<int32_t>(bias[first + k] +
-                                    (128.f * float(row[k])) * scales[0][k] * scale);
-                        }
+                        chibi_store4(row, scales[0], cachedBias, factors + prev + r, count / 4,
+                                     reinterpret_cast<float *>(row));
                     }
                     if constexpr (sizeof(T) == 1) {
                         // While the preceding transfer is in flight, do a
@@ -965,26 +972,25 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
             }
         }
         stage(0, 0);
-        // The extra iteration drains the last bank. split() joins before
+        // The extra iteration drains the last bank. stages() joins before
         // each swap and its single-task fallback executes both branches.
-        for (int j = 0, buf = 0; j < n + batch; j += batch, buf ^= 1) {
-            worker->split(2, [&](int lo, int hi) {
-                if (lo == 0) {
-                    for (int r = 0; r < batch && j + r < n; ++r) {
-                        const T *a = resident ? acts + (j + r) * w.width
-                                              : inputs + (buf * batch + r) * w.width;
-                        dot(0, a, count, base + (buf * batch + r) * cols);
-                    }
+        worker->stages((n + batch - 1) / batch + 1, [&](int step, int lo, int hi) {
+            const int j = step * batch, buf = step & 1;
+            if (lo == 0) {
+                for (int r = 0; r < batch && j + r < n; ++r) {
+                    const T *a = resident ? acts + (j + r) * w.width
+                                          : inputs + (buf * batch + r) * w.width;
+                    dot(0, a, count, base + (buf * batch + r) * cols);
                 }
-                if (hi == 2)
-                    stage(buf ^ 1, j + batch);
-                if (hi == 2 && j >= batch) {
-                    const int prev = j - batch;
-                    for (int r = 0; r < batch && prev + r < n; ++r)
-                        store(0, prev + r, first, count, base + ((buf ^ 1) * batch + r) * cols);
-                }
-            });
-        }
+            }
+            if (hi == 2)
+                stage(buf ^ 1, j + batch);
+            if (hi == 2 && j >= batch) {
+                const int prev = j - batch;
+                for (int r = 0; r < batch && prev + r < n; ++r)
+                    store(0, prev + r, first, count, base + ((buf ^ 1) * batch + r) * cols);
+            }
+        });
     };
     int bank = 0;
     if (!end)
@@ -1065,6 +1071,24 @@ static Vec linear(const Vec &x, const string &name, int begin = 0, int end = 0,
     // Write consecutive outputs instead of revisiting 192 PSRAM cache lines
     // per frame. Keep the scalar accumulation order, including the bias.
     if (w.width == 3 && w.rows == 192 && !begin && !end && !residual && !activateInput) {
+        if (arena && !(uintptr_t(y.data()) & 15)) {
+            // Interleave bias and three columns for four outputs at
+            // a time. Both workers read this small table from SRAM.
+            auto table = static_cast<float *>(arena);
+            for (int i = 0; i < 192; ++i) {
+                float row[3];
+                w.row(i, row);
+                auto dst = table + (i / 4) * 16 + i % 4;
+                dst[0] = bias[i];
+                for (int k = 0; k < 3; ++k)
+                    dst[4 + 4 * k] = row[k];
+            }
+            worker->split(n, [&](int lo, int hi) {
+                for (int j = lo; j < hi; ++j)
+                    chibi_project3(y.data() + j * 192, x.data() + j * 3, table);
+            });
+            return y;
+        }
         float coeff[192][3];
         for (int i = 0; i < 192; ++i)
             w.row(i, coeff[i]);
@@ -1118,6 +1142,27 @@ static void norm(Vec &x, const string &name, const Vec *input = nullptr) {
     const auto &src = input ? *input : x;
     auto scale = tensor(name + ".weight");
     int d = scale.width;
+#ifdef ESP_PLATFORM
+    // Standalone normalization has no active projection banks. Reuse
+    // the first two rows of the arena for aligned, shared coefficients.
+    if (arena && d > 0 && d <= 256 && !(d & 3) && !(uintptr_t(src.data()) & 15)) {
+        auto weight = static_cast<float *>(arena);
+        auto bias = weight + d;
+        scale.row(0, weight);
+        tensor(name + ".bias").row(0, bias);
+        worker->split(x.size() / d, [&](int lo, int hi) {
+            alignas(16) float row[256];
+            for (int j = lo; j < hi; ++j) {
+                float mean = fromBits(chibi_copy_sum(row, src.data() + j * d, d / 4)) / d;
+                float variance = fromBits(chibi_center(row, &mean, d / 4));
+                float inv = 1.f / sqrtf(variance / d + 1e-5f);
+                chibi_affine(row, weight, bias, &inv, d / 4);
+                memcpy(x.data() + j * d, row, d * sizeof(float));
+            }
+        });
+        return;
+    }
+#endif
     Vec w(d), b(d);
     scale.row(0, w.data());
     tensor(name + ".bias").row(0, b.data());
@@ -1820,8 +1865,22 @@ static bool predict(const Input &in, Spectrum &spec, float speed, bool streaming
         return false;
     auto x = linear(pos, "tframe_position");
     speaker = embeddings("tframe_voices", {voice});
-    for (size_t i = 0; i < x.size(); ++i)
-        x[i] += hidden[owner[i / 192] * 192 + i % 192] + speaker[i % 192];
+    // Add the speaker once per phoneme. The duration predictor has
+    // finished with hidden, so the frame loop can reuse those rows.
+    for (size_t i = 0; i < hidden.size(); ++i)
+        hidden[i] += speaker[i % 192];
+    auto addVoice = [&](int lo, int hi) {
+        for (int j = lo; j < hi; ++j) {
+            const float *offset = hidden.data() + owner[j] * 192;
+            for (int k = 0; k < 192; ++k)
+                x[j * 192 + k] += offset[k];
+        }
+    };
+#ifdef ESP_PLATFORM
+    worker->split(owner.size(), addVoice);
+#else
+    addVoice(0, owner.size());
+#endif
     stack(x, "tprosody_stack", 2);
     if (checkpoint("CHIBI:prosody"))
         return false;

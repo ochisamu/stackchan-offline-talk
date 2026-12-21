@@ -45,7 +45,12 @@ static const char *load_model(ModelStorage *storage) {
         return "ERROR:LM_MODEL_MISSING_OR_INVALID\n";
     if (klm_kernel_selftest()) return "ERROR:LM_KERNEL\n";
     const size_t bytes = header[2];
-    void *blob = heap_caps_aligned_alloc(16, (bytes + 15) & ~15u, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#ifdef KLM_S3_PROJECT
+    const size_t alignment = 64;
+#else
+    const size_t alignment = 16;
+#endif
+    void *blob = heap_caps_aligned_alloc(alignment, (bytes + alignment - 1) & ~(alignment - 1), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     klm *model = blob && copy_model(p, blob, bytes) ? klm_open(blob, bytes) : NULL;
     if (!model) {
         free(blob);

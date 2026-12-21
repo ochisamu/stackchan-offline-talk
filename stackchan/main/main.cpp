@@ -566,8 +566,10 @@ struct ChibiPlayback {
                 screen::tick(speechLevel(pcm + at, std::min(ready - at, size_t(600))));
                 lastPaint = now;
             }
-            if (!last || queued == ready) return true;
-            vTaskDelay(pdMS_TO_TICKS(5));
+            if (queued == ready) return true;
+            if (!last && (slots < 2 || !chibi_queue::waitForSlot(queued, ready, remaining)))
+                return true;
+            vTaskDelay(pdMS_TO_TICKS(last ? 5 : 2));
         } while (true);
     }
 

@@ -61,7 +61,18 @@ chibi_dot16_tile:
 .L16end:
     retw.n
 .L16generic:
-    // The 256- and 640-channel rows are too large to fully unroll.
+    movi a8,256
+    bne a4,a8,.L16other
+    dotWide s16, 13, .L256end
+        rur.accx_0 a9
+        rur.accx_1 a10
+        src a9,a10,a9
+        s32i.n a9,a6,0
+        addi.n a6,a6,4
+.L256end:
+    retw.n
+.L16other:
+    // Larger rows are too large to fully unroll.
     // Consume four vectors up front and leave two for the final MACs.
     blti a4,64,.L16small
     srli a4,a4,4
@@ -588,11 +599,10 @@ chibi_rotate_pair48:
 // Copy one aligned speech row and sum in input order. Return the bits
 // through a2 to match the integer ABI used by chibi_peak.
     .align 4
-    .global chibi_sum192
-    .type chibi_sum192,@function
-chibi_sum192:
+    .global chibi_copy_sum
+    .type chibi_copy_sum,@function
+chibi_copy_sum:
     entry a1,16
-    movi.n a4,48
     const.s f4,0
     loopnez a4,.Lsum192End
         ee.ldf.128.ip f3,f2,f1,f0,a3,16
@@ -608,11 +618,10 @@ chibi_sum192:
 // Center the SRAM copy in place. The following pass consumes exactly
 // these rounded differences, without another subtraction.
     .align 4
-    .global chibi_center192
-    .type chibi_center192,@function
-chibi_center192:
+    .global chibi_center
+    .type chibi_center,@function
+chibi_center:
     entry a1,16
-    movi.n a4,48
     lsi f5,a3,0
     mov.n a6,a2
     const.s f4,0
@@ -633,11 +642,10 @@ chibi_center192:
 
 // row[i] = (centered[i] * inv) * scale[i] + offset[i]
     .align 4
-    .global chibi_affine192
-    .type chibi_affine192,@function
-chibi_affine192:
+    .global chibi_affine
+    .type chibi_affine,@function
+chibi_affine:
     entry a1,16
-    movi.n a6,48
     lsi f12,a5,0
     mov.n a7,a2
     loopnez a6,.LaffineEnd
@@ -812,15 +820,16 @@ chibi_gelu_pairs:
     mov.n a2,a6
     retw.n
 
-// Re-scale a four-column group of mixed acoustic dots in place.
-// a2 dots, a3 scales, a4 biases, a5 activation factor, a6 group count
+// Four consecutive dots. a2 input, a3 scales, a4 bias, a5 input
+// factor, a6 groups, a7 output (can alias input for GDMA staging).
+    .macro store4 name,residual
     .align 4
-    .global chibi_scatter4
-    .type chibi_scatter4,@function
-chibi_scatter4:
+    .global \name
+    .type \name,@function
+\name:
     entry a1,16
     lsi f12,a5,0
-    loopnez a6,.LscEnd
+    loopnez a6,.LscEnd\@
         l32i.n a8,a2,0
         l32i.n a9,a2,4
         l32i.n a10,a2,8
@@ -839,9 +848,20 @@ chibi_scatter4:
         madd.s f9,f1,f12
         madd.s f10,f2,f12
         madd.s f11,f3,f12
-        ee.stf.128.ip f11,f10,f9,f8,a2,16
-.LscEnd:
+        addi.n a2,a2,16
+        .if \residual
+        ee.ldf.128.ip f3,f2,f1,f0,a7,0
+        add.s f8,f0,f8
+        add.s f9,f1,f9
+        add.s f10,f2,f10
+        add.s f11,f3,f11
+        .endif
+        ee.stf.128.ip f11,f10,f9,f8,a7,16
+.LscEnd\@:
     retw.n
+    .endm
+    store4 chibi_store4,0
+    store4 chibi_accumulate4,1
 
 // Convert four aligned activations while keeping the FP32 factor in f4.
 // The quantizer bounds the magnitude before the signed stores.
@@ -1069,4 +1089,28 @@ chibi_taps7:
         .endr
         ee.stf.128.ip f11,f10,f9,f8,a2,16
 .Ltap7End:
+    retw.n
+
+// Three FP32 inputs to 192 outputs. Keep bias, then the three
+// multiply-adds in input order for each of the four channels.
+    .align 4
+    .global chibi_project3
+    .type chibi_project3,@function
+chibi_project3:
+    entry a1,16
+    lsi f12,a3,0
+    lsi f13,a3,4
+    lsi f14,a3,8
+    movi.n a5,48
+    loopnez a5,.Lproj3End
+        ee.ldf.128.ip f3,f2,f1,f0,a4,16
+        .irp input,f12,f13,f14
+        ee.ldf.128.ip f7,f6,f5,f4,a4,16
+        madd.s f0,f4,\input
+        madd.s f1,f5,\input
+        madd.s f2,f6,\input
+        madd.s f3,f7,\input
+        .endr
+        ee.stf.128.ip f3,f2,f1,f0,a2,16
+.Lproj3End:
     retw.n

@@ -33,7 +33,17 @@ _Static_assert(D==256 && H==8 && F==768, "unsupported BPE shape");
 #define T 128
 #endif
 #define HD (D/H)
-typedef struct { const int8_t *w; const float *scale; int rows,cols; } Matrix;
+#ifdef KLM_S3_PROJECT
+#include "lm_project.h"
+#endif
+typedef struct {
+    const int8_t *w;
+    const float *scale;
+    int rows,cols;
+#ifdef KLM_S3_PROJECT
+    int dma_ready;
+#endif
+} Matrix;
 typedef struct { const float *n1,*n2; Matrix qkv,o,up,down; } Block;
 struct klm {
     const uint32_t *chars;
@@ -103,6 +113,9 @@ static const float *floats(Reader *r,size_t n) {
 static Matrix matrix(Reader *r,int rows,int cols) {
     Matrix m={.w=take(r,(size_t)rows*cols),.scale=floats(r,rows),.rows=rows,.cols=cols};
     if(m.scale)for(int i=0;i<rows;i++)if(m.scale[i]<=0)r->bad=1;
+#ifdef KLM_S3_PROJECT
+    if (m.w) m.dma_ready = klm_prepare_s3(m.w, (size_t)rows * cols);
+#endif
     return m;
 }
 size_t klm_workspace_bytes(void) {return sizeof(klm)+(size_t)2*L*T*D*4;}
@@ -180,6 +193,14 @@ static void norm(float *out,const float *in,const float *w) {
 static float pack_row(int8_t *dst,const float *in,const Matrix *w) {
     float peak=1e-8f;for(int i=0;i<w->cols;i++)if(fabsf(in[i])>peak)peak=fabsf(in[i]);
     float inv=127/peak,scale=peak/127;
+#ifdef KLM_S3_PROJECT
+    // The activation peak bounds every rounded result to [-127,127].
+    // Use the same round-to-nearest instruction as the S3 voice kernel.
+    if (!((uintptr_t)in & 15) && !(w->cols & 3)) {
+        chibi_pack8(in, dst, w->cols / 4, &inv);
+        return scale;
+    }
+#endif
     for(int i=0;i<w->cols;i++) {
         int q=(int)lrintf(in[i]*inv);if(q>127)q=127;if(q< -127)q=-127;dst[i]=(int8_t)q;
     }
@@ -187,6 +208,10 @@ static float pack_row(int8_t *dst,const float *in,const Matrix *w) {
 }
 static void linear(klm *m,float *out,const float *in,const Matrix *w) {
     float scale=pack_row(m->quant,in,w);
+#ifdef KLM_S3_PROJECT
+    if (w->dma_ready && klm_project_s3(w->w, w->scale, w->rows, w->cols,
+                                       m->quant, F, &scale, 1, out)) return;
+#endif
     for(int o=0;o<w->rows;o++)out[o]=(float)dot(w->w+(size_t)o*w->cols,m->quant,w->cols)*scale*w->scale[o];
 }
 static void attend(klm *m,const float *query,const float *k,const float *v,int p,float *out) {
@@ -259,6 +284,10 @@ static void pack_input(Packed *b,int i,const float *src,const Matrix *w) {
     b->scale[i]=pack_row(b->q[i],src,w);
 }
 static void project_batch(const Packed *b,int n,const Matrix *w,float *out) {
+#ifdef KLM_S3_PROJECT
+    if (w->dma_ready && klm_project_s3(w->w, w->scale, w->rows, w->cols,
+                                       &b->q[0][0], F, b->scale, n, out)) return;
+#endif
     for(int o=0;o<w->rows;o++) {
         const int8_t *row=w->w+(size_t)o*w->cols;
         for(int i=0;i<n;i++)

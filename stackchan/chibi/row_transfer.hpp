@@ -9,7 +9,7 @@
 #include "hal/dma_types.h"
 
 namespace chibi {
-// The synthesis task is the only owner. Reuse the same pair of channels
+// LM and TTS run serially on the same task. Reuse the same pair of channels
 // across layers and utterances. Releasing and reclaiming them at each
 // layer interferes with the speaker's I2S setup on K151.
 class RowTransfer {
@@ -131,4 +131,5 @@ class RowTransfer {
     }
 };
 
+inline RowTransfer transfers;
 } // namespace chibi

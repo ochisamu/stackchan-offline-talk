@@ -34,5 +34,11 @@ int main() {
     assert(!shouldQueue(queued, queued + batch, 155000, total));
     assert(shouldQueue(queued, queued + 1, 300000, queued + 1));
     assert(!shouldQueue(queued, queued, -1, queued));
+    // There can still be two occupied slots just before attention starts.
+    assert(waitForSlot(11776, 78 * 256 - 512, 210000));
+    assert(waitForSlot(19456, 126 * 256 - 512, 262000));
+    assert(!waitForSlot(queued, queued + 4 * batch, 250000));
+    assert(!waitForSlot(queued, queued + 5 * batch, 285001));
+    assert(waitForSlot(queued, queued + 5 * batch, 285000));
     std::puts("Streaming queue thresholds OK");
 }
