@@ -42,7 +42,7 @@ float mel[100 * 40];
 std::string text;
 #ifdef STACKCHAN_MORA_BEAM
 MoraBeam beam;
-static_assert(sizeof(vocabulary)/sizeof(vocabulary[0]) <= 256);
+static_assert(sizeof(vocabulary)/sizeof(vocabulary[0]) == mora_prior::size);
 #else
 int previous;
 #endif

@@ -41,6 +41,8 @@ idf.py -C stackchan -B "$PWD/.cache/build" build
 
 ## ライセンスと音声クレジット
 
+このブランチで認識候補の採点に使う統計表は、[Google FLEURS](https://huggingface.co/datasets/google/fleurs) の日本語版を加工したものです。[出典と加工内容（CC BY 4.0）](licenses/FLEURS.md)
+
 オリジナルのソースコードはMIT、同梱するRalomiはApache-2.0、対話モデルv5と内蔵のBPE語彙はCC BY-SA 4.0です。v5の学習には山下紗苗ほかによるRealPersonaChat等を使用しました。ファームに含まれる第三者のライセンス本文と著作権表示は配布ZIPの `licenses/` に収録しています。[コードのライセンス](LICENSE)・[対話モデルの作者・学習元・加工内容](stackchan/training/SLM-LICENSE.md)・[Ralomi](https://huggingface.co/ayousanz/ralomi)
 
 スタックチャンの標準音声には、フリー素材キャラクター「つくよみちゃん」（© Rei Yumesaki）の音声データが使用されています（つくよみちゃんコーパス、CV：夢前黎）。この声を含む会話の録画・録音の公開、および出力音声から作った音声合成ソフトやその出力音声の公開はできません。[音声の利用条件](licenses/VOICE_TERMS.md)・[つくよみちゃんコーパス](https://tyc.rei-yumesaki.net/material/corpus/)

@@ -16,6 +16,9 @@ namespace {
 
 constexpr int kBinsHalf = kFft / 2 + 1;
 float g_window[kWindow];
+// Radix-2 FFT output is bit-reversed. Only the non-negative frequencies
+// feed the filters, so gather those bins instead of permuting all 512.
+uint16_t g_bin_offset[kBinsHalf];
 // Sparse triangular filters: first non-zero FFT bin and its weights per mel bin.
 int g_filter_start[kMelBins];
 int g_filter_length[kMelBins];
@@ -67,6 +70,13 @@ void features_init()
             }
         }
     }
+    static_assert((kFft & (kFft - 1)) == 0);
+    for (int k = 0; k < kBinsHalf; ++k) {
+        unsigned reversed = 0;
+        for (int bit = 1; bit < kFft; bit <<= 1)
+            reversed = 2 * reversed + ((k & bit) != 0);
+        g_bin_offset[k] = 2 * reversed;
+    }
     dsps_fft2r_init_fc32(nullptr, kFft);
     g_ready = true;
 }
@@ -77,14 +87,20 @@ void log_mel(const float *pcm, int samples, float *features)
     float power[kBinsHalf];
     for (int f = 0; f < frames; ++f) {
         const float *frame = pcm + f * kHop;
-        for (int n = 0; n < kFft; ++n) {
-            g_fft[2 * n] = n < kWindow ? frame[n] * g_window[n] : 0.0f;
+        // Early speech may have exact zero padding before the mic starts.
+        if (frame[0] == 0.f && std::all_of(frame, frame + kWindow, [](float v) { return v == 0.f; })) {
+            std::fill_n(features + f * kMelBins, kMelBins, std::log(1e-10f));
+            continue;
+        }
+        for (int n = 0; n < kWindow; ++n) {
+            g_fft[2 * n] = frame[n] * g_window[n];
             g_fft[2 * n + 1] = 0.0f;
         }
+        std::fill(g_fft + 2 * kWindow, g_fft + 2 * kFft, 0.f);
         dsps_fft2r_fc32(g_fft, kFft);
-        dsps_bit_rev_fc32(g_fft, kFft);
         for (int k = 0; k < kBinsHalf; ++k) {
-            power[k] = g_fft[2 * k] * g_fft[2 * k] + g_fft[2 * k + 1] * g_fft[2 * k + 1];
+            const auto j = g_bin_offset[k];
+            power[k] = g_fft[j] * g_fft[j] + g_fft[j + 1] * g_fft[j + 1];
         }
         float *out = features + f * kMelBins;
         for (int m = 0; m < kMelBins; ++m) {

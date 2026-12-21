@@ -1,4 +1,5 @@
 #pragma once
+#include "mora_prior.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -19,18 +20,23 @@ class MoraBeam {
         float blank, voice;
         float score() const { return blank + voice; }
     };
-    std::array<Path, width> paths, next;
+    std::array<Path, width> buffers[2];
+    int current = 0;
     int active = 0;
 
   public:
     void reset() {
+        current = 0;
+        auto &paths = buffers[current];
         active = 1;
         paths[0].ids.clear();
         paths[0].blank = 1;
         paths[0].voice = 0;
     }
-    const std::string &best() const { return paths[0].ids; }
+    const std::string &best() const { return buffers[current][0].ids; }
     void step(const int16_t *row, int count, float scale) {
+        auto &paths = buffers[current];
+        auto &next = buffers[1 - current];
         // Keep the five strongest non-blank emissions and always score blank.
         int ids[choices] = {}, used = 0;
         for (int i = 2; i < count; ++i) {
@@ -56,6 +62,7 @@ class MoraBeam {
             candidates[i] = {i, 0, (paths[i].blank + paths[i].voice) * blank, 0};
         for (int i = 0; i < active; ++i) {
             const auto &p = paths[i];
+            const int prev = p.ids.size() < 2 ? 0 : static_cast<unsigned char>(p.ids[p.ids.size() - 2]);
             int last = p.ids.empty() ? 0 : static_cast<unsigned char>(p.ids.back());
             for (int k = 0; k < used; ++k) {
                 int id = ids[k];
@@ -66,7 +73,9 @@ class MoraBeam {
                 }
                 if (mass * prob[k] < 1e-9f)
                     continue;
-                constexpr float emissionBonus = 1.16183424f; // exp(0.15)
+                // Score only an extension, never a blank or a held CTC token.
+                const float emissionBonus = count == mora_prior::size
+                    ? mora_prior::bonus(prev, last, id) : 1.16183424f;
                 float addition = mass * prob[k] * emissionBonus;
                 // An extension may coincide with an existing, unextended prefix.
                 int j = 0;
@@ -96,7 +105,7 @@ class MoraBeam {
             p.blank = c.blank / normalizer;
             p.voice = c.voice / normalizer;
         }
-        paths.swap(next);
+        current = 1 - current;
         active = keep;
     }
 };
