@@ -7,6 +7,7 @@
 #include "features.h"
 #ifdef STACKCHAN_MORA_BEAM
 #include "mora_beam.hpp"
+#include "stream_plan.hpp"
 #endif
 #include "dl_model_base.hpp"
 #include "esp_timer.h"
@@ -33,6 +34,7 @@ std::unique_ptr<dl::Model> model;
 std::vector<State> states;
 dl::TensorBase *features, *logits;
 #ifdef STACKCHAN_MORA_BEAM
+std::unique_ptr<ralomi::StreamPlan> plan;
 float *mel = nullptr;
 #else
 float mel[100 * 40];
@@ -74,6 +76,9 @@ template<typename T> bool decode(int steps) {
 extern "C" void ralomi_close(void) {
     states.clear();
     states.shrink_to_fit();
+#ifdef STACKCHAN_MORA_BEAM
+    plan.reset();
+#endif
     model.reset();
     features = logits = nullptr;
 #ifdef STACKCHAN_MORA_BEAM
@@ -135,29 +140,44 @@ extern "C" bool ralomi_open(void) {
     text.clear();
 #ifdef STACKCHAN_MORA_BEAM
     beam.reset();
+    plan = std::make_unique<ralomi::StreamPlan>();
+    if (!plan->prepare(*model)) plan.reset(); // Stock ESP-DL if SRAM is fragmented.
 #else
     previous = -1;
 #endif
     elapsed = 0;
     return true;
 }
-extern "C" bool ralomi_feed(const float *pcm, int samples) {
+static bool feed(const float *pcm, int samples, bool final) {
     if (!model || !pcm) return false;
     const int frames = ralomi::frame_count(samples);
     if (frames < 1 || frames > 100) return false;
+    if (final && frames < 4) return true; // No complete CTC step.
     ralomi::log_mel(pcm, samples, mel);
     quantize<int16_t>(frames);
     for (auto &s : states)
         std::memcpy(s.input->get_element_ptr(), s.saved.data(), s.saved.size());
     const int64_t start = esp_timer_get_time();
+#ifdef STACKCHAN_MORA_BEAM
+    // The encoder is causal. Only the final chunk can discard padded rows:
+    // earlier chunks must compute the complete next_state for the next feed.
+    if (plan) plan->run(*model, final ? frames / 4 : 25);
+    else model->run();
+#else
     model->run();
+#endif
     elapsed += esp_timer_get_time() - start;
     const bool ok = decode<int16_t>(frames / 4);
-    // Read outputs before touching inputs: the ESP-DL planner aliases tensors.
-    for (auto &s : states)
-        std::memcpy(s.saved.data(), s.output->get_element_ptr(), s.saved.size());
+    if (!final) {
+        // Read outputs before touching inputs: the ESP-DL planner aliases tensors.
+        for (auto &s : states)
+            std::memcpy(s.saved.data(), s.output->get_element_ptr(), s.saved.size());
+    }
     vTaskDelay(1); // Long serial test clips must also let the idle task run.
     return ok;
+}
+extern "C" bool ralomi_feed(const float *pcm, int samples) {
+    return feed(pcm, samples, false);
 }
 extern "C" bool ralomi_finish(char *out, size_t capacity, long long *run_us) {
     if (run_us) *run_us = elapsed;
@@ -194,7 +214,7 @@ extern "C" bool ralomi_decode_open(const float *pcm, int samples, char *out, siz
     int total = ralomi::frame_count(samples);
     for (int frame = 0; frame < total && ok; frame += 100) {
         int count = std::min(100, total - frame);
-        ok = ralomi_feed(pcm + frame * 160, (count - 1) * 160 + 400);
+        ok = feed(pcm + frame * 160, (count - 1) * 160 + 400, frame + count == total);
         if (keep_going && !keep_going(context)) return false;
     }
     return ok && ralomi_finish(out, capacity, nullptr);
