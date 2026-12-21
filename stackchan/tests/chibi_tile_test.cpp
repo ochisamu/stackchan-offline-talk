@@ -6,6 +6,23 @@
 
 template <class T> int check() {
     int cases = 0;
+    // Cover partial batches, the empty drain, and the sequential fallback.
+    for (int length = 0; length <= chibi::scatterRows(24); ++length) {
+        for (int step : {0, 1, 2, 3}) {
+            auto a = chibi::scatterRange<T>(length, step, true, 0, 1);
+            auto b = chibi::scatterRange<T>(length, step, true, 1, 2);
+            auto solo = chibi::scatterRange<T>(length, step, true, 0, 2);
+            assert(a.first == 0 && a.last >= 0 && a.last <= length);
+            assert(a.last == b.first && b.last == length);
+            assert(solo.first == 0 && solo.last == length);
+            auto staged = chibi::scatterRange<T>(length, step, false, 0, 1);
+            auto helper = chibi::scatterRange<T>(length, step, false, 1, 2);
+            assert(staged.first == 0 && staged.last == length);
+            assert(helper.first == helper.last);
+            if (!step) assert(a.last == length / 2);
+            if (step && sizeof(T) == 1) assert(b.first == b.last);
+        }
+    }
     for (int kb : {24, 32, 48, 56, 64, 72, 80, 96, 104, 112, 128, 144}) {
         const int bytes = kb * 1024;
         const int chunk = chibi::activationRows<T>(bytes);

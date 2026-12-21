@@ -3,24 +3,11 @@
 // Each dot product fits ACCX since 1024 * 16000^2 < 2^39.
     .section .iram1,"ax"
 // For wide projections, the first four 128-bit vectors stay
-// in registers across output rows. Stream the remaining pairs, with the
-// final two MACs deliberately issuing no load past the end of the row.
-// For 192 inputs unroll all middle pairs and loop over output rows.
+// in registers across output rows. The penultimate and final MACs
+// also load the next row except at the end of the tile.
+// Unroll the middle pairs for 192 inputs and 256 signed halfwords.
 // With repeats=0, a4 counts middle pairs for the hardware loop instead.
-    .macro dotWide kind, repeats, last
-    ee.vld.128.ip q0,a2,16
-    ee.vld.128.ip q1,a2,16
-    ee.vld.128.ip q2,a2,16
-    ee.vld.128.ip q3,a2,16
-    .if \repeats
-    loopnez a5,\last
-    .else
-\last:
-    .endif
-        mov.n a8,a2
-        ee.zero.accx
-        ee.vld.128.ip q4,a3,16
-        ee.vld.128.ip q5,a3,16
+    .macro wideBody kind, repeats
         ee.vmulas.\kind\().accx.ld.ip q4,a3,16,q0,q4
         ee.vmulas.\kind\().accx.ld.ip q5,a3,16,q1,q5
         ee.vmulas.\kind\().accx.ld.ip q4,a3,16,q2,q4
@@ -40,8 +27,53 @@
         ee.vld.128.ip q7,a8,16
         .endr
 .Ltail\@:
-        ee.vmulas.\kind\().accx q6,q4
-        ee.vmulas.\kind\().accx q7,q5
+    .endm
+
+    .macro finishDot kind
+        .ifc \kind,s16
+            rur.accx_0 a9
+            rur.accx_1 a10
+            src a9,a10,a9
+        .else
+            ee.srs.accx a9,a7,0
+        .endif
+        s32i.n a9,a6,0
+        addi.n a6,a6,4
+    .endm
+
+    .macro dotWide kind, repeats
+    ee.vld.128.ip q0,a2,16
+    ee.vld.128.ip q1,a2,16
+    ee.vld.128.ip q2,a2,16
+    ee.vld.128.ip q3,a2,16
+    ee.vld.128.ip q4,a3,16
+    ee.vld.128.ip q5,a3,16
+    addi.n a5,a5,-1
+    .if \repeats
+        loopnez a5,.Lfinal\@
+    .else
+        beqz a5,.Lfinal\@
+.Lmore\@:
+    .endif
+        mov.n a8,a2
+        ee.zero.accx
+        wideBody \kind,\repeats
+        ee.vmulas.\kind\().accx.ld.ip q4,a3,16,q6,q4
+        ee.vmulas.\kind\().accx.ld.ip q5,a3,16,q7,q5
+        finishDot \kind
+    .ifeq \repeats
+        addi.n a5,a5,-1
+        bnez a5,.Lmore\@
+    .endif
+.Lfinal\@:
+    // Peel the final row to avoid any load beyond the weight bank.
+    mov.n a8,a2
+    ee.zero.accx
+    wideBody \kind,\repeats
+    ee.vmulas.\kind\().accx q6,q4
+    ee.vmulas.\kind\().accx q7,q5
+    finishDot \kind
+    retw.n
     .endm
 
     .align 4
@@ -49,43 +81,24 @@
     .type chibi_dot16_tile,@function
 chibi_dot16_tile:
     entry a1,16
+    bgei a5,1,.L16start
+    retw.n
+.L16start:
     ssai 7
     movi a8,192
     bne a4,a8,.L16generic
-    dotWide s16, 9, .L16end
-        rur.accx_0 a9
-        rur.accx_1 a10
-        src a9,a10,a9
-        s32i.n a9,a6,0
-        addi.n a6,a6,4
-.L16end:
-    retw.n
+    dotWide s16, 9
 .L16generic:
     movi a8,256
     bne a4,a8,.L16other
-    dotWide s16, 13, .L256end
-        rur.accx_0 a9
-        rur.accx_1 a10
-        src a9,a10,a9
-        s32i.n a9,a6,0
-        addi.n a6,a6,4
-.L256end:
-    retw.n
+    dotWide s16, 13
 .L16other:
     // Larger rows are too large to fully unroll.
     // Consume four vectors up front and leave two for the final MACs.
     blti a4,64,.L16small
     srli a4,a4,4
     addi.n a4,a4,-3
-    dotWide s16, 0, .L16wide
-        rur.accx_0 a9
-        rur.accx_1 a10
-        src a9,a10,a9
-        s32i.n a9,a6,0
-        addi.n a6,a6,4
-        addi.n a5,a5,-1
-        bnez a5,.L16wide
-    retw.n
+    dotWide s16, 0
 .L16small:
     srli a4,a4,4
     addi a4,a4,-1
@@ -325,26 +338,18 @@ chibi_block8_tile:
     .type chibi_dot8_tile,@function
 chibi_dot8_tile:
     entry a1,16
+    bgei a5,1,.L8start
+    retw.n
+.L8start:
     movi.n a7,0
     movi a8,192
     bne a4,a8,.L8generic
-    dotWide s8, 3, .L8end
-        ee.srs.accx a9,a7,0
-        s32i.n a9,a6,0
-        addi.n a6,a6,4
-.L8end:
-    retw.n
+    dotWide s8, 3
 .L8generic:
     blti a4,128,.L8small
     srli a4,a4,5
     addi.n a4,a4,-3
-    dotWide s8, 0, .L8wide
-        ee.srs.accx a9,a7,0
-        s32i.n a9,a6,0
-        addi.n a6,a6,4
-        addi.n a5,a5,-1
-        bnez a5,.L8wide
-    retw.n
+    dotWide s8, 0
 .L8small:
     srli a4,a4,5
     addi.n a4,a4,-1
@@ -412,6 +417,36 @@ chibi_rotate48:
         madd.s f11,f2,f7
         ee.stf.128.ip f11,f10,f9,f8,a2,16
 .LrotEnd:
+    retw.n
+
+// Absolute maximum for quantization. For non-negative IEEE floats the
+// unsigned bit order matches float order. Drop the sign by doubling and
+// restore the exponent position only once after the entire reduction.
+// a2: floats (word aligned), a3: groups of 8, a4: lower bound bits.
+    .align 4
+    .global chibi_abs_peak
+    .type chibi_abs_peak,@function
+chibi_abs_peak:
+    entry a1,16
+    add.n a4,a4,a4
+    loopnez a3,.LabsEnd
+        .irp off,0,16
+        l32i.n a8,a2,\off
+        l32i.n a9,a2,\off+4
+        l32i.n a10,a2,\off+8
+        l32i.n a11,a2,\off+12
+        add.n a8,a8,a8
+        add.n a9,a9,a9
+        add.n a10,a10,a10
+        add.n a11,a11,a11
+        maxu a8,a8,a9
+        maxu a10,a10,a11
+        maxu a4,a4,a8
+        maxu a4,a4,a10
+        .endr
+        addi a2,a2,32
+.LabsEnd:
+    srli a2,a4,1
     retw.n
 
 // Maximum of an aligned, unpadded prefix of the attention scores.

@@ -66,6 +66,10 @@ def run(port, cmd, expected, min_lead_ms=1):
     path = "unknown"
     while time.monotonic() < deadline:
         msg = port.readline().strip()
+        # A panic resets the board before it can emit CHIBI:done. Report
+        # the failing utterance and exception instead of a 35-second timeout.
+        if msg.startswith((b"Guru Meditation Error:", b"Backtrace:", b"abort() was called", b"assert failed:")):
+            raise RuntimeError(f"{cmd}: {msg.decode('utf-8', errors='replace')}")
         if msg.startswith((b"ERROR:", b"SPEAKER:queue_empty", b"CHIBI:stopped")):
             raise RuntimeError(msg)
         if msg in (b"CHIBI:acoustic_stream", b"CHIBI:acoustic"):

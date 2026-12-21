@@ -14,6 +14,7 @@
 #include <vector>
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
+extern "C" uint32_t chibi_abs_peak(const float *, int, uint32_t);
 extern "C" uint32_t chibi_peak(const float *, int);
 extern "C" void chibi_rotate48(float *, const float *, const float *);
 extern "C" void chibi_softmax(float *, int, float *, const float *);
@@ -397,12 +398,10 @@ template <class T> constexpr float limitFor = sizeof(T) == 1 ? 127.f : 16000.f;
 extern "C" void chibi_pack8(const float *, int8_t *, int, const float *);
 extern "C" void chibi_pack16(const float *, int16_t *, int, const float *);
 template <class T> static float quantize(const float *a, T *out, int width, uint32_t largest = 0) {
-    // For finite values, clearing the sign bit makes integer order match
-    // magnitude order. This avoids a floating-point branch for each sample.
+    // Tile widths are multiples of 32. Keep a scalar tail for other callers.
     if (!largest) {
-        largest = bit_cast<uint32_t>(1e-10f);
-#pragma GCC unroll 4
-        for (int k = 0; k < width; k++)
+        largest = chibi_abs_peak(a, width / 8, bit_cast<uint32_t>(1e-10f));
+        for (int k = width & ~7; k < width; ++k)
             largest = max(largest, bit_cast<uint32_t>(a[k]) & 0x7fffffffu);
     }
     const float peak = fromBits(largest);
@@ -923,18 +922,19 @@ static void tile(const Vec &x, const Tensor &w, const Vec &bias, Vec &y, int n, 
                        min(chunk, n - j) * w.width * sizeof(T));
         };
         if (scatter) {
-            // Split the two dot banks into three smaller banks. CPU0
-            // computes batch j, CPU1 scales j-1 in place and GDMA writes
-            // j-2. Finish the transfer before CPU0 can reuse that bank.
+            // Split two dot banks into three smaller banks. Compute batch
+            // j while CPU1 scales j-1 in place and GDMA writes j-2.
+            // Finish the transfer before either core can reuse that bank.
             alignas(16) float cachedBias[128];
             memcpy(cachedBias, bias.data() + first, count * sizeof(float));
             stage(0, 0);
             worker->stages((n + chunk - 1) / chunk + 1, [&](int step, int lo, int hi) {
                 const int j = step * chunk, buf = step % 3;
-                if (lo == 0)
-                    for (int r = 0; r < chunk && j + r < n; ++r)
-                        dot(0, resident ? acts + (j + r) * w.width : inputs + (buf * chunk + r) * w.width,
-                            count, base + (buf * chunk + r) * cols);
+                const int length = clamp(n - j, 0, chunk);
+                const auto range = scatterRange<T>(length, step, resident, lo, hi);
+                for (int r = range.first; r < range.last; ++r)
+                    dot(0, resident ? acts + (j + r) * w.width : inputs + (buf * chunk + r) * w.width,
+                        count, base + (buf * chunk + r) * cols);
                 if (hi == 2)
                     stage((buf + 1) % 3, j + chunk);
                 if (hi == 2 && j >= chunk) {

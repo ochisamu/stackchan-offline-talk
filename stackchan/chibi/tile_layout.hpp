@@ -12,6 +12,19 @@ template<class T> constexpr int activationRows(std::size_t bytes) {
 }
 constexpr int scatterRows(int batch) { return 2 * batch / 3; }
 
+// At startup both cores are free. Subsequently CPU1 scales the prior
+// batch and submits it to GDMA. Only the slower S16 products leave
+// enough time for it to help with more rows. A single worker gets [0,2).
+struct ScatterRange { int first, last; };
+template<class T> constexpr ScatterRange scatterRange(int length, int step, bool resident, int lo, int hi) {
+    // For staged inputs CPU1 must refill the other bank. Keep the
+    // original single-core dot loop in that case, even during priming.
+    if (!resident) return {0, lo ? 0 : length};
+    const int extra = sizeof(T) == 2 ? 2 * length / 5 : 0;
+    const int cut = step == 0 ? length / 2 : length - extra;
+    return {lo ? cut : 0, hi == 2 ? length : cut};
+}
+
 // The mixed acoustic projection can keep all weights and both input
 // banks in SRAM. One deferred dot row per bank, plus a local dot row.
 struct alignas(16) Project640Scratch {
