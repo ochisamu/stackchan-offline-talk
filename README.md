@@ -8,9 +8,9 @@
 
 ## v0.4.0 で返事が速くなりました
 
-[![スタックチャンの返事。発話終了の判定から再生キューまで平均0.938秒。クリックで再生](media/stackchan-k151-094.jpg)](https://ochisamu.github.io/stackchan-offline-talk/quick.html)
+[![スタックチャンの返事。蒸留から1秒切りまでの高速化を動画で見る](media/stackchan-distill-094.jpg)](https://ochisamu.github.io/stackchan-offline-talk/quick.html)
 
-[▶ 高速化の過程と実機で合成した mio の声（36秒）](https://ochisamu.github.io/stackchan-offline-talk/quick.html) ｜ [MP4](media/stackchan-k151-094.mp4) ｜ [ファーム v0.4.0](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.4.0)
+[▶ chibi-tts の蒸留から1秒切りまで。実機で合成した mio の声付き（55秒）](https://ochisamu.github.io/stackchan-offline-talk/quick.html) ｜ [MP4](media/stackchan-distill-094.mp4) ｜ [ファーム v0.4.0](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.4.0)
 
 「今日は疲れました」と聞くと「おつかれさま。少し休もうね」。K151 に同じテスト音声を流したところ、**発話終了の判定から、返事の音声が再生キューに入るまで平均 938 ms**（5回、932〜948 ms）でした。話し終わりを確かめる無音区間（640 ms）とスピーカーの出力遅延は含みません。
 
