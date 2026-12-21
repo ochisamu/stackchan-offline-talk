@@ -1854,7 +1854,11 @@ static bool readText(const string &text, Input &out, const char *caption, size_t
         if (end < int(ids.size())) {
             bool pause = best(boundary, end - 1, 3) == 2;
             out.push(pause ? 5 : 3);
-            if (pause && cut && size_t(end) == boundaryMora)
+            // The first part must finish before it plays. Avoid repeating
+            // setup work for tiny tails, or waiting on an oversized part.
+            if (pause && cut && size_t(end) == boundaryMora &&
+                boundaryMora >= 3 && boundaryMora <= 8 && ids.size() >= 10 &&
+                ids.size() - boundaryMora >= 5 && ids.size() - boundaryMora <= 10)
                 *cut = out.ids.size();
             label += pause ? "_" : "/";
         }
@@ -1927,7 +1931,7 @@ struct Spectrum {
     AcousticTail pending;
     int lead, trail;
 };
-static bool predict(const Input &in, Spectrum &spec, float speed, bool streaming) {
+static bool predict(const Input &in, Spectrum &spec, float speed, bool streaming, SentenceTail *tail) {
     const int voice = kohakuVoice;
     auto hidden = embeddings("ttokens", in.ids);
     add(hidden, embeddings("tstress", in.pitch));
@@ -1959,6 +1963,7 @@ static bool predict(const Input &in, Spectrum &spec, float speed, bool streaming
             pos.insert(pos.end(), {t, 1 - t, log1pf(float(n)) * .25f});
         }
     }
+    if (tail) tail->frames = int(owner.size());
     string info = "CHIBI_FRAMES:" + to_string(owner.size());
     if (checkpoint(info.c_str()))
         return false;
@@ -2003,10 +2008,14 @@ static bool predict(const Input &in, Spectrum &spec, float speed, bool streaming
         sourceJob = &spec.source;
     }
 #endif
-    stack(x, "tacoustic_stack", 5, nullptr, split ? &spec.pending : nullptr);
+    // The prefix is held until complete. Project its final acoustic layer
+    // once, keeping the same six-frame waveform and gain schedule.
+    const bool held = tail && !tail->ids.empty();
+    stack(x, "tacoustic_stack", 5, nullptr, split && !held ? &spec.pending : nullptr);
 #ifdef ESP_PLATFORM
     sourceJob = nullptr;
 #endif
+    if (tail) tail->acousticReady = true;
     if (checkpoint(spec.pending.x.empty() ? "CHIBI:acoustic" : "CHIBI:acoustic_stream"))
         return false;
     if (!spec.pending.x.empty()) {
@@ -2410,6 +2419,7 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     if (tail && !tail->ids.empty()) {
         if (tail->ids.size() != tail->pitch.size()) return false;
         input = std::move(*tail);
+        *tail = {};
     } else {
         size_t cut = 0;
         if (!readText(text, input, caption, tail ? &cut : nullptr))
@@ -2427,7 +2437,7 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     }
     Band harmonic, hiss;
     Spectrum spec;
-    if (!predict(input, spec, speed, stream != nullptr))
+    if (!predict(input, spec, speed, stream != nullptr, tail))
         return false;
 #ifdef ESP_PLATFORM
     harmonic.src = std::move(spec.source.samples);

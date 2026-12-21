@@ -237,12 +237,18 @@ void speakSano(const char *reading, const char *display) {
 
 void tryChibi(const char *text,bool exportAudio=false,bool silent=false,const char *display=nullptr,
               int delayMs = -2, float testSpeed = 0.f);
-static int testPaceMode = 0;
+enum class PaceTest { Off, Whole, Auto };
+static PaceTest testPaceMode = PaceTest::Off;
+static bool splitReplies = true; // Temporary USB override, not stored in NVS.
+constexpr int wholeReply = -2, autoReply = -3;
 void speak(const char *reading,const char *display) {
     // Time both engines from receipt of the complete reply, including LCD updates.
     voiceStart = esp_timer_get_time();
-    if (useChibi) tryChibi(reading, testPaceMode != 0, false, display ? display : reading, testPaceMode == 2 ? -3 : -2);
-    else speakSano(reading, display);
+    if (useChibi) {
+        const bool split = testPaceMode == PaceTest::Auto || (testPaceMode == PaceTest::Off && splitReplies);
+        tryChibi(reading, testPaceMode != PaceTest::Off, false, display ? display : reading,
+                 split ? autoReply : wholeReply);
+    } else speakSano(reading, display);
 }
 
 void onInference() {
@@ -584,16 +590,16 @@ struct ChibiPlayback {
     }
 };
 
-// USB experiment only. Never synthesize two utterances concurrently: the
+// Never synthesize two utterances concurrently: the
 // chibi worker, mapping and SRAM arena are shared. Hold the first PCM until
 // a checkpoint in the second pass, without sleeping the inference task.
-struct SentenceTrial {
-    explicit SentenceTrial(ChibiPlayback &output) : play(output) {}
+struct SentencePlayback {
+    explicit SentencePlayback(ChibiPlayback &output) : play(output) {}
     ChibiPlayback &play;
     size_t prefix = 0;
     int64_t releaseAt = 0;
     bool joined = false;
-    static inline SentenceTrial *active = nullptr;
+    static inline SentencePlayback *active = nullptr;
 
     bool release() {
         if (play.queued || !prefix) return true;
@@ -604,9 +610,9 @@ struct SentenceTrial {
     int64_t startSecond = 0;
     bool automatic = false;
     static bool defer(void *arg, size_t ready, size_t total) {
-        auto &trial = *static_cast<SentenceTrial *>(arg);
-        if (trial.automatic && trial.tail.ids.empty())
-            return ChibiPlayback::push(&trial.play, ready, total);
+        auto &pair = *static_cast<SentencePlayback *>(arg);
+        if (pair.automatic && pair.tail.ids.empty())
+            return ChibiPlayback::push(&pair.play, ready, total);
         return true;
     }
 
@@ -621,14 +627,20 @@ struct SentenceTrial {
             prefix -= remove & ~size_t(15);
         }
     }
-    void schedule(const char *stage) {
-        if (!automatic || !stage || std::strncmp(stage, "CHIBI_FRAMES:", 13)) return;
-        const int frames = std::atoi(stage + 13);
+    void schedule() {
+        if (!automatic || releaseAt != INT64_MAX || !tail.frames) return;
+        const int frames = tail.frames;
         const int64_t now = esp_timer_get_time();
         // Calibrated after the duration predictor on K151, mixed kernel.
-        // Outside the measured lengths, avoid guessing: wait until the
-        // next sentence has its first packet. Only USB tests opt in.
-        if (frames < 100 || frames > 230 || std::strcmp(chibi::kernelName(), "mixed") != 0) return;
+        // Outside the measured lengths, wait for the acoustic model
+        // or the first packet instead of extrapolating the delay.
+        if (frames < 100 || frames > 230) {
+            // After the main acoustic pass, a long prefix
+            // can cover the much smaller initial waveform pass.
+            if (tail.acousticReady && prefix >= chibi::sampleRate)
+                releaseAt = now;
+            return;
+        }
         const int64_t remaining = frames * 7200LL + std::max(0, 135 - frames) * 2500LL
                                 + std::max(0, frames - 190) * 1300LL;
         releaseAt = now + remaining + 170000 - int64_t(prefix) * 1000000 / chibi::sampleRate;
@@ -639,23 +651,31 @@ struct SentenceTrial {
     }
 
     static bool append(void *arg, size_t ready, size_t total) {
-        auto &trial = *static_cast<SentenceTrial *>(arg);
-        auto &play = trial.play;
-        if (ready != total && ready < chibi_queue::initialSamples) return true;
-        if (!trial.release()) return false;
-        if (!trial.joined) {
+        auto &pair = *static_cast<SentencePlayback *>(arg);
+        auto &play = pair.play;
+        if (ready != total && ready < chibi_queue::initialSamples) {
+            // A whole prefix occupies one of the two slots. If it is
+            // about to finish, hand off 22 frames now instead of waiting
+            // for the normal 28. Preserve the prebuffer for all other cases.
+            const int64_t left = play.playAt + int64_t(pair.prefix) * 1000000 / chibi::sampleRate
+                               - esp_timer_get_time();
+            if (!pair.automatic || !play.queued || ready < 22 * 256 || left > 185000)
+                return true;
+        }
+        if (!pair.release()) return false;
+        if (!pair.joined) {
             const int64_t now = esp_timer_get_time();
-            const int64_t lead = play.playAt + int64_t(trial.prefix) * 1000000 / chibi::sampleRate - now;
+            const int64_t lead = play.playAt + int64_t(pair.prefix) * 1000000 / chibi::sampleRate - now;
             char line[96];
             std::snprintf(line, sizeof line, "JOIN:prefix=%u lead_us=%lld slots=%u\n",
-                unsigned(trial.prefix), (long long)lead, unsigned(M5.Speaker.isPlaying(0)));
+                unsigned(pair.prefix), (long long)lead, unsigned(M5.Speaker.isPlaying(0)));
             logText(line);
             // Recover the playback clock after a late join. Leave the
             // negative lead in the log, including the actual slot count.
             if (lead < 0) play.playAt -= lead;
-            trial.joined = true;
+            pair.joined = true;
         }
-        return ChibiPlayback::push(&play, trial.prefix + ready, trial.prefix + total);
+        return ChibiPlayback::push(&play, pair.prefix + ready, pair.prefix + total);
     }
 };
 
@@ -677,10 +697,19 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
     if(conversation) logDuration("TURN_CAPTION_MS", turnStart);
     size_t initial = heap_caps_get_free_size(external);
     bool monitoring = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
-    const char *cut = delayMs != -2 ? std::strstr(text, "。") : nullptr;
+    const bool automatic = delayMs == autoReply;
+    const char *cut = delayMs != wholeReply ? std::strstr(text, "。") : nullptr;
     constexpr size_t dotSize = sizeof("。") - 1;
     if (cut && (cut == text || !cut[dotSize])) cut = nullptr;
+    // The schedule is calibrated for the default kernel with both cores
+    // available. Keep a single utterance when the extra PCM will not fit.
+    if (automatic && (std::strcmp(chibi::kernelName(), "mixed") || initial < 4 * 1024 * 1024))
+        cut = nullptr;
     auto pcm = allocate<int16_t>(chibi::maxFrames * 256 * (cut ? 2 : 1));
+    if (!pcm && cut) {
+        cut = nullptr;
+        pcm = allocate<int16_t>(chibi::maxFrames * 256);
+    }
     size_t samples = 0;
     int64_t start = esp_timer_get_time();
     bool stopped = false;
@@ -692,18 +721,18 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
             logText(stage);
             logText("\n");
         }
-        auto *trial = SentenceTrial::active;
-        if (trial) {
+        auto *pair = SentencePlayback::active;
+        if (pair) {
             if (head.released(esp_timer_get_time())) {
-                trial->play.stopped = true;
+                pair->play.stopped = true;
                 return false;
             }
-            trial->schedule(stage);
-            if (!trial->play.queued && esp_timer_get_time() >= trial->releaseAt && !trial->release())
+            pair->schedule();
+            if (!pair->play.queued && esp_timer_get_time() >= pair->releaseAt && !pair->release())
                 return false;
         }
-        if (trial && trial->play.queued) {
-            auto &play = trial->play;
+        if (pair && pair->play.queued) {
+            auto &play = pair->play;
             const auto now = esp_timer_get_time();
             if (play.conversation) neck.tick();
             if (now - play.lastPaint >= 185000) {
@@ -712,38 +741,42 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
                 play.lastPaint = now;
             }
         } else screen::react();
-        return trial || !head.released(esp_timer_get_time());
+        return pair || !head.released(esp_timer_get_time());
     };
     ChibiPlayback playback{pcm.get(), start, conversation};
     const float speed = testSpeed ? testSpeed : (conversation && controls.speed == 0 ? .93f : 1.f);
     bool rendered = false;
     if (cut && pcm) {
-        std::string first(text, size_t(cut - text) + dotSize);
-        SentenceTrial trial(playback);
-        const bool automatic = delayMs == -3;
-        trial.automatic = automatic;
+        std::string first;
+        if (!automatic) first.assign(text, size_t(cut - text) + dotSize);
+        SentencePlayback pair(playback);
+        pair.automatic = automatic;
         const bool immediate = delayMs == -1;
-        if (chibi::synthesize(automatic ? text : first.c_str(), pcm.get(), trial.prefix,
+        if (chibi::synthesize(automatic ? text : first.c_str(), pcm.get(), pair.prefix,
                               progress, automatic ? display : nullptr, speed,
-                              immediate ? ChibiPlayback::push : SentenceTrial::defer,
-                              immediate ? static_cast<void *>(&playback) : &trial,
-                              automatic ? &trial.tail : nullptr)) {
-            if (automatic && trial.tail.ids.empty()) {
+                              immediate ? ChibiPlayback::push : SentencePlayback::defer,
+                              immediate ? static_cast<void *>(&playback) : &pair,
+                              automatic ? &pair.tail : nullptr)) {
+            if (automatic && pair.tail.ids.empty()) {
                 logText("PAIR:fallback\n");
-                samples = trial.prefix;
+                samples = pair.prefix;
                 rendered = true;
             } else {
                 logDuration("PREFIX_DONE_MS", start);
-                if (automatic) trial.trim();
-                trial.startSecond = esp_timer_get_time();
-                trial.releaseAt = automatic ? INT64_MAX : trial.startSecond + int64_t(delayMs) * 1000;
-                SentenceTrial::active = &trial;
+                if (automatic) {
+                    pair.trim();
+                    pair.tail.frames = 0;
+                    pair.tail.acousticReady = false;
+                }
+                pair.startSecond = esp_timer_get_time();
+                pair.releaseAt = automatic ? INT64_MAX : pair.startSecond + int64_t(delayMs) * 1000;
+                SentencePlayback::active = &pair;
                 size_t tail = 0;
-                rendered = chibi::synthesize(cut + dotSize, pcm.get() + trial.prefix, tail, progress,
-                                             nullptr, speed, SentenceTrial::append, &trial,
-                                             automatic ? &trial.tail : nullptr);
-                SentenceTrial::active = nullptr;
-                samples = trial.prefix + tail;
+                rendered = chibi::synthesize(cut + dotSize, pcm.get() + pair.prefix, tail, progress,
+                                             nullptr, speed, SentencePlayback::append, &pair,
+                                             automatic ? &pair.tail : nullptr);
+                SentencePlayback::active = nullptr;
+                samples = pair.prefix + tail;
             }
         }
     } else if (pcm) {
@@ -846,6 +879,14 @@ void command(const char *s) {
         }
         logText("CHIBI_KERNEL:"); logText(chibi::kernelName()); logText("\n");
     }
+    else if (!std::strcmp(s, "CHIBISPLIT") || !std::strncmp(s, "CHIBISPLIT ", 11)) {
+        if (s[10]) {
+            if (!std::strcmp(s + 11, "off")) splitReplies = false;
+            else if (!std::strcmp(s + 11, "on")) splitReplies = true;
+            else { logText("ERROR:SPLIT\n"); return; }
+        }
+        logText(splitReplies ? "CHIBI_SPLIT:on\n" : "CHIBI_SPLIT:off\n");
+    }
     // TESTSENT S|N delay_ms text   (-3 automatic, -2 whole, -1 immediate, >=0 deferred)
     else if (!std::strncmp(s, "TESTSENT ", 9)) {
         char *end = nullptr;
@@ -872,9 +913,9 @@ void command(const char *s) {
         logText(screen::state==State::Settings ? "VOICESETTINGS:on\n" : "VOICESETTINGS:off\n");
     }
     else if (!std::strcmp(s, "TESTPACEFULL") || !std::strcmp(s, "TESTPACEPAIR")) {
-        testPaceMode = !std::strcmp(s, "TESTPACEPAIR") ? 2 : 1;
+        testPaceMode = !std::strcmp(s, "TESTPACEPAIR") ? PaceTest::Auto : PaceTest::Whole;
         testAudio(true);
-        testPaceMode = 0;
+        testPaceMode = PaceTest::Off;
     }
     else if (!std::strcmp(s, "TESTPACE")) testAudio(true);
     else if (!std::strcmp(s, "TESTCHAT") || !std::strcmp(s, "TESTFULL")) testAudio();

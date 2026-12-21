@@ -17,6 +17,8 @@ using Stream = bool (*)(void *context, size_t ready, size_t total);
 // The caller may resume it once, without recomputing the accent of either part.
 struct SentenceTail {
     std::vector<int> ids, pitch;
+    bool acousticReady = false;
+    int frames = 0; // Populated before the first post-duration progress callback.
     void push(int id, int level = 0) {
         ids.push_back(id);
         pitch.push_back(level);
