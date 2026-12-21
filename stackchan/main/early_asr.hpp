@@ -17,7 +17,7 @@ class EarlyAsr {
     TaskHandle_t task = nullptr;
     const int16_t *clip = nullptr;
     int pad = 0;
-    std::atomic<int> requested{0};
+    std::atomic<int> requested{0}, completed{0};
     std::atomic<bool> finishing{false};
     int decoding = 0; // Only the worker writes this until join().
     char result[1024]{};
@@ -32,9 +32,10 @@ class EarlyAsr {
             // publishes its count here or leaves another wake-up pending.
             const bool final = self.finishing.load();
             const int n = self.requested.load();
-            if (opened && n > 0 && n != self.decoding) {
+            if (n > 0 && n != self.decoding) {
                 self.decoding = n;
-                self.ok = self.decode(n);
+                self.ok = opened && self.decode(n);
+                self.completed.store(n);
             }
             if (final) break;
         }
@@ -98,6 +99,11 @@ public:
         if (!task) return;
         int n = vad.tailReady() ? vad.endSample() - vad.firstSample() : 0;
         if (requested.exchange(n) != n && n) xSemaphoreGive(wake);
+    }
+
+    bool decodingTail() const {
+        const int n = requested.load();
+        return n > 0 && completed.load() != n;
     }
 
     const char *finish(const Utterance &vad, void (*poll)()) {

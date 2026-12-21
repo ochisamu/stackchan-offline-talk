@@ -23,9 +23,11 @@ class MoraBeam {
     std::array<Path, width> buffers[2];
     int current = 0;
     int active = 0;
+    bool chat = false;
 
   public:
-    void reset() {
+    void reset(bool conversational = false) {
+        chat = conversational;
         current = 0;
         auto &paths = buffers[current];
         active = 1;
@@ -51,7 +53,11 @@ class MoraBeam {
             used = std::min(used + 1, choices);
         }
         float blankLogit = std::max(row[0], row[1]);
-        float high = std::max(blankLogit, float(row[ids[0]])), factor = scale / 1.6f;
+        // Sharpen acoustic evidence on short clips before applying the
+        // conversational prior. Keep the streaming decoder unchanged.
+        const bool shortClip = chat && count == mora_prior::size;
+        float high = std::max(blankLogit, float(row[ids[0]]));
+        float factor = scale / (shortClip ? 1.2f : 1.6f);
         float blank = std::exp((blankLogit - high) * factor);
         float prob[choices];
         for (int k = 0; k < used; ++k)
@@ -77,6 +83,8 @@ class MoraBeam {
                 const float emissionBonus = count == mora_prior::size
                     ? mora_prior::bonus(prev, last, id) : 1.16183424f;
                 float addition = mass * prob[k] * emissionBonus;
+                if (shortClip && mora_prior::conversational(prev, last, id))
+                    addition *= 1.5f;
                 // An extension may coincide with an existing, unextended prefix.
                 int j = 0;
                 for (; j < active; ++j) {

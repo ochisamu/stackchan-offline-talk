@@ -118,9 +118,11 @@ inline Gaze gaze(int64_t now) {
     const bool thinking=state==State::Thinking || state==State::Recognizing;
     const bool responding=state==State::Rendering;
     const float phase=float((now/1000)%60000);
+    // Glance aside with the head, then meet the listener before playback.
+    const int glance = responding ? std::clamp<int>((1440-ms)/80, 0, 5) : 0;
     const int gx=thinking ? (ms<1200 ? 6 : -5) : idle ? std::lround(3*std::sin(phase/1160)) :
-                 responding ? std::lround(3*std::sin(ms/540.f)) : 0;
-    const int gy=thinking ? -4 : idle ? std::lround(2*std::sin(phase/1300)) : 0;
+                 glance;
+    const int gy=thinking ? -4 : idle ? std::lround(2*std::sin(phase/1300)) : -glance/2;
     const int blinkMs=static_cast<int>((now/1000)%4670);
     const float openness=blinkMs<176 ? std::min(1.f,std::abs(blinkMs-88)/80.f) : 1.f;
     if ((state==State::Recognizing && ms<600) || (responding && ms<420))

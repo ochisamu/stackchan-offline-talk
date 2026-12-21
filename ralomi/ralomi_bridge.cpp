@@ -215,7 +215,9 @@ extern "C" bool ralomi_decode_open(const float *pcm, int samples, char *out, siz
     elapsed = 0;
     text.clear();
 #ifdef STACKCHAN_MORA_BEAM
-    beam.reset();
+    // Count the retained context and tail too. A complete clip has a
+    // known length, whereas the streaming feed keeps the general prior.
+    beam.reset(samples <= 4 * ralomi::kSampleRate);
 #else
     previous = -1;
 #endif

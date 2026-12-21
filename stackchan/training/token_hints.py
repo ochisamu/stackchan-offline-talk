@@ -34,11 +34,14 @@ def counts(model):
         if not m:
             raise RuntimeError("klm_open failed")
         try:
-            # One vocabulary token per synthetic prompt. No test queries,
+            # Deterministic one- and two-token prompts. No test queries,
             # recorded interactions, speech data or reply strings are used.
-            for seed in range(5, 1024):
+            singles = [(i,) for i in range(5, 1024)]
+            pairs = [(i, 5 + (389*i + 167*k) % 1019)
+                     for k in range(1, 7) for i in range(5, 1024)]
+            for prompt in singles + pairs:
                 lm.klm_reset(m)
-                for token in (1, seed, 2):
+                for token in (1, *prompt, 2):
                     y = lm.klm_step(m, token, None)
                     if y < 0:
                         raise RuntimeError("Invalid prompt")

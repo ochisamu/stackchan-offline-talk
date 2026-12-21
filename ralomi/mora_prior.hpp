@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 
 // A tiny mora language model for the pinned ja-mora-v0 vocabulary.
@@ -38,5 +39,14 @@ inline float bonus(int prev, int last, int id) {
         else hi = mid;
     }
     return (lookup(last, id).bigram * multiplier) * (1.f / (64 * 32));
+}
+// Short, known-length clips may also use a sparse conversational prior.
+// Unknown triples retain their original weight.
+#include "conversation_prior.inc"
+static_assert(sizeof(chatOffsets) / sizeof(*chatOffsets) == size + 1);
+static_assert(chatOffsets[size] == sizeof(chatKeys) / sizeof(*chatKeys));
+inline bool conversational(int prev, int last, int id) {
+    return std::binary_search(chatKeys + chatOffsets[prev], chatKeys + chatOffsets[prev + 1],
+                              uint16_t((last << 8) | id));
 }
 } // namespace mora_prior

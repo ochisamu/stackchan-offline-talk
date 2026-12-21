@@ -1,12 +1,14 @@
 #pragma once
 #include "../generated/token_hints.h"
 
+enum { KLM_DRAFT_LIMIT = 6 };
+
 // Token IDs only. Neither a candidate nor its successors are committed until
 // the full model verifies them in order. A zero hint ends the draft.
 static inline int draft_tokens(int previous, int token, int *ids, int remaining) {
     int n = 1;
     ids[0] = token;
-    while (n < 4 && n < remaining) {
+    while (n < KLM_DRAFT_LIMIT && n < remaining) {
         const uint32_t key = ((uint32_t)previous << 10) | token;
         unsigned lo = 0, hi = sizeof(context_hints) / sizeof(context_hints[0]);
         int next = token_hints[token];

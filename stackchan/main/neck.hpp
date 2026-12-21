@@ -72,11 +72,23 @@ public:
         if (bootUntil && esp_timer_get_time() >= bootUntil) {
             bootUntil = 0;
             startMotion();
+        } else if (lookBackAt && esp_timer_get_time() >= lookBackAt) {
+            // Return during synthesis. Do not wait on a servo in the audio callback.
+            lookBackAt = 0;
+            centerYaw();
         }
     }
 
 private:
-    int64_t bootUntil = 0;
+    int64_t bootUntil = 0, lookBackAt = 0;
+    bool centered = false;
+    void centerYaw() {
+        if (!centered && yaw.moved && move(yaw, yaw.home)) {
+            centered = true;
+            settleAt = esp_timer_get_time() + travelMs * 1000;
+        }
+    }
+
     void startMotion() {
         prepared = true;
         // Leave a deliberately repositioned head alone until the next boot.
@@ -88,14 +100,17 @@ private:
             }
             axis->target = axis->home + neck_pose::excursion;
         }
-        move(yaw, yaw.target);
+        centered = false;
+        if (move(yaw, yaw.target))
+            lookBackAt = esp_timer_get_time() + 850000;
     }
 
 public:
     void nod() {
         if (!prepared) return;
         report("think");
-        move(yaw, yaw.home);
+        lookBackAt = 0;
+        centerYaw();
         move(pitch, pitch.target);
         returnAt = esp_timer_get_time() + 420000;
     }
@@ -111,16 +126,14 @@ public:
         }
         if (!prepared) return;
         if (returnAt) returnHome();
-        if (yaw.moved && !returned) {
-            move(yaw, yaw.home);
-            settleAt = esp_timer_get_time() + travelMs * 1000;
-        }
+        lookBackAt = 0;
+        centerYaw();
         int64_t remaining = settleAt - esp_timer_get_time();
         if (remaining > 0) vTaskDelay(pdMS_TO_TICKS((remaining + 999) / 1000) + 1);
         report("rest");
         relax();
         closeBus();
-        prepared = returned = false;
+        prepared = false;
         returnAt = settleAt = 0;
     }
 
@@ -137,7 +150,7 @@ private:
     };
     static constexpr int travelMs = 300;
     Axis yaw{1, neck_pose::yawZero}, pitch{2, neck_pose::pitchZero};
-    bool prepared = false, returned = false;
+    bool prepared = false;
     int64_t returnAt = 0, settleAt = 0;
     m5::M5IOE1_Class body{0x6f, 100000};
     SCSCL bus;
@@ -224,7 +237,6 @@ private:
     void returnHome() {
         report("nod");
         move(pitch, pitch.home);
-        returned = true;
         returnAt = 0;
         settleAt = esp_timer_get_time() + travelMs * 1000;
     }

@@ -101,7 +101,7 @@ bool lm_bridge_reply_progress(const char *question,char *answer,size_t capacity,
     while(token>=0 && token!=3 && count<40) {
         if(progress)progress();
 #ifdef KLM_PAIR_HINTS
-        int draft[4],used=0;
+        int draft[KLM_DRAFT_LIMIT],used=0;
         int size=draft_tokens(previous,token,draft,40-count);
         token=klm_verify(m,draft,size,&used,NULL);
         if(token<0)break;

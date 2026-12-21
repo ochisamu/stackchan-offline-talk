@@ -430,7 +430,7 @@ void listen(bool follow = false) {
         }
         bool alreadySpeaking = vad.started();
         for (int f = 0; f < blockFrames && result == Utterance::Result::More; ++f)
-            result = vad.push(stereo.get() + (block * blockSamples + f * Utterance::samples) * 2);
+            result = vad.push(stereo.get() + (block * blockSamples + f * Utterance::samples) * 2, early.decodingTail());
         if (!alreadySpeaking && vad.started()) {
             logText("VAD_START\n");
             screen::show(State::Listening, "聞いてるよ");
@@ -462,7 +462,7 @@ void testAudio(bool paced = false) {
     // Replay the stored fixture through the same detector, conditioning and ASR
     // as a mic turn. Append silence so a fixture ending in speech can release.
     constexpr int frame = Utterance::samples;
-    const int size = ((int(n) + frame - 1) / frame + Utterance::silenceFrames + 10) * frame;
+    const int size = ((int(n) + frame - 1) / frame + Utterance::silenceFrames + Utterance::maxGraceFrames + 10) * frame;
     auto stereo = allocate<int16_t>(2 * size);
     Utterance vad;
     EarlyAsr early;
@@ -479,7 +479,7 @@ void testAudio(bool paced = false) {
     // remains the original instantaneous fixture for historical comparisons.
     const TickType_t start = xTaskGetTickCount();
     for (int i = 0; i < size && result == Utterance::Result::More; i += frame) {
-        result = vad.push(stereo.get() + 2*i);
+        result = vad.push(stereo.get() + 2*i, early.decodingTail());
         if (paced && ((i + frame) % blockSamples == 0 || result != Utterance::Result::More)) {
             const auto target = pdMS_TO_TICKS(vad.analyzedMs());
             const auto elapsed = xTaskGetTickCount() - start;

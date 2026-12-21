@@ -69,4 +69,37 @@ int main() {
         assert(beam.best().size() == 3);
         assert(beam.best().back() == (alternative == -1 ? da : ni));
     }
+
+    // Check every key and every gap in the compressed conversation rows.
+    for (int a = 0; a < size; ++a) {
+        int pos = chatOffsets[a];
+        for (int b = 0; b < size; ++b) {
+            for (int c = 0; c < size; ++c) {
+                bool hit = pos < chatOffsets[a + 1] && chatKeys[pos] == (b << 8 | c);
+                assert(conversational(a, b, c) == hit);
+                if (hit) ++pos;
+            }
+        }
+        assert(pos == chatOffsets[a + 1]);
+    }
+
+    // Test a single emission against blank. The exact threshold depends on
+    // the profile. A default reset after a short turn must restore baseline.
+    int differences = 0;
+    for (int id = 2; id < size; ++id) {
+        large.fill(-100);
+        large[0] = 5;
+        large[id] = 0;
+        bool accepted = false;
+        for (bool chat : {true, false}) {
+            if (chat) beam.reset(true);
+            else beam.reset();
+            beam.step(large.data(), large.size(), .2f);
+            float weight = bonus(0, 0, id) * (chat && conversational(0, 0, id) ? 1.5f : 1.f);
+            assert(beam.best().empty() == (weight < std::exp(1.f / (chat ? 1.2f : 1.6f))));
+            if (chat) accepted = !beam.best().empty();
+            else differences += accepted != !beam.best().empty();
+        }
+    }
+    assert(differences > 0);
 }
