@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>スタックチャンの返事が平均 938 ms になるまで ｜ StackChan Offline Talk v0.4.0</title>
+  <meta name="description" content="ESP32-S3 単体で、発話終了の判定から再生キューまで平均 938 ms。K151 で合成した mio の声と、短縮できた理由を36秒で紹介します。">
+  <meta property="og:type" content="video.other">
+  <meta property="og:title" content="スタックチャンの返事が平均 938 ms になるまで">
+  <meta property="og:description" content="ESP32-S3 単体で、発話終了の判定から再生キューまで平均 938 ms。K151 で合成した mio の声と、短縮できた理由を36秒で紹介します。">
+  <meta property="og:url" content="https://ochisamu.github.io/stackchan-offline-talk/quick.html">
+  <meta property="og:image" content="https://ochisamu.github.io/stackchan-offline-talk/media/stackchan-k151-094.jpg">
+  <meta property="og:image:alt" content="スタックチャンの写真と、発話終了判定から再生キューまでの平均時間 0.938 秒">
+  <meta name="twitter:card" content="summary_large_image">
+  <style>
+    body { margin: auto; max-width: 64rem; padding: 1rem clamp(1rem,4vw,3rem); background: #fdfaec; color: #141a2c; font: 1rem/1.7 system-ui,sans-serif; }
+    h1 { margin: .15em 0 .6em; font-size: clamp(1.25rem,4.4vw,2rem); line-height: 1.35; text-wrap: balance; }
+    video { display: block; width: 100%; aspect-ratio: 16/9; max-height: 74vh; background: #141a2c; border-radius: .65rem; }
+    p { margin: .8rem 0; }
+    b, a { color: #2244bf; }
+    nav { display: flex; flex-wrap: wrap; column-gap: 1.4rem; row-gap: .5rem; }
+    footer { margin-top: 1rem; padding-top: .85rem; font-size: .875rem; border-top: 1px solid #80808065; }
+    @media (prefers-color-scheme: dark) { body { background: #13192b; color: #fdfaec; } b, a { color: #87f4dd; } }
+  </style>
+</head>
+<body>
+  <main>
+    <b>K151　／　v0.4.0　／　36秒・音声付き</b>
+    <h1>スタックチャンの返事が平均 938 ms になるまで</h1>
+    <video controls playsinline preload="metadata" poster="media/stackchan-k151-094.jpg" aria-label="ESP32-S3 単体での返事の高速化。実機で合成した mio の声と日本語の図解">
+      <source src="media/stackchan-k151-094.mp4" type="video/mp4">
+      <track kind="captions" label="日本語" srclang="ja" src="media/stackchan-k151-094.vtt">
+    </video>
+    <p>「今日は疲れました」への返事を、同じ端末・同じテスト音声で比較しました。発話終了の判定から再生キューに音声が届くまでの平均は、LexiBit 導入直後の 1,657 ms から <strong>938 ms</strong> に。無音を確認する 640 ms とスピーカーの出力遅延は別です。</p>
+    <p>動画では1回目のログ（948 ms）に合わせて、実機から USB で取り出した「おつかれさま。少し休もうね」を原速で流しています。5回の平均で、合成時間は 513 ms、音声の長さは 2.688 秒、RTF は 0.191 でした。</p>
+    <nav>
+      <a href="media/stackchan-k151-094.mp4" download>音付きMP4を保存</a>
+      <a href="https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.4.0">ファームを入手</a>
+      <a href="https://github.com/ochisamu/stackchan-offline-talk/tree/main/stackchan/chibi/lexibit">測定条件とソース</a>
+      <a href="speed.html">前回の動画（60秒）</a>
+    </nav>
+  </main>
+  <footer>音声は逆瀬川さんの <a href="https://github.com/simulacra-inc/chibi-tts">chibi-tts</a> の mio を、あいろぐさん（ailog）の <a href="https://github.com/Corvelis/chibi-tts-esp32">chibi-tts-esp32</a> の手法で蒸留しました。かな処理は sizumita さんの <a href="https://huggingface.co/sizumita/lexibit-yomi">LexiBit-Yomi Fast</a> を教師にしています。</footer>
+</body>
+</html>
