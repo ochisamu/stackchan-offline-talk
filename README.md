@@ -6,7 +6,15 @@
 
 [▶ 音付き実機デモを再生（12秒）](https://ochisamu.github.io/stackchan-offline-talk/)　「こんにちは」と話しかけると、スタックチャンが「こんにちは。きょうもよろしくね」と返します。
 
-[▶ chibi-tts 開発版の実機デモ（22秒・音声と日本語字幕付き）](https://ochisamu.github.io/stackchan-offline-talk/chibi.html)　「お腹がすいた」「今日は寒いですね」への返事を撮影しました。各会話は等速で、返事までの待ち時間を残し、背景ノイズを抑えています。以下で案内する配布版は sanoTTS-jp を使っています。
+## スタックチャンの返事が速くなるまで（chibi-tts 開発版）
+
+[![「おなかがすいた」に答えるスタックチャン。クリックで高速化の過程と実機デモを再生](media/stackchan-chibi-speed.jpg)](https://ochisamu.github.io/stackchan-offline-talk/speed.html)
+
+[▶ 高速化の過程と実機デモを見る（60秒・音声付き）](https://ochisamu.github.io/stackchan-offline-talk/speed.html) ｜ [実機の会話だけ見る（22秒・音声と日本語字幕付き）](https://ochisamu.github.io/stackchan-offline-talk/chibi.html)
+
+「おなかがすいたんだね。ごはんにしよう。」の2文を最後まで合成する時間が、**293.92秒から4.10秒**になりました。同じスタックチャンで7つの開発版を測り、ESP32-S3の2つのコアや内蔵メモリをどう使ったか、6段階に分けて紹介します。
+
+動画は chibi-tts を使った開発版です。以下で案内する配布版は sanoTTS-jp を使っています。
 
 ## 実機で使う
 
