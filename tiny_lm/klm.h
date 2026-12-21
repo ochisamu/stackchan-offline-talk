@@ -2,19 +2,22 @@
 #define KLM_H
 #include <stddef.h>
 #include <stdint.h>
+#ifndef KLM_BATCH
+#define KLM_BATCH 8
+#endif
 typedef struct klm klm;
 /* Blob must remain alive and 16-byte aligned until close. Fixed v1 format. */
 klm *klm_open(const void *blob, size_t bytes);
 void klm_close(klm *m);
 void klm_reset(klm *m);
 int klm_encode(const klm *m, const char *text, int *ids, int capacity);
-/* Consume the last 1..8 prompt tokens and predict the first reply token. */
+/* Consume the last 1..KLM_BATCH prompt tokens and predict the first reply token. */
 int klm_prompt(klm *m, const int *tokens, int count, float *logits);
-/* Consume 1..8 known prompt tokens with no output. */
+/* Consume 1..KLM_BATCH known prompt tokens with no output. */
 int klm_prefill(klm *m, const int *tokens, int count);
 int klm_prefill_token(klm *m, int token);
 int klm_step(klm *m, int token, float *logits); /* next token or negative error */
-/* ids[0] is confirmed. Verify up to seven following IDs with greedy
+/* ids[0] is confirmed. Verify up to KLM_BATCH-1 following IDs with greedy
    decoding. On success consume *used IDs and return the next prediction. */
 int klm_verify(klm *m, const int *ids, int count, int *used, float *logits);
 int klm_append(const klm *m, int token, char *out, size_t capacity);

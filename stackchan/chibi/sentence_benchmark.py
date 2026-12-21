@@ -39,16 +39,25 @@ def analyze(log, pcm):
         raise ValueError("No first queue event")
     prefix = value("JOIN:prefix=")
     lead = value("lead_us=")
-    onset, gaps = intervals(pcm)
+    skip = value("CHIBI_SKIP_SAMPLES:", 0)
+    if not 0 <= 2*skip < len(pcm) or any(pcm[:2*skip]):
+        raise ValueError("Playback skipped non-silent audio or has an invalid offset")
+    onset, gaps = intervals(pcm[2*skip:])
+    synth = value("CHIBI_SYNTH_MS:")
+    duration = 1000 * len(pcm) / (2 * RATE)
+    ratio = re.search(r"CHIBI_RTF:([0-9]+[.][0-9]+)", log)
+    rtf = float(ratio[1]) if ratio else (synth / duration if synth is not None else None)
+    turn = value("TURN_FIRST_QUEUE_MS:")
     if prefix is not None:
-        boundary = 1000 * prefix / RATE
+        boundary = 1000 * (prefix - skip) / RATE
         pause = next(((a, b) for a, b in gaps if a <= boundary <= b), None)
     else:
         # For the supplied fixture the first sentence break is the first
         # pause over 150 ms. Check boundaries by ear with other sentences.
         pause = next(((a, b) for a, b in gaps if b-a >= 150), None)
     extra = round(max(0, -(lead or 0))/1000)
-    return dict(first_ms=first, turn_ms=value("TURN_FIRST_QUEUE_MS:"),
+    return dict(first_ms=first, turn_ms=turn, synth_ms=synth, audio_ms=duration, rtf=rtf,
+                skipped_samples=skip, estimated_turn_voice_ms=turn+onset if turn is not None else None,
                 voiced_ms=first+onset, boundary_ms=pause,
                 estimated_gap_ms=pause[1]-pause[0]+extra if pause else None,
                 min_lead_ms=value("CHIBI_MIN_LEAD_MS:"), extra_ms=extra,

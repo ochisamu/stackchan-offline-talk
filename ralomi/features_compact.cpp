@@ -81,9 +81,8 @@ void features_init()
     g_ready = true;
 }
 
-void log_mel(const float *pcm, int samples, float *features)
+void mel_rows(const float *pcm, int frames, float *features, float *fft)
 {
-    const int frames = frame_count(samples);
     float power[kBinsHalf];
     for (int f = 0; f < frames; ++f) {
         const float *frame = pcm + f * kHop;
@@ -93,14 +92,14 @@ void log_mel(const float *pcm, int samples, float *features)
             continue;
         }
         for (int n = 0; n < kWindow; ++n) {
-            g_fft[2 * n] = frame[n] * g_window[n];
-            g_fft[2 * n + 1] = 0.0f;
+            fft[2 * n] = frame[n] * g_window[n];
+            fft[2 * n + 1] = 0.0f;
         }
-        std::fill(g_fft + 2 * kWindow, g_fft + 2 * kFft, 0.f);
-        dsps_fft2r_fc32(g_fft, kFft);
+        std::fill(fft + 2 * kWindow, fft + 2 * kFft, 0.f);
+        dsps_fft2r_fc32(fft, kFft);
         for (int k = 0; k < kBinsHalf; ++k) {
             const auto j = g_bin_offset[k];
-            power[k] = g_fft[j] * g_fft[j] + g_fft[j + 1] * g_fft[j + 1];
+            power[k] = fft[j] * fft[j] + fft[j + 1] * fft[j + 1];
         }
         float *out = features + f * kMelBins;
         for (int m = 0; m < kMelBins; ++m) {
@@ -115,4 +114,7 @@ void log_mel(const float *pcm, int samples, float *features)
     }
 }
 
+void log_mel(const float *pcm, int samples, float *features) {
+    mel_rows(pcm, frame_count(samples), features, g_fft);
+}
 }  // namespace ralomi

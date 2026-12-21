@@ -11,6 +11,11 @@
 #include "speech.h"
 #include "chibi.hpp"
 #include "chibi_profile.hpp"
+#ifdef K151_LEXIBIT
+#undef CHIBI_PROFILE
+#define CHIBI_PROFILE "MIO_DISTILL_LEX"
+static_assert(distilledVoice && !enableSano);
+#endif
 extern "C" {
 #include "klm.h"
 #include "lm_bridge.h"
@@ -262,18 +267,46 @@ void replyTo(const char *text, bool fromMic=false) {
     const int64_t started = esp_timer_get_time();
     pollPowerButton();
     wakeForInput();
-    screen::caption(text);
-    screen::show(State::Thinking, "考えています");
     if (!fromMic) turnStart = started;
     if (!fromMic || !useChibi) neck.think(useChibi);
     else neck.pollStart();
     char output[256] = {};
     reply_fact fact{};
-    if (stackchan_lookup(text, fact)) {
+    const bool local = stackchan_lookup(text, fact);
+    // Start inference only after ASR is final. Draw the recognized text
+    // concurrently, then join before TTS borrows the shared DMA channel.
+    struct Job {
+        const char *text;
+        char *answer;
+        size_t capacity;
+        SemaphoreHandle_t done;
+        bool ok;
+    } job{text, output, sizeof(output), nullptr, false};
+    if (!local && fromMic && useChibi) {
+        job.done = xSemaphoreCreateBinary();
+        if (job.done && xTaskCreatePinnedToCore([](void *arg) {
+            auto *j = static_cast<Job *>(arg);
+            j->ok = lm_bridge_reply_progress(j->text, j->answer, j->capacity, logText, nullptr);
+            xSemaphoreGive(j->done);
+            vTaskDelete(nullptr);
+        }, "reply", 8192, &job, 2, nullptr, 1) != pdPASS) {
+            vSemaphoreDelete(job.done);
+            job.done = nullptr;
+        }
+    }
+    screen::caption(text);
+    screen::show(State::Thinking, "考えています");
+    const bool running = job.done != nullptr;
+    if (running) {
+        while (xSemaphoreTake(job.done, pdMS_TO_TICKS(45)) != pdTRUE) onInference();
+        vSemaphoreDelete(job.done);
+        vTaskDelay(2);
+    }
+    if (local) {
         logText("LOCAL_REPLY:"); logText(fact.id); logText("\n");
         logDuration("REPLY_MS", started);
         speak(fact.reading, fact.display);
-    } else if (lm_bridge_reply_progress(text, output, sizeof(output), logText, onInference)) {
+    } else if (running ? job.ok : lm_bridge_reply_progress(text, output, sizeof(output), logText, onInference)) {
         const auto reply = stackchan_generated(output);
         logDuration("REPLY_MS", started);
         speak(reply.reading, reply.display);
@@ -317,7 +350,7 @@ bool waitForMic(size_t outstanding, int timeoutMs) {
 // The CoreS3 startup pulse is in the first 160 ms. Keep the next 80 ms
 // as real pre-roll and queue the following audio before enabling the ready cues.
 constexpr int settleSamples = 8 * Utterance::samples;
-constexpr int blockFrames = 4, blockSamples = blockFrames * Utterance::samples;
+constexpr int blockFrames = MicSchedule::blockFrames, blockSamples = blockFrames * Utterance::samples;
 
 void stopMic() {
     M5.Mic.end();
@@ -397,19 +430,20 @@ void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int1
 
 void listen(bool follow = false) {
     wakeForInput();
-    // Keep the next 80 ms queued while inspecting the completed block. Both
+    // Keep the next request queued while inspecting the completed block. Both
     // requests use distinct storage, kept alive until end() releases the ADC.
-    constexpr int blocks = (Utterance::waitFrames + Utterance::maxVoiceFrames + blockFrames - 1) / blockFrames;
-    auto stereo = allocate<int16_t>(blocks * blockSamples * 2);
+    constexpr int limit = Utterance::waitFrames + Utterance::maxVoiceFrames;
+    auto stereo = allocate<int16_t>((limit + 10) * Utterance::samples * 2);
+    MicSchedule schedule;
     Utterance vad;
     EarlyAsr early;
     if (!stereo || !vad.init()) { retry("VAD_INIT", "録音を準備できませんでした"); return; }
     if (!startMic(stereo.get(), blockSamples)) return;
-    auto queueBlock = [&](int block) {
-        return M5.Mic.record(stereo.get() + block * blockSamples * 2, blockSamples * 2, rate, true);
+    auto queueBlock = [&](int first) {
+        return M5.Mic.record(stereo.get() + first * Utterance::samples * 2,
+                             (schedule.queued - first) * Utterance::samples * 2, rate, true);
     };
-    // Block 0 is complete. Blocks 1 and 2 cover the LED and screen updates.
-    if (!queueBlock(2)) { stopMic(); retry("MIC_READ", "録音できませんでした"); return; }
+    if (!queueBlock(2 * blockFrames)) { stopMic(); retry("MIC_READ", "録音できませんでした"); return; }
     vad.calibrate(stereo.get(), blockFrames);
     setListeningLight(true);
     screen::caption("");
@@ -420,16 +454,8 @@ void listen(bool follow = false) {
     logText(captureInfo);
     logText("LISTENING:VAD\n");
     auto result = Utterance::Result::More;
-    int queued = 3;
-    for (int block = 0; block < blocks && result == Utterance::Result::More; ++block) {
-        while (queued < blocks && queued < block + 2) {
-            if (!queueBlock(queued)) {
-                result = Utterance::Result::Error;
-                break;
-            }
-            ++queued;
-        }
-        if (result == Utterance::Result::Error || !waitForMic(queued - block, 700)) {
+    while (schedule.begin < limit && result == Utterance::Result::More) {
+        if (schedule.begin && !waitForMic(2, 700)) {
             result = Utterance::Result::Error;
             break;
         }
@@ -440,8 +466,13 @@ void listen(bool follow = false) {
             return;
         }
         bool alreadySpeaking = vad.started();
-        for (int f = 0; f < blockFrames && result == Utterance::Result::More; ++f)
-            result = vad.push(stereo.get() + (block * blockSamples + f * Utterance::samples) * 2, early.decodingTail());
+        for (int f = schedule.begin; f < schedule.end && result == Utterance::Result::More; ++f)
+            result = vad.push(stereo.get() + f * Utterance::samples * 2, early.decodingTail());
+        schedule.advance(vad);
+        if (result == Utterance::Result::More && schedule.begin > blockFrames && !queueBlock(schedule.end)) {
+            result = Utterance::Result::Error;
+            break;
+        }
         if (!alreadySpeaking && vad.started()) {
             logText("VAD_START\n");
             screen::show(State::Listening, "聞いてるよ");
@@ -488,13 +519,15 @@ void testAudio(bool paced = false) {
     auto result = Utterance::Result::More;
     // TESTPACE releases completed blocks at microphone cadence. TESTCHAT
     // remains the original instantaneous fixture for historical comparisons.
+    MicSchedule schedule;
     const TickType_t start = xTaskGetTickCount();
     for (int i = 0; i < size && result == Utterance::Result::More; i += frame) {
         result = vad.push(stereo.get() + 2*i, early.decodingTail());
-        if (paced && ((i + frame) % blockSamples == 0 || result != Utterance::Result::More)) {
+        if (paced && (i + frame == schedule.end * frame || result != Utterance::Result::More)) {
             const auto target = pdMS_TO_TICKS(vad.analyzedMs());
             const auto elapsed = xTaskGetTickCount() - start;
             if (elapsed < target) vTaskDelay(target - elapsed);
+            schedule.advance(vad);
             early.advance(vad, stereo.get());
         }
     }
@@ -535,6 +568,7 @@ struct ChibiPlayback {
     int64_t lastPaint = 0;
     bool opened = false, failed = false, stopped = false;
     int64_t minLead = INT64_MAX;
+    size_t skipped = 0;
 
     bool pump(size_t ready, size_t total, bool joining = false) {
         const bool last = ready == total;
@@ -545,7 +579,7 @@ struct ChibiPlayback {
             if (!M5.Speaker.begin()) return false;
             opened = true;
             setPlaybackVolume();
-            screen::show(State::Speaking, "お話し中");
+            if (!distilledVoice) screen::show(State::Speaking, "お話し中");
         }
         do {
             const auto now = esp_timer_get_time();
@@ -559,7 +593,12 @@ struct ChibiPlayback {
                     minLead = std::min<int64_t>(minLead, remaining);
                     if (!slots) logText("SPEAKER:queue_empty\n");
                 }
-                if (!M5.Speaker.playRaw(pcm + queued, ready - queued, chibi::sampleRate, false, 1, 0)) return false;
+                // Distilled synthesis normalizes the complete waveform before
+                // this callback. Keep the exported PCM and its timing intact.
+                if (distilledVoice && conversation && !queued && last && !joining)
+                    skipped = chibi_queue::silentPrefix(pcm, ready);
+                const size_t offset = queued ? queued : skipped;
+                if (!M5.Speaker.playRaw(pcm + offset, ready - offset, chibi::sampleRate, false, 1, 0)) return false;
                 if (!queued) {
                     playAt = esp_timer_get_time();
                     logDuration("CHIBI_FIRST_QUEUE_MS", start);
@@ -568,6 +607,7 @@ struct ChibiPlayback {
                         logDuration("TURN_FIRST_QUEUE_MS", turnStart);
                         neck.nod();
                     }
+                    if (distilledVoice) screen::show(State::Speaking, "お話し中");
                 }
                 queued = ready;
             }
@@ -813,7 +853,18 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
         else retry("CHIBI", "読み上げを中止しました");
         return;
     }
-    if (rendered) logDuration("CHIBI_SYNTH_MS", start);
+    if (rendered && samples) {
+        const auto us = esp_timer_get_time() - start;
+        // Real-time factor in 1/10000 units. Same start as CHIBI_SYNTH_MS,
+        // including setup and queue submission but excluding playback drain.
+        const auto rtf = (us * chibi::sampleRate + 50LL * samples) / (100LL * samples);
+        char stats[150];
+        std::snprintf(stats, sizeof stats,
+                      "CHIBI_SYNTH_MS:%lld\nCHIBI_AUDIO_MS:%u\nCHIBI_RTF:%u.%04u\nCHIBI_SKIP_SAMPLES:%u\n",
+                      static_cast<long long>(us / 1000), unsigned(samples * 1000ULL / chibi::sampleRate),
+                      unsigned(rtf / 10000), unsigned(rtf % 10000), unsigned(playback.skipped));
+        logText(stats);
+    }
     if (rendered && !silent) {
         auto playAt = playback.playAt;
         bool ok = true;
@@ -828,7 +879,7 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
             const auto now = esp_timer_get_time();
             if (head.released(now)) { stopped = true; break; }
             if (now - playAt > 7000000) { ok = false; break; }
-            size_t at = std::min(samples, size_t((now - playAt) * chibi::sampleRate / 1000000));
+            size_t at = std::min(samples, playback.skipped + size_t((now - playAt) * chibi::sampleRate / 1000000));
             screen::tick(speechLevel(pcm.get() + at, std::min(samples - at, size_t(600))));
             vTaskDelay(pdMS_TO_TICKS(10));
         }
@@ -936,6 +987,10 @@ void command(const char *s) {
     else if (!std::strcmp(s, "TESTPACE")) testAudio(true);
     else if (!std::strcmp(s, "TESTCHAT") || !std::strcmp(s, "TESTFULL")) testAudio();
     else if (!std::strcmp(s, "TESTFOLLOW")) { replied = false; testAudio(); followups = replied ? 1 : 0; }
+    else if (!std::strncmp(s, "LMBENCH ", 8)) {
+        char answer[512];
+        lm_bridge_reply_progress(s+8, answer, sizeof(answer), logText, nullptr);
+    }
     else if (!std::strncmp(s, "ASKSAY ", 7)) replyTo(s + 7);
     else if (*s) logText("ERROR:COMMAND\n");
 }

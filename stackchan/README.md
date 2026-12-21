@@ -55,8 +55,7 @@ ESP-IDF 5.5.4を有効にし、リポジトリのルートで以下を実行し�
 ```sh
 git submodule update --init
 python3 tools/fetch_ralomi.py
-python3 stackchan/chibi/prepare.py
-idf.py -C stackchan -B "$PWD/.cache/build" build
+idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON build
 ```
 
 K151用に16 MiBのフラッシュとQuad PSRAMを設定しています。USBポートを実機に照合し、元の構成に戻せるよう16 MiB全体を保存してから書き込みます。アドレスは[StackChan用パーティション表](partitions.csv)に対応します。
@@ -67,8 +66,8 @@ K151用に16 MiBのフラッシュとQuad PSRAMを設定しています。USBポ
 | `0x008000` | `.cache/build/partition_table/partition-table.bin` |
 | `0x010000` | `.cache/build/stackchan_offline_voice.bin`（このブランチでは最大2 MiB） |
 | `0x410000` | `.cache/ralomi/esp32s3/ralomi_w16a16_stream100.espdl` |
-| 0x210000、0x833000、0x9B0000、0xA60000、0xE00000 | .cache/chibi-lab/ 内の5ファイル。ファイル名は各アドレスの小文字16進数に .bin を付けたもの |
-| 0xB10000 | [配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.3.0)の model.bin |
+| 0x210000、0x833000、0x9B0000 | v0.4.0 の配布ZIP内の 210000.bin、833000.bin、9b0000.bin |
+| 0xB10000 | [配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.4.0)の model.bin |
 
 WindowsではCOMポートに対応するWindows版esptoolを使います。全フラッシュを戻す場合は、保存した同じ個体の16 MiBイメージを `0x0` に書き込みます。バックアップとモデルはローカルに保存します。
 

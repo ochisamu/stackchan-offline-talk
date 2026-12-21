@@ -1,6 +1,8 @@
 // Host regression for turn timing, retained ASR context and stereo/DC handling.
 // Pass the prepared testaudio blob (uint32 sample count, followed by mono float32 at 16 kHz).
 #include "../main/utterance.hpp"
+#include "../main/asr_input.hpp"
+#include <cstring>
 #include <array>
 #include <cassert>
 #include <cstdio>
@@ -26,6 +28,50 @@ int main(int argc, char **argv) {
         }
         return data;
     };
+    // Shift the fixture through every block alignment. A queued block
+    // must finish exactly at the usable tail, even after an earlier pause.
+    for (int offset = 0; offset < 12; ++offset) {
+        Utterance vad;
+        assert(vad.init());
+        MicSchedule schedule;
+        std::vector<int16_t> input;
+        auto append = [&](int i) {
+            Frame samples = frame(i);
+            input.insert(input.end(), samples.begin(), samples.end());
+        };
+        for (int i=0; i<offset+4; ++i) append(i%15);
+        for (int i=147; i<220; ++i) {
+            if (i == 185 && offset >= 6)
+                for (int j=0; j<26; ++j) append(j%15);
+            append(i);
+        }
+        for (int i=0; i<65; ++i) append(i%15);
+        vad.calibrate(input.data(), MicSchedule::blockFrames);
+        int published = -1, pos = 0;
+        auto result = Utterance::Result::More;
+        while (result == Utterance::Result::More) {
+            assert(pos == schedule.begin);
+            assert(schedule.end - pos >= 3 && schedule.end - pos <= 5);
+            assert(size_t(schedule.end * 640) <= input.size());
+            for (; pos < schedule.end && result == Utterance::Result::More; ++pos)
+                result = vad.push(input.data() + pos * 640);
+            if (vad.tailReady() && published != vad.endSample()) {
+                published = vad.endSample();
+                assert(published == pos * Utterance::samples);
+            }
+            schedule.advance(vad);
+        }
+        assert(result == Utterance::Result::End && published == vad.endSample());
+        const int count = published - vad.firstSample();
+        const auto *clip = input.data() + 2 * vad.firstSample();
+        std::vector<AsrFrame> measured(count / Utterance::samples);
+        for (size_t j=0; j<measured.size(); ++j)
+            measured[j].measure(clip + 2*j*Utterance::samples, Utterance::samples);
+        std::vector<float> a(count), b(count);
+        conditionForAsr(clip, count, a.data());
+        conditionForAsr(clip, count, b.data(), measured.data());
+        assert(!std::memcmp(a.data(), b.data(), count * sizeof(float)));
+    }
     auto check = [&](int wait, int gap, int repetitions, Utterance::Result expected, int lowMs, int highMs, int speechBegin = 147) {
         Utterance vad;
         assert(vad.init());

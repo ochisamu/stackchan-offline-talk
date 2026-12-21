@@ -86,8 +86,8 @@ bool lm_bridge_reply_progress(const char *question,char *answer,size_t capacity,
     if(n<0) {send("ERROR:LM_INPUT_USE_KANA_MAX80\n");goto done;}
     send("LM_RUNNING:ON_ESP32_EXPERIMENTAL\n");
     int i=0;
-    while(n-i>8) {
-        int batch=8;
+    while(n-i>KLM_BATCH) {
+        int batch=KLM_BATCH;
         if(klm_prefill(m,ids+i,batch)<0) {send("ERROR:LM_PREFILL\n");goto done;}
         i+=batch;
         if(progress)progress();
@@ -96,7 +96,7 @@ bool lm_bridge_reply_progress(const char *question,char *answer,size_t capacity,
     token=klm_prompt(m,ids+i,n-i,NULL);
     int64_t first=esp_timer_get_time();
 #ifdef KLM_PAIR_HINTS
-    int previous=2;
+    uint64_t previous=2;
 #endif
     while(token>=0 && token!=3 && count<40) {
         if(progress)progress();
@@ -107,7 +107,7 @@ bool lm_bridge_reply_progress(const char *question,char *answer,size_t capacity,
         if(token<0)break;
         for(int j=0;j<used;j++) {
             if(klm_append(m,draft[j],answer,capacity)) {token=-1;break;}
-            previous=draft[j];
+            previous=draft_push(previous,draft[j]);
             count++;
         }
 #else

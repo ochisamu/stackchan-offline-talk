@@ -274,7 +274,7 @@ int klm_step(klm *m,int token,float *logits) {return step(m,token,logits,0);}
 int klm_prefill_token(klm *m,int token) {return step(m,token,NULL,1);}
 /* Reuse each PSRAM weight row across several prompt positions. The
    attention loop still sees only keys up to and including its position. */
-enum { BATCH=8 };
+enum { BATCH=KLM_BATCH };
 typedef struct {
     _Alignas(16) int8_t q[BATCH][F];
     float scale[BATCH];

@@ -62,7 +62,7 @@ def kernel(port, name=None):
 def run(port, cmd, expected, min_lead_ms=1):
     port.write((cmd + "\n").encode())
     deadline = time.monotonic() + 35
-    elapsed = digest = first = lead = volume = None
+    elapsed = digest = first = lead = volume = rtf = None
     path = "unknown"
     while time.monotonic() < deadline:
         msg = port.readline().strip()
@@ -84,6 +84,8 @@ def run(port, cmd, expected, min_lead_ms=1):
             lead = int(msg.split(b":")[1])
         if msg.startswith(b"CHIBI_SYNTH_MS:"):
             elapsed = int(msg.split(b":")[1])
+        if msg.startswith(b"CHIBI_RTF:"):
+            rtf = float(msg.split(b":")[1])
         if msg.startswith(b"CHIBI_PCM:"):
             count = int(msg.split(b":")[1])
             if not 0 < count <= 380 * 512:
@@ -95,13 +97,15 @@ def run(port, cmd, expected, min_lead_ms=1):
         if msg == b"CHIBI:done":
             if digest != expected or elapsed is None:
                 raise ValueError(f"{cmd} unexpected output {digest}, time {elapsed}")
+            if rtf is None:
+                rtf = elapsed * 48 / count  # 24 kHz mono PCM16, elapsed in ms
             if cmd.startswith("CHIBIWAV"):
                 if first is None or first >= elapsed or lead is None or lead < min_lead_ms:
                     raise ValueError(f"{cmd} timing check failed: {first=} {elapsed=} {lead=} {min_lead_ms=}")
                 # Older firmwares do not report the mixer setting.
                 level = volume if volume is not None else "unknown"
-                return f"{path}, volume {level}, queue {first} ms, min lead {lead} ms, total {elapsed}"
-            return elapsed
+                return f"{path}, volume {level}, queue {first} ms, min lead {lead} ms, total {elapsed} ms, RTF {rtf:.4f}"
+            return f"{elapsed} ms, RTF {rtf:.4f}"
     raise TimeoutError(cmd)
 
 
@@ -142,7 +146,7 @@ def main():
                         if args.play:
                             cmd = cmd.replace("CHIBIBENCH", "CHIBIWAV")
                         elapsed = run(port, cmd, expected, args.min_lead_ms or 1)
-                        print(mode, i + 1, cmd, elapsed, "ms, PCM OK", flush=True)
+                        print(mode, i + 1, cmd, elapsed, "PCM OK", flush=True)
         finally:
             kernel(port, original)
 

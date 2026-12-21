@@ -5,6 +5,16 @@
 
 int main() {
     using namespace chibi_queue;
+    int16_t silent[3200] = {};
+    assert(silentPrefix(silent, 3200) == 0);
+    for (size_t i=0; i<3200; ++i) {
+        silent[i] = i%2 ? 1 : -1;
+        const size_t skip = silentPrefix(silent, 3200);
+        assert(skip % 8 == 0 && skip <= i);
+        if (i < 120) assert(skip == 0);
+        else assert(i-skip >= 120 && i-skip < 128);
+        silent[i] = 0;
+    }
     assert(!joinReady(10 * 256, 0));
     assert(joinReady(16 * 256, 180000));
     assert(!joinReady(16 * 256, 180001));

@@ -103,7 +103,7 @@ using Wave = float[Grid + 1];
 Wave *waves;
 // The noise generator restarts with the same seed on every utterance.
 // Its unfiltered source is independent of phonemes and of the voice.
-float *randomSource;
+const float *randomSource;
 // Reduce log amplitude to an integer power of two and a residual
 // bounded by ln(2)/512. The linear residual costs under 1 ppm.
 uint32_t expBits[256];
@@ -396,6 +396,11 @@ void tiled(const Plan<N>& plan, int frames, const float *params, const float *sr
 }
 #endif
 } // namespace
+#ifdef K151_LEXIBIT
+extern "C" void student_tables(const float *samples,bool enabled) {
+    randomSource = enabled ? samples : nullptr;
+}
+#endif
 void synthInit() {
     for (int i = 0; i <= Slots; i++)
         sine[i] = sinf(Tau * i / Slots);
@@ -417,8 +422,7 @@ void synthInit() {
                 waves[h][j] = waves[h - 1][j] + cosf(Tau * .5f * h * j / Grid);
 #ifdef ESP_PLATFORM
     randomSource = nullptr; // deterministically generate the same noise on demand
-    if (randomSource)
-        white(MaxFrames * Hop, randomSource);
+
 #endif
 #endif
     voiced.init();

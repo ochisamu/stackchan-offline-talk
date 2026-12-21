@@ -45,6 +45,7 @@ def counts(model):
                     y = lm.klm_step(m, token, None)
                     if y < 0:
                         raise RuntimeError("Invalid prompt")
+                history = [2]
                 x = 2
                 for _ in range(31):
                     if y == 3:
@@ -52,6 +53,9 @@ def counts(model):
                     z = lm.klm_step(m, y, None)
                     if z < 0:
                         raise RuntimeError("Generation failed")
+                    history.append(y)
+                    for width in range(3, min(5, len(history)) + 1):
+                        freq[tuple(history[-width:])][z] += 1
                     freq[x, y][z] += 1
                     freq[y][z] += 1
                     x, y = y, z
@@ -72,12 +76,20 @@ def header(freq):
     for k, v in sorted(single.items()):
         if v:
             out.append(f"    [{k}] = {v},")
-    out.extend(["};", "// Previous, current and proposed token in three 10-bit fields.",
-                "static const uint32_t context_hints[] = {"])
-    for x, y in sorted(k for k in freq if isinstance(k, tuple)):
-        z = best(freq[x, y])
-        if z is not None and z != single[y]:
-            out.append(f"    0x{(x << 20) | (y << 10) | z:08x}u,")
+    out.extend(["};", "static const uint64_t suffix_hints[] = {"])
+    # No zero token in generated text. Each suffix uses up to five 10-bit IDs.
+    # Store only exceptions to the shorter suffix's prediction.
+    selected = {}
+    for key in sorted((k for k in freq if isinstance(k, tuple)), key=len):
+        best, _ = freq[key].most_common(1)[0]
+        if len(key) > 2 and best == freq[key[1:]].most_common(1)[0][0]:
+            continue
+        value = 0
+        for token in key:
+            value = (value << 10) | token
+        selected[value] = 0 if best == 3 else best
+    for context, token in sorted(selected.items()):
+        out.append(f"    0x{(context << 10) | token:015x}ULL,")
     return "\n".join(out + ["};", ""])
 
 

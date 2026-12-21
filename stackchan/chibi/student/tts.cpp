@@ -10,6 +10,9 @@
 #ifdef ESP_PLATFORM
 #include "esp_timer.h"
 static const int8_t *chibi_decoder;
+#ifdef K151_LEXIBIT
+extern "C" const float fades[] asm("_binary_fade48_bin_start");
+#endif
 #ifndef CHIBI_MAPPED
 #include "lzma/LzmaDec.h"
 #include <cstdlib>
@@ -71,7 +74,11 @@ struct alignas(128) Scratch {
             float audio[2][F * Hop], source[2][F * Hop + 1024];
         };
     };
+#ifdef K151_LEXIBIT
+    float rot[MaxTokens][48];
+#else
     float rot[F][48], orig[F][48];
+#endif
     float h[F * 98], g[F * 36], pitch[F];
     int16_t pcm[F*Hop];
     uint16_t center[F],neighbor[F+6];
@@ -536,9 +543,40 @@ int hex(char c) {
 
 // Build voice-independent FFT and oscillator tables once at startup.
 // Allocating them before the first temporary arena prevents PSRAM fragmentation.
+#ifdef K151_LEXIBIT
+// The distilled path only rotates encoder tokens. The acoustic decoder
+// never indexes the frame-sized rotation bank from the Full model.
+using RotationRow = float[48];
+static RotationRow *fixedRotation;
+static void makeRotation(RotationRow *rows) {
+    for (int i = 0; i < 48; i += 2) {
+        const float omega = powf(10000.f, -i / 48.f);
+        for (int t = 0; t < MaxTokens; ++t) {
+            const float theta = t * omega;
+            rows[t][i] = cosf(theta);
+            rows[t][i + 1] = sinf(theta);
+        }
+    }
+}
+#endif
 extern "C" void student_prepare(){
     static bool prepared = false;
-    if (!prepared) { synthInit(); prepared = true; }
+    if (prepared) return;
+    synthInit();
+#ifdef K151_LEXIBIT
+    for (int i = 0; i < 1025; i++) {
+        float x = (i - 512) * .01f;
+        gelus[i] = .5f * x * (1 + erff(x * .70710678f));
+    }
+#ifdef ESP_PLATFORM
+    fixedRotation = static_cast<RotationRow *>(heap_caps_malloc(sizeof(RotationRow)*MaxTokens,MALLOC_CAP_SPIRAM));
+#else
+    static RotationRow cache[MaxTokens];
+    fixedRotation = cache;
+#endif
+    if (fixedRotation) makeRotation(fixedRotation);
+#endif
+    prepared=true;
 }
 bool init(const void *weights) {
 #ifdef ESP_PLATFORM
@@ -651,6 +689,11 @@ bool init(const void *weights) {
     packStack(acoustic_stack);
     model = dst;
 #endif
+#ifdef K151_LEXIBIT
+    student_prepare();
+    if (fixedRotation) memcpy(s->rot, fixedRotation, sizeof s->rot);
+    else makeRotation(s->rot);
+#else
     for (int i = 0; i < 1025; i++) {
         float x = (i - 512) * .01f;
         gelus[i] = .5f * x * (1 + erff(x * .70710678f));
@@ -662,12 +705,13 @@ bool init(const void *weights) {
             s->rot[t][i + 1] = sinf(theta);
         }
     memcpy(s->orig, s->rot, sizeof s->rot);
+#endif
     student_prepare();
 
     return true;
 }
 
-Result speak(const char *line, bool fast, bool distilled) {
+static Result render(const char *line, bool fast, bool distilled, int16_t *callerPcm, int callerCapacity) {
     if (!distilled) return {};
     if (distilled && !CHIBI_DISTILL) return {};
     if (distilled) fast = true;
@@ -681,7 +725,9 @@ Result speak(const char *line, bool fast, bool distilled) {
         return {};
     int n = len / 2;
     int id[MaxTokens], counts[MaxTokens];
+#ifndef K151_LEXIBIT
     int owner[F];
+#endif
     bool phone = false;
     for (int t = 0; t < n; t++) {
         int hi = hex(line[2 * t]), lo = hex(line[2 * t + 1]);
@@ -697,7 +743,9 @@ Result speak(const char *line, bool fast, bool distilled) {
     }
     if (!phone)
         return {};
+#ifndef K151_LEXIBIT
     memcpy(s->rot, s->orig, n * sizeof s->rot[0]);
+#endif
     stack(n, encoder, encoder_norm);
     int frames = durations(n, id, counts);
     if (frames < 1 || frames > F)
@@ -709,6 +757,9 @@ Result speak(const char *line, bool fast, bool distilled) {
     const int outputFrames = frames;
     int reduced[MaxTokens];
     int64_t predicted;
+#ifdef K151_LEXIBIT
+    decode(n, id, counts, reduced, frames, predicted);
+#else
 #if !defined(CHIBI_TEACHER) && CHIBI_DISTILL
     if (distilled)
         decode(n, id, counts, reduced, frames, predicted);
@@ -779,6 +830,7 @@ Result speak(const char *line, bool fast, bool distilled) {
         dense<C, Set>(s->state, s->h, frames, harmonic);
         dense<C, Set>(s->state, s->g, frames, noise);
     }
+#endif
     if (fast) {
         // Expand in reverse so each frame can be interpolated in place.
         int src = frames, dst = outputFrames;
@@ -855,36 +907,45 @@ Result speak(const char *line, bool fast, bool distilled) {
             float v = s->audio[0][i] + s->audio[1][i];
             int edge = i < counts[0] * 128 ? counts[0] * 64 : counts[n - 1] * 64;
             int pos = i < counts[0] * 128 ? i : samples - i;
-            if (pos < 2 * edge)
-                v *= pos <= edge ? 0.f : .5f - .5f * cosf(3.14159265f * (pos - edge) / edge);
+            if (pos < 2 * edge) {
+                if (pos <= edge) v = 0.f;
+#if defined(K151_LEXIBIT) && defined(ESP_PLATFORM)
+                else if (edge <= 48 * 64) v *= fades[(edge / 64 - 1) * (edge / 2) + pos - edge];
+#endif
+                else v *= .5f - .5f * cosf(3.14159265f * (pos - edge) / edge);
+            }
             wave[i] = v;
             peak = std::max(peak, fabsf(v));
         }
         peaks[core] = peak;
     });
+    auto *pcm = callerPcm && samples <= callerCapacity ? callerPcm : s->pcm;
     float gain = 32438.f / std::max(peaks[0], peaks[1]);
     both([&](int core) {
         for (int i = core * samples / 2; i < (core + 1) * samples / 2; i++)
-            s->pcm[i] = nearest(wave[i] * gain);
+            pcm[i] = nearest(wave[i] * gain);
     });
-    // Align the mouth to the original token durations, even in FAST mode.
-    int frame = 0;
-    for (int t = 0; t < n; ++t) {
-        const int vowel = id[t] >= 8 && id[t] < 18 ? (id[t] - 8) % 5 : -1;
-        for (int j = 0; j < counts[t]; ++j, ++frame) {
-            int amplitude = 0;
-            for (int i = 0; i < Hop; i += 4)
-                amplitude += std::abs(int(s->pcm[frame * Hop + i]));
-            amplitude /= Hop / 4;
-            if (amplitude < 260 || id[t] < 8 || id[t] == 35 || id[t] == 36 || id[t] == 28)
-                stats.mouth[frame] = 0;
-            else if (vowel >= 0)
-                stats.mouth[frame] = 6 + 2 * vowel + (amplitude > 3500);
-            else
-                stats.mouth[frame] = std::min(3, 1 + amplitude / 1500);
+    // The StackChan player derives mouth movement from the final PCM.
+    if (!callerPcm) {
+        // Align the mouth to the original token durations, even in FAST mode.
+        int frame = 0;
+        for (int t = 0; t < n; ++t) {
+            const int vowel = id[t] >= 8 && id[t] < 18 ? (id[t] - 8) % 5 : -1;
+            for (int j = 0; j < counts[t]; ++j, ++frame) {
+                int amplitude = 0;
+                for (int i = 0; i < Hop; i += 4)
+                    amplitude += std::abs(int(s->pcm[frame * Hop + i]));
+                amplitude /= Hop / 4;
+                if (amplitude < 260 || id[t] < 8 || id[t] == 35 || id[t] == 36 || id[t] == 28)
+                    stats.mouth[frame] = 0;
+                else if (vowel >= 0)
+                    stats.mouth[frame] = 6 + 2 * vowel + (amplitude > 3500);
+                else
+                    stats.mouth[frame] = std::min(3, 1 + amplitude / 1500);
+            }
         }
     }
-    stats.pcm = s->pcm;
+    stats.pcm = pcm;
     stats.samples = samples;
     auto end = now();
     stats.elapsed = end - start;
@@ -893,6 +954,10 @@ Result speak(const char *line, bool fast, bool distilled) {
     stats.acoustic = features - predicted;
     stats.vocoder = end - features;
     return stats;
+}
+
+Result speak(const char *line, bool fast, bool distilled) {
+    return render(line, fast, distilled, nullptr, 0);
 }
 } // namespace chibi
 
@@ -919,6 +984,16 @@ static void finishTurn() {
     delete s; s = nullptr;
 #endif
 }
+#ifdef K151_LEXIBIT
+static int setup;
+extern "C" void student_stats(int *us) {
+    us[0]=setup;
+    us[1]=stats.encoder;
+    us[2]=stats.prosody;
+    us[3]=stats.acoustic;
+    us[4]=stats.vocoder;
+}
+#endif
 extern "C" int student_render(const int8_t *encoderWeights, const int8_t *studentWeights,
                              const char *phones, float speed, int16_t *out, int capacity) {
 #ifdef ESP_PLATFORM
@@ -928,11 +1003,21 @@ extern "C" int student_render(const int8_t *encoderWeights, const int8_t *studen
 #endif
     rate = speed;
     struct Release { ~Release() { finishTurn(); } } release;
+#ifdef K151_LEXIBIT
+    auto stamp=now();
+#endif
     if (!init(encoderWeights)) return -1;
+#ifdef K151_LEXIBIT
+    setup=int(now()-stamp);
+#endif
     memset(s->state,0,sizeof(s->state));
+#if defined(K151_LEXIBIT) && defined(ESP_PLATFORM)
+    auto result = render(phones, true, true, out, capacity);
+#else
     auto result = speak(phones, true, true);
+#endif
     if (result.samples <= 0 || result.samples > capacity) return -2;
-    memcpy(out, result.pcm, result.samples * sizeof(int16_t));
+    if (out != result.pcm) memcpy(out, result.pcm, result.samples * sizeof(int16_t));
     return result.samples;
 }
 }

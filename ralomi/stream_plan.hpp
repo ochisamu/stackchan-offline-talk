@@ -3,6 +3,9 @@
 #include "dl_model_base.hpp"
 #include "tail_plan.hpp"
 #include <cassert>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include <algorithm>
 #include <cstdlib>
@@ -12,20 +15,71 @@
 #include <vector>
 
 namespace ralomi {
+void mel_rows(const float *, int, float *, float *);
 // Specific to the pinned W16A16 stream100 graph and ESP-DL 3.3.13.
 // One ESP-DL stage per node, in the same topological order as Model::run().
 class StreamPlan {
     using Tensor = dl::TensorBase;
     static constexpr int nodes = 293, rows = 25, width = 320, taps = 8, channels = 216;
-    enum Kind { Other, Matrix, Norm, Slice, Mul, Add, History, Concat };
+    enum Kind { Other, Matrix, Norm, Slice, Mul, Add, History, Concat, Relu, Rescale };
     struct Op {
         Kind kind = Other;
+        bool local = false;
         int slot = -1;
         void *saved = nullptr;
         Tensor *a = nullptr, *b = nullptr, *out = nullptr;
     };
     std::vector<Op> ops;
     using Buffer = std::unique_ptr<int16_t, decltype(&std::free)>;
+    // Single outstanding copy. The worker never touches the graph or
+    // calls ESP-DL. Join before releasing the flash mapping at close.
+    struct Loader {
+        SemaphoreHandle_t ready = nullptr, wake = nullptr;
+        TaskHandle_t task = nullptr;
+        const int16_t *src = nullptr;
+        int16_t *dst = nullptr;
+        int bytes = 0;
+        const float *audio = nullptr;
+        float *mel = nullptr, *fft = nullptr;
+        int frames = 0;
+        static void run(void *arg) {
+            auto &job = *static_cast<Loader *>(arg);
+            for (;;) {
+                xSemaphoreTake(job.wake, portMAX_DELAY);
+                if (job.audio) {
+                    mel_rows(job.audio, job.frames, job.mel, job.fft);
+                    job.audio = nullptr;
+                } else {
+                    if (!job.src) break;
+                    std::memcpy(job.dst, job.src, job.bytes);
+                }
+                xSemaphoreGive(job.ready);
+            }
+            xSemaphoreGive(job.ready);
+            vTaskDelete(nullptr);
+        }
+        void start() {
+            wake = xSemaphoreCreateBinary();
+            ready = xSemaphoreCreateBinary();
+            if (wake && ready && xTaskCreatePinnedToCore(run, "asr_load", 4096, this, 2, &task, 0) != pdPASS)
+                task = nullptr;
+        }
+        void send(int16_t *output, const int16_t *input, int count) {
+            src = input;
+            dst = output;
+            bytes = count * sizeof(int16_t);
+            xSemaphoreGive(wake);
+        }
+        void wait() { xSemaphoreTake(ready, portMAX_DELAY); }
+        ~Loader() {
+            if (task) {
+                send(nullptr, nullptr, 0);
+                wait();
+            }
+            if (ready) vSemaphoreDelete(ready);
+            if (wake) vSemaphoreDelete(wake);
+        }
+    } loader;
     Buffer x{nullptr, std::free}, y{nullptr, std::free};
 
     static bool valid(Tensor *t, int length = rows, int dim = 0) {
@@ -67,27 +121,73 @@ class StreamPlan {
         }
     }
 
+    // The packed W16 filters contain groups of eight output channels.
+    // Share y with history(), keeping two banks and one result tile in SRAM.
+    bool tiledProject(dl::Model &net, int i, int steps, int in, int out) {
+        const auto &op = ops[i];
+        auto *w = op.b;
+        if (!windowsReady || !w || w->cache || w->get_dtype() != dl::DATA_TYPE_INT16 ||
+            w->shape.size() != 2 || w->shape[0] != in || w->shape[1] != out ||
+            (out % 8 && out != 157)) return false;
+        const int tile = channels * extended / (2 * in + extended) / 8 * 8;
+        // ESP-DL 3.3.13 needs at least one complete vector even on the
+        // unaligned path. The 157-way classifier ends with 13, never 5.
+        if (tile < 8 || (out % tile && out % tile < 8)) return false;
+
+        const auto *src = w->get_element_ptr<int16_t>();
+        auto *dest = op.out->get_element_ptr<int16_t>();
+        auto *tmp = y.get() + 2 * tile * in;
+        auto load = [&](int off, int bank) {
+            int count = std::min(tile, out - off) * in;
+            auto *dst = y.get() + bank * tile * in;
+            if (loader.task) loader.send(dst, src + off * in, count);
+            else std::memcpy(dst, src + off * in, count * sizeof(int16_t));
+        };
+        load(0, 0);
+        for (int off = 0, bank = 0; off < out; off += tile, bank ^= 1) {
+            const int n = std::min(tile, out - off);
+            if (loader.task) loader.wait();
+            if (off + tile < out) load(off + tile, bank ^ 1);
+            w->cache = y.get() + bank * tile * in;
+            w->set_shape({in, n});
+            op.out->set_shape({1, steps, n});
+            op.out->cache = tmp;
+            net.run(nodes, i);
+            for (int t = 0; t < steps; ++t)
+                std::memcpy(dest + out*t + off, tmp + t*n, n * sizeof(int16_t));
+        }
+        w->cache = op.out->cache = nullptr;
+        w->set_shape({in, out});
+        op.out->set_shape({1, steps, out});
+        return true;
+    }
+
     void project(dl::Model &net, int i, int steps) {
         const auto &op = ops[i];
         const int in = op.a->shape.back(), out = op.out->shape.back();
         if (steps < rows) {
-            op.a->set_shape({1, steps, in});
-            op.out->set_shape({1, steps, out});
+            resize(op.a, steps);
+            resize(op.out, steps);
         }
-        // Keep repeatedly accessed activations in SRAM. Weights stay in flash.
         if (op.kind == Matrix) {
-            std::memcpy(x.get(), op.a->get_element_ptr(), steps * in * sizeof(int16_t));
+            if (op.a->get_element_ptr() != x.get())
+                std::memcpy(x.get(), op.a->get_element_ptr(), steps * in * sizeof(int16_t));
             op.a->cache = x.get();
-            op.out->cache = y.get();
-        }
-        net.run(nodes, i);
-        if (op.kind == Matrix) {
-            op.a->cache = op.out->cache = nullptr;
-            std::memcpy(op.out->get_element_ptr(), y.get(), steps * out * sizeof(int16_t));
+            if (!tiledProject(net, i, steps, in, out)) {
+                if (!windowsReady || out <= channels) op.out->cache = y.get();
+                net.run(nodes, i);
+                if (op.out->cache) {
+                    op.out->cache = nullptr;
+                    std::memcpy(op.out->get_element_ptr(), y.get(), steps * out * sizeof(int16_t));
+                }
+            }
+            op.a->cache = nullptr;
+        } else {
+            net.run(nodes, i);
         }
         if (steps < rows) {
-            op.a->set_shape({1, rows, in});
-            op.out->set_shape({1, rows, out});
+            resize(op.a, rows);
+            resize(op.out, rows);
         }
     }
 
@@ -110,7 +210,9 @@ public:
             else if (type == "Mul") op.kind = Mul;
             else if (type == "Add") op.kind = Add;
             else if (type == "Concat") op.kind = Concat;
-            else if (type != "Relu" && type != "RequantizeLinear" && type != "Reshape") {
+            else if (type == "Relu") op.kind = Relu;
+            else if (type == "RequantizeLinear") op.kind = Rescale;
+            else if (type != "Reshape") {
                 f->clear_map();
                 return false;
             }
@@ -123,7 +225,7 @@ public:
             }
             op.a = net.get_intermediate(in[0]);
             op.out = net.get_intermediate(out[0]);
-            if (binary) op.b = net.get_intermediate(in[1]);
+            if (binary || (op.kind == Matrix && in.size() == 2)) op.b = net.get_intermediate(in[1]);
         }
         f->clear_map();
         int blocks = 0, matrices = 0, norms = 0;
@@ -169,6 +271,27 @@ private:
             } else if (!valid(op.out)) return false;
             // All but the last Add of a history block use local SRAM.
             int end = op.kind == History ? i + 3*taps - 1 : i;
+            // Short-lived sums can share the matrix input workspace.
+            if (op.kind == Add && i < last && ops[i+1].a == op.out &&
+                (ops[i+1].kind == Norm || ops[i+1].kind == Relu)) {
+                op.local = true;
+                for (int k = i + 2; k <= last; ++k)
+                    if (ops[k].a == op.out || ops[k].b == op.out) op.local = false;
+            }
+            // In this graph Norm reads the complete row before replacing
+            // each element, ReLU is elementwise, and MatMul never writes
+            // its input. The residual rescale is the last reader of x.
+            if ((op.kind == Norm || op.kind == Relu) && i > first && ops[i-1].local &&
+                ops[i-1].out == op.a && i < last && ops[i+1].a == op.out &&
+                op.out->shape == op.a->shape &&
+                ((op.kind == Norm && ops[i+1].kind == Relu) ||
+                 (op.kind == Relu && ops[i+1].kind == Matrix))) {
+                op.local = true;
+                for (int k = i+2; k <= last; ++k) {
+                    if (k == i+2 && op.kind == Relu && ops[k].kind == Rescale) continue;
+                    if (ops[k].a == op.out || ops[k].b == op.out) op.local = false;
+                }
+            }
             int j = 0;
             while (j < slots && active[j]) ++j;
             if (j == slots) return false;
@@ -198,9 +321,11 @@ private:
         x.reset();
         y.reset();
         x.reset(buffer(n * width));
-        y.reset(buffer(n * width));
+        y.reset(buffer(n * (n == extended ? channels : width)));
         if (!x || !y) return false;
+
         windowsReady = n == extended;
+        if (windowsReady) loader.start();
         return true;
     }
 
@@ -211,6 +336,19 @@ public:
         pool.reset(static_cast<int16_t *>(heap_caps_aligned_alloc(
             16, (slots + 1) * stride * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
         return bool(pool);
+    }
+
+    void analyze(const float *pcm, int frames, float *mel) {
+        const int first = loader.task ? frames / 2 : frames;
+        if (loader.task) {
+            loader.audio = pcm + first * kHop;
+            loader.mel = mel + first * kMelBins;
+            loader.frames = frames - first;
+            loader.fft = reinterpret_cast<float *>(y.get());
+            xSemaphoreGive(loader.wake);
+        }
+        mel_rows(pcm, first, mel, reinterpret_cast<float *>(x.get()));
+        if (loader.task) loader.wait();
     }
 
     int16_t *input() { return pool.get() + slots * stride; }
@@ -227,6 +365,7 @@ public:
             Op &op = ops[i];
             op.saved = op.out->data;
             if (op.slot >= 0) op.out->data = pool.get() + op.slot * stride;
+            if (op.local) op.out->data = x.get();
             resize(op.out, steps + (op.kind == Concat ? taps : 0));
         }
         for (int i = first; i <= last; ++i) {

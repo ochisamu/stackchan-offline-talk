@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
+option(K151_LEXIBIT "Use the v0.4.0 kana model and distilled mio" ON)
 set(EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_LIST_DIR}/../ralomi"
     "${CMAKE_CURRENT_LIST_DIR}/../third_party/sanoTTS-jp/esp32/components")
@@ -15,7 +16,7 @@ FetchContent_Declare(stackchan_bsp
     URL_HASH SHA256=ff26feeea9a61d224a5f5baa122d6c93005d937475e70fa547445bf96dd6d81a)
 FetchContent_MakeAvailable(stackchan_bsp)
 idf_build_set_property(STACKCHAN_SERVO_SOURCE "${stackchan_bsp_SOURCE_DIR}/src/drivers/FTServo_Arduino/src")
-set(PROJECT_VER "0.3.0")
+set(PROJECT_VER "0.4.0")
 project(stackchan_offline_voice)
 
 # Keep the standalone StackChan decoder separate from the RLCD build.

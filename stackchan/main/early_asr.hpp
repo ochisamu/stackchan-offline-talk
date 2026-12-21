@@ -17,6 +17,9 @@ class EarlyAsr {
     TaskHandle_t task = nullptr;
     const int16_t *clip = nullptr;
     int pad = 0;
+    static constexpr int maxFrames = Utterance::maxVoiceFrames + Utterance::preRollFrames;
+    AsrFrame *frames = nullptr;
+    std::atomic<int> measured{0};
     std::atomic<int> requested{0}, completed{0};
     std::atomic<bool> finishing{false};
     int decoding = 0; // Only the worker writes this until join().
@@ -49,7 +52,7 @@ class EarlyAsr {
         auto audio = static_cast<float *>(heap_caps_malloc(size * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!audio) return false;
         std::fill_n(audio, pad, 0.f);
-        conditionForAsr(clip, count, audio + pad);
+        conditionForAsr(clip, count, audio + pad, measured.load() >= count ? frames : nullptr);
         const bool success = requested.load() == count &&
             ralomi_decode_open(audio, size, result, sizeof(result), [](void *context) {
                 auto &self = *static_cast<EarlyAsr *>(context);
@@ -78,6 +81,7 @@ public:
     EarlyAsr(const EarlyAsr &) = delete;
     ~EarlyAsr() {
         join(0, nullptr);
+        free(frames);
         if (done) vSemaphoreDelete(done);
         if (wake) vSemaphoreDelete(wake);
     }
@@ -93,11 +97,23 @@ public:
             if (!wake) return;
             pad = vad.padSamples();
             clip = stereo + 2 * vad.firstSample();
+            frames = static_cast<AsrFrame *>(heap_caps_malloc(maxFrames * sizeof(AsrFrame),
+                                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
             if (xTaskCreatePinnedToCore(run, "asr", 20480, this, 1, &task, 1) != pdPASS)
                 task = nullptr;
         }
         if (!task) return;
-        int n = vad.tailReady() ? vad.endSample() - vad.firstSample() : 0;
+        const int count = vad.endSample() - vad.firstSample();
+        static_assert(Utterance::samples == 320);
+        if (frames && count <= maxFrames * Utterance::samples) {
+            int at = measured.load();
+            while (at + Utterance::samples <= count) {
+                frames[at / Utterance::samples].measure(clip + 2*at, Utterance::samples);
+                at += Utterance::samples;
+            }
+            measured.store(at);
+        }
+        int n = vad.tailReady() ? count : 0;
         if (requested.exchange(n) != n && n) xSemaphoreGive(wake);
     }
 
@@ -109,6 +125,8 @@ public:
     const char *finish(const Utterance &vad, void (*poll)()) {
         const int count = vad.endSample() - vad.firstSample();
         join(count, poll);
+        free(frames);
+        frames = nullptr;
         return ok && decoding == count ? result : nullptr;
     }
 };

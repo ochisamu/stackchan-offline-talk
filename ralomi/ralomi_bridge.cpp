@@ -224,16 +224,11 @@ extern "C" bool ralomi_decode_open(const float *pcm, int samples, char *out, siz
     bool ok = true;
     const int total = ralomi::frame_count(samples);
 #ifdef STACKCHAN_MORA_BEAM
-    // Only widen the last few passes if that removes a weight sweep.
+    // Use balanced windows for complete clips longer than one regular pass.
     // An allocation failure leaves the standard path untouched.
     auto tail = ralomi::planTail(total / 4);
     if (tail.windows && plan && plan->reserveWindow()) {
         int pos = 0;
-        for (int i = 0; i < tail.prefix; ++i) {
-            if (!feed(pcm + pos * 4 * ralomi::kHop, 99 * ralomi::kHop + ralomi::kWindow, false)) return false;
-            pos += 25;
-            if (keep_going && !keep_going(context)) return false;
-        }
         for (auto &state : states)
             std::memcpy(state.input->get_element_ptr(), state.saved.data(), state.saved.size());
         const float scale = std::ldexp(1.0f, -features->get_exponent());
@@ -243,8 +238,7 @@ extern "C" bool ralomi_decode_open(const float *pcm, int samples, char *out, siz
             // completed group of four mel frames supplies one CTC step.
             for (int j = 0; j < steps; j += 25) {
                 const int count = std::min(25, steps - j) * 4;
-                ralomi::log_mel(pcm + (pos + j) * 4 * ralomi::kHop,
-                                (count - 1) * ralomi::kHop + ralomi::kWindow, mel);
+                plan->analyze(pcm + (pos + j) * 4 * ralomi::kHop, count, mel);
                 auto *dst = plan->input() + j * 160;
                 for (int i = 0; i < count * 40; ++i)
                     dst[i] = dl::quantize<int16_t>(mel[i], scale);

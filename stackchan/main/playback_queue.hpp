@@ -6,6 +6,16 @@
 namespace chibi_queue {
 constexpr size_t initialSamples = 7168;
 
+// For a complete 24 kHz clip, keep 5 ms of digital silence before the
+// first nonzero sample. Preserve aligned reads and all nonzero samples.
+inline size_t silentPrefix(const int16_t *pcm, size_t samples) {
+    constexpr size_t guard = 120;
+    size_t i = 0;
+    while (i < samples && pcm[i] == 0) ++i;
+    if (i == samples || i <= guard) return 0;
+    return (i - guard) & ~size_t(7);
+}
+
 // The prefix is already playing. Feed its successor before attention
 // blocks the producer, even if the ordinary batch threshold is larger.
 constexpr bool joinReady(size_t ready, int64_t leftUs) {

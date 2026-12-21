@@ -3,18 +3,41 @@
 #include <cmath>
 #include <cstdint>
 
+// One complete 20 ms frame, published once while capture is still active.
+// Keep separate statistics for both microphones and their unscaled sum.
+struct AsrFrame {
+    int64_t sum[3], square[3];
+    int low[3], high[3];
+
+    void measure(const int16_t *stereo, int n) {
+        AsrFrame v{};
+        for (int i = 0; i < n; ++i) {
+            const int l = stereo[2*i], r = stereo[2*i+1];
+            const int x[] = {l, r, l+r};
+            for (int c = 0; c < 3; ++c) {
+                v.sum[c] += x[c];
+                v.square[c] += int64_t(x[c]) * x[c];
+                if (!i || x[c] < v.low[c]) v.low[c] = x[c];
+                if (!i || x[c] > v.high[c]) v.high[c] = x[c];
+            }
+        }
+        *this = v;
+    }
+};
+
 // Mix the two CoreS3 microphones before applying one gain to the whole turn.
 // Fall back to the stronger channel if destructive interference cancels the mix.
-inline void conditionForAsr(const int16_t *stereo, int count, float *audio) {
+inline void conditionForAsr(const int16_t *stereo, int count, float *audio, const AsrFrame *frames = nullptr) {
     // The mic samples are integers. Sum L, R and L+R exactly and apply
     // the mixer's 1/2 gain after reduction, avoiding software FP64 per sample.
     int64_t sums[3]{}, squares[3]{};
-    for (int i = 0; i < count; ++i) {
-        int32_t left = stereo[2*i], right = stereo[2*i+1];
-        int32_t values[] = {left, right, left+right};
+    AsrFrame tmp;
+    for (int i = 0; i < count; i += 320) {
+        if (!frames) tmp.measure(stereo + 2*i, std::min(320, count-i));
+        const auto &v = frames ? frames[i/320] : tmp;
         for (int c = 0; c < 3; ++c) {
-            sums[c] += values[c];
-            squares[c] += int64_t(values[c])*values[c];
+            sums[c] += v.sum[c];
+            squares[c] += v.square[c];
         }
     }
     double variance[3], means[3];
@@ -29,15 +52,12 @@ inline void conditionForAsr(const int16_t *stereo, int count, float *audio) {
     float peak = 1, loudestFrame = 1;
     for (int i = 0; i < count; i += 320) {
         const int n = std::min(320, count - i);
-        int64_t sum = 0, energy = 0;
-        for (int j = i; j < i+n; ++j) {
-            int raw = channel == 2 ? int(stereo[2*j]) + stereo[2*j+1] : stereo[2*j+channel];
-            float x = (channel == 2 ? .5f*raw : float(raw)) - mean;
-            audio[j] = x;
-            sum += raw;
-            energy += int64_t(raw) * raw;
-            peak = std::max(peak, std::abs(x));
-        }
+        if (!frames) tmp.measure(stereo + 2*i, n);
+        const auto &v = frames ? frames[i/320] : tmp;
+        const int64_t sum = v.sum[channel], energy = v.square[channel];
+        const float scale = channel == 2 ? .5f : 1.f;
+        peak = std::max({peak, std::abs(scale*v.low[channel] - mean),
+                         std::abs(scale*v.high[channel] - mean)});
         // Subtracting the same DC offset does not change variance.
         double avg = double(sum)/n;
         float rms = std::sqrt(std::max(0., double(energy)/n - avg*avg));
@@ -46,7 +66,8 @@ inline void conditionForAsr(const int16_t *stereo, int count, float *audio) {
     float gain = std::min({20.f/32768, .10f/loudestFrame, .90f/peak});
     float previous = 0, filtered = 0;
     for (int i = 0; i < count; ++i) {
-        float x = audio[i];
+        int raw = channel == 2 ? int(stereo[2*i]) + stereo[2*i+1] : stereo[2*i+channel];
+        float x = (channel == 2 ? .5f*raw : float(raw)) - mean;
         filtered = x - previous + .95f * filtered;
         previous = x;
         audio[i] = std::clamp(gain * filtered, -.95f, .95f);

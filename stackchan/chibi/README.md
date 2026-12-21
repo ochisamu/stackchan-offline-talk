@@ -1,6 +1,6 @@
 # StackChan K151 で chibi-tts を動かす
 
-[配布版 v0.3.0 の導入](../FIRMWARE_RELEASE.md) ｜ [推論処理](chibi.cpp) ｜ [ESP32-S3 のベクトル演算](dot16.S) ｜ [mio の蒸留](student/) ｜ [旧版の分割合成](SENTENCE.md)
+[配布版 v0.4.0 の導入](../FIRMWARE_RELEASE.md) ｜ [かな処理と速度測定](lexibit/) ｜ [旧版の推論処理](chibi.cpp) ｜ [ESP32-S3 のベクトル演算](dot16.S) ｜ [mio の蒸留](student/) ｜ [旧版の分割合成](SENTENCE.md)
 
 **あいろぐさん（ailog）** の [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) から、[蒸留の手法と学習コード](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98/training)、ESP32-S3 向けの推論処理を使わせていただきました。 配布版では mio を蒸留し、返事を一度に合成します。電池表示をタップすると「今日はいい天気だね。」を合成します。頭に触れて離すと中止できます。
 
@@ -362,7 +362,7 @@ PC上で逐次生成と比較すると、読み上げテスト78文と別の質�
 ```sh
 g++ -std=c++20 -Iruntime -Istackchan/generated stackchan/tests/full_voice_test.cpp runtime/reply_support.c -o .cache/full-test
 .cache/full-test
-gcc -std=c11 -O3 -DKLM_BPE=1 -DKLM_DIM=256 -DKLM_HEADS=8 -DKLM_FF=768 -Itiny_lm stackchan/tests/prefill_test.c tiny_lm/klm.c -lm -o .cache/prefill-test
+gcc -std=c11 -O3 -DKLM_BATCH=12 -DKLM_BPE=1 -DKLM_DIM=256 -DKLM_HEADS=8 -DKLM_FF=768 -Itiny_lm stackchan/tests/prefill_test.c tiny_lm/klm.c -lm -o .cache/prefill-test
 .cache/prefill-test .cache/chibi-lab/model.bin < stackchan/voice/kohaku/phrases.tsv
 python3 stackchan/training/token_hints.py .cache/chibi-lab/model.bin > .cache/token_hints.h
 cmp .cache/token_hints.h stackchan/generated/token_hints.h

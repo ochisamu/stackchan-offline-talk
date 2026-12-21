@@ -6,7 +6,13 @@
 
 [▶ 音付き実機デモを再生（12秒）](https://ochisamu.github.io/stackchan-offline-talk/)　「こんにちは」と話しかけると、スタックチャンが「こんにちは。きょうもよろしくね」と返します。
 
-## v0.3.0 で mio を蒸留しました
+## v0.4.0 で返事が速くなりました
+
+「今日は疲れました」と聞くと「おつかれさま。少し休もうね」。K151 に同じテスト音声を流したところ、**発話終了の判定から、返事の音声が再生キューに入るまで平均 938 ms**（5回、932〜948 ms）でした。話し終わりを確かめる無音区間（640 ms）とスピーカーの出力遅延は含みません。
+
+LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部分を小型化しました。空いた領域を使って返答の候補をまとめて検証し、無音を待つ間にも音声認識を進めます。この返事は 2.688 秒分の音声を平均 513 ms で合成しました（RTF 0.191）。[実測値と測定条件](stackchan/chibi/lexibit/)
+
+## mio の蒸留
 
 **あいろぐさん（ailog）** の [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) から、[蒸留の手法と学習コード](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98/training)、ESP32-S3 向けの推論処理を使わせていただきました。 ありがとうございます！
 
@@ -24,9 +30,9 @@
 
 ## 実機で使う
 
-1. [K151 用ファーム v0.3.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.3.0/stackchan-k151-offline-talk-v0.3.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
+1. [K151 用ファーム v0.4.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.4.0/stackchan-k151-offline-talk-v0.4.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
 2. K151をUSBで接続して、元のファームをバックアップします。
-3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、10ファイルをまとめて書き込みます。v0.1.0、v0.2.0からの更新も同じ手順です。
+3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、8ファイルをまとめて書き込みます。v0.3.0 以前からの更新も同じ手順です。
 4. 頭か画面を軽くタップし、左右のLEDが点いたら話しかけてください。話し終わると自動で聞き取りを終え、表情と首を動かしながら返事を読み上げます。
 
 返事のあとは少しの間、そのまま続けて話せます。待ち受けで顔を長押しすると音量と話速を選べます。操作せずに60秒経つと画面が消え、タップすると目を覚まします。[詳しい操作とUSBコマンド](stackchan/README.md)
@@ -38,7 +44,7 @@
 | 声の検出 | WebRTC VAD（libfvad）。発話直前の音も保持します。 |
 | 日本語の聞き取り | Ralomi W16A16。複数のかな候補から読みを選びます。 |
 | 返事の生成 | 約291万パラメータの日本語対話モデルv5。操作案内などは端末内の知識表も使います。 |
-| 読み上げ | chibi-tts（mio、蒸留版）と chibi-yomi のかな・アクセント処理。 |
+| 読み上げ | chibi-tts（mio、蒸留版）と LexiBit-Yomi Fast から蒸留したかな用のモデル。 |
 
 短いやりとりを想定した実験用ファームです。似た音の名前や長い文は聞き違えることがあり、返事が文脈から外れることもあります。[対話モデルの評価と実際の誤答例](stackchan/training/corrections/RESULTS.md)
 
@@ -50,13 +56,14 @@ ESP-IDF **5.5.4** の環境で実行してください。初回のビルドに�
 git clone --recurse-submodules https://github.com/ochisamu/stackchan-offline-talk.git
 cd stackchan-offline-talk
 python3 tools/fetch_ralomi.py
-python3 stackchan/chibi/prepare.py
-idf.py -C stackchan -B "$PWD/.cache/build" build
+idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON build
 ```
 
 本体のコードは [stackchan/main](stackchan/main)、音声認識は [ralomi](ralomi)、対話モデルの追加学習は [stackchan/training](stackchan/training) にあります。
 
 ## ライセンスと音声クレジット
+
+sizumita さんの [LexiBit-Yomi Fast](https://huggingface.co/sizumita/lexibit-yomi) から蒸留した重みと字幕の音高・区切りラベルは [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) です。[出典・変更点](licenses/LexiBit-Yomi.md) ｜ [原著者の NOTICE](licenses/LexiBit-Yomi-NOTICE.txt)
 
 音声合成には、逆瀬川さんの [chibi-tts](https://github.com/simulacra-inc/chibi-tts) と、あいろぐさんの [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) を使用しています。移植部分は [Apache-2.0](stackchan/chibi/student/LICENSE) です。[原著者の NOTICE](stackchan/chibi/student/NOTICE) ｜ [変更内容とモデルの出典](stackchan/chibi/student/)
 
