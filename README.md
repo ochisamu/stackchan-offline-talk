@@ -8,6 +8,10 @@
 
 ## v0.4.0 で返事が速くなりました
 
+[![スタックチャンの返事。発話終了の判定から再生キューまで平均0.938秒。クリックで再生](media/stackchan-k151-094.jpg)](https://ochisamu.github.io/stackchan-offline-talk/quick.html)
+
+[▶ 高速化の過程と実機で合成した mio の声（36秒）](https://ochisamu.github.io/stackchan-offline-talk/quick.html) ｜ [MP4](media/stackchan-k151-094.mp4) ｜ [ファーム v0.4.0](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.4.0)
+
 「今日は疲れました」と聞くと「おつかれさま。少し休もうね」。K151 に同じテスト音声を流したところ、**発話終了の判定から、返事の音声が再生キューに入るまで平均 938 ms**（5回、932〜948 ms）でした。話し終わりを確かめる無音区間（640 ms）とスピーカーの出力遅延は含みません。
 
 LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部分を小型化しました。空いた領域を使って返答の候補をまとめて検証し、無音を待つ間にも音声認識を進めます。この返事は 2.688 秒分の音声を平均 513 ms で合成しました（RTF 0.191）。[実測値と測定条件](stackchan/chibi/lexibit/)
