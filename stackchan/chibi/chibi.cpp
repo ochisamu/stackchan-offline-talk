@@ -1747,19 +1747,14 @@ static int best(const Vec &values, int row, int width) {
     auto start = values.begin() + row * width;
     return int(max_element(start, start + width) - start);
 }
-struct Input {
-    vector<int> ids, pitch;
-    void push(int id, int level = 0) {
-        ids.push_back(id);
-        pitch.push_back(level);
-    }
-};
+using Input = SentenceTail;
 
 // The conversation engine supplies phonetic kana separately from the LCD
 // caption. Keep the contextual encoder and the accent/pitch heads.
-static bool readText(const string &text, Input &out, const char *caption) {
+static bool readText(const string &text, Input &out, const char *caption, size_t *cut) {
     vector<int> chars;
     vector<string> reading;
+    size_t boundaryChar = 0, boundaryMora = 0;
     auto collect = [&](const string &src, bool phonetic) {
         for (size_t i = 0; i < src.size();) {
             size_t start = i++;
@@ -1770,6 +1765,8 @@ static bool readText(const string &text, Input &out, const char *caption) {
                 c = "?";
             if (c == "！")
                 c = "!";
+            if (phonetic && cut && c == "。" && !boundaryChar)
+                boundaryChar = reading.size();
             if (c == "、")
                 c = "。";
             int id = findId(alphabet, c);
@@ -1810,6 +1807,8 @@ static bool readText(const string &text, Input &out, const char *caption) {
         ids.push_back(id);
         if (pair >= 0)
             ++i;
+        if (cut && i + 1 == boundaryChar)
+            boundaryMora = ids.size();
     }
     if (ids.empty() || cancelled)
         return false;
@@ -1855,6 +1854,8 @@ static bool readText(const string &text, Input &out, const char *caption) {
         if (end < int(ids.size())) {
             bool pause = best(boundary, end - 1, 3) == 2;
             out.push(pause ? 5 : 3);
+            if (pause && cut && size_t(end) == boundaryMora)
+                *cut = out.ids.size();
             label += pause ? "_" : "/";
         }
         i = end;
@@ -2382,7 +2383,7 @@ void SourceJob::advance(int budget) {
 }
 #endif
 bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progress, const char *caption,
-                float speed, Stream stream, void *context) {
+                float speed, Stream stream, void *context, SentenceTail *tail) {
     notify = progress;
 
     cancelled = false;
@@ -2406,8 +2407,24 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
         return false;
     }
     Input input;
-    if (!readText(text, input, caption))
-        return false;
+    if (tail && !tail->ids.empty()) {
+        if (tail->ids.size() != tail->pitch.size()) return false;
+        input = std::move(*tail);
+    } else {
+        size_t cut = 0;
+        if (!readText(text, input, caption, tail ? &cut : nullptr))
+            return false;
+        if (cut && cut + 1 < input.ids.size()) {
+            // Keep the pause on the first segment and frame each side with
+            // the ordinary start/end tokens. No change to the predicted pitch.
+            tail->push(1);
+            for (size_t i = cut; i < input.ids.size(); ++i)
+                tail->push(input.ids[i], input.pitch[i]);
+            input.ids.resize(cut);
+            input.pitch.resize(cut);
+            input.push(2);
+        }
+    }
     Band harmonic, hiss;
     Spectrum spec;
     if (!predict(input, spec, speed, stream != nullptr))
