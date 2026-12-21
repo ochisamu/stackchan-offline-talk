@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>スタックチャンと話そう｜chibi-tts 開発版の実機デモ</title>
+  <style>
+    body { max-width: 40rem; margin: auto; padding: 1rem; font: 1rem/1.65 system-ui,sans-serif; }
+    h1 { font-size: 1.45rem; margin: .6rem 0; }
+    video { width: 100%; max-height: 67vh; aspect-ratio: 3/4; display: block; margin: auto; background: #16171b; border-radius: 10px; }
+    nav { display: flex; flex-wrap: wrap; gap: 1rem; }
+    footer { margin: 1.25rem 0; font-size: .875rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>スタックチャンと話そう</h1>
+    <video controls playsinline preload="metadata" poster="media/stackchan-chibi-demo.jpg" aria-label="お腹がすいた、今日は寒いですね、と話しかけたときの実機の返事">
+      <source src="media/stackchan-chibi-demo.mp4" type="video/mp4">
+      <track kind="captions" srclang="ja" label="日本語" src="media/stackchan-chibi-demo.vtt">
+    </video>
+    <p>chibi-tts を使った開発版の実演です。ESP32-S3 単体で聞き取り、返答の生成、読み上げを行います。</p>
+    <p>録画の最初と最後のやりとりをつなぎました。撮影時の背景音を抑え、声の音量を調整しています。各会話は等速で、返事を待つ時間もそのままです。</p>
+    <nav><a href="media/stackchan-chibi-demo.mp4" download>音付きMP4を保存（22秒）</a><a href="./">従来版のデモ</a><a href="https://github.com/ochisamu/stackchan-offline-talk">GitHub</a></nav>
+  </main>
+  <footer>学習データ：<a href="https://amitaro.net/">あみたろの声素材工房</a>。本動画は実機の動作紹介用です。音声素材としての再利用はできません。</footer>
+</body>
+</html>

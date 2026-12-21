@@ -6,6 +6,8 @@
 
 [▶ 音付き実機デモを再生（12秒）](https://ochisamu.github.io/stackchan-offline-talk/)　「こんにちは」と話しかけると、スタックチャンが「こんにちは。きょうもよろしくね」と返します。
 
+[▶ chibi-tts 開発版の実機デモ（22秒・音声と日本語字幕付き）](https://ochisamu.github.io/stackchan-offline-talk/chibi.html)　「お腹がすいた」「今日は寒いですね」への返事を撮影しました。各会話は等速で、返事までの待ち時間を残し、背景ノイズを抑えています。以下で案内する配布版は sanoTTS-jp を使っています。
+
 ## 実機で使う
 
 1. [最新リリース](https://github.com/ochisamu/stackchan-offline-talk/releases/latest)の **Assets** からファームのZIPをダウンロードし、展開します。ファーム本体、音声認識モデル、対話モデルv5、書き込み手順が入っています。
