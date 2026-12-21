@@ -47,9 +47,17 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 4; ++i)
             std::copy(input[i].begin(), input[i].end(), prefix.begin() + i * input[i].size());
         vad.calibrate(prefix.data(), 4);
+        int candidate = -1;
         for (const auto &data : input) {
             auto result = vad.push(data.data());
+            if (vad.tailReady() && candidate < 0) candidate = vad.endSample();
             if (result == Utterance::Result::More) continue;
+            if (result == Utterance::Result::Silence) assert(candidate == -1);
+            if (result == Utterance::Result::End) {
+                assert(candidate >= 0 && vad.tailReady());
+                if (gap == 0) assert(candidate == vad.endSample());
+                if (gap == 26) assert(candidate < vad.endSample());
+            }
             assert(result == expected && vad.analyzedMs() >= lowMs && vad.analyzedMs() <= highMs);
             if (result != Utterance::Result::Silence) {
                 assert(vad.endSample() > vad.firstSample());
@@ -67,6 +75,43 @@ int main(int argc, char **argv) {
     check(0, 0, 1, Utterance::Result::End, 1300, 2300, 157);  // Already voiced during calibration.
     check(4, 0, 1, Utterance::Result::End, 1500, 2500);  // Speech at the ready cue.
     check(12, 15, 1, Utterance::Result::End, 2100, 2800);
+    // A 520 ms mid-sentence pause creates a candidate but does not end
+    // the turn. The old candidate may never be used for the longer clip.
+    check(12, 26, 1, Utterance::Result::End, 2100, 3100);
     check(184, 0, 1, Utterance::Result::End, 5100, 6050);
     check(0, 0, 8, Utterance::Result::Limit, 10000, 10600);
+    // An earlier pause earns grace only while the new prefix is being
+    // decoded. The extra silence must not become part of the ASR clip.
+    auto pauseTest = [&](int gap, int busyUntil, int resumeAfter) {
+        Utterance vad;
+        assert(vad.init());
+        auto push = [&](int index, bool busy = true) {
+            return vad.push(frame(index).data(), busy);
+        };
+        for (int i = 147; i < 220; ++i) {
+            if (i == 185) for (int j = 0; j < gap; ++j)
+                assert(push(j % 15) == Utterance::Result::More);
+            assert(push(i) == Utterance::Result::More);
+        }
+        for (int i = 0; i < 65; ++i) {
+            if (i == resumeAfter) {
+                const int previous = vad.endSample();
+                for (int j = 157; j < 185; ++j)
+                    assert(push(j) == Utterance::Result::More);
+                assert(vad.endSample() > previous);
+                assert(!vad.tailReady());
+                return -1;
+            }
+            if (push(i % 15, i < busyUntil) == Utterance::Result::End)
+                return i;
+        }
+        assert(false);
+        return -2;
+    };
+    assert(pauseTest(0, 0, -1) == pauseTest(0, 65, -1));
+    const int usual = pauseTest(26, 0, -1);
+    const int extended = pauseTest(26, 65, -1);
+    assert(extended >= usual + 6 && extended <= usual + Utterance::maxGraceFrames);
+    assert(pauseTest(26, usual + 3, -1) == usual + 3);
+    assert(pauseTest(26, 65, usual + 3) == -1);
 }

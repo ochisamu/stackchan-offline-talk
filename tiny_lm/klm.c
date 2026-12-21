@@ -33,7 +33,17 @@ _Static_assert(D==256 && H==8 && F==768, "unsupported BPE shape");
 #define T 128
 #endif
 #define HD (D/H)
-typedef struct { const int8_t *w; const float *scale; int rows,cols; } Matrix;
+#ifdef KLM_S3_PROJECT
+#include "lm_project.h"
+#endif
+typedef struct {
+    const int8_t *w;
+    const float *scale;
+    int rows,cols;
+#ifdef KLM_S3_PROJECT
+    int dma_ready;
+#endif
+} Matrix;
 typedef struct { const float *n1,*n2; Matrix qkv,o,up,down; } Block;
 struct klm {
     const uint32_t *chars;
@@ -103,6 +113,9 @@ static const float *floats(Reader *r,size_t n) {
 static Matrix matrix(Reader *r,int rows,int cols) {
     Matrix m={.w=take(r,(size_t)rows*cols),.scale=floats(r,rows),.rows=rows,.cols=cols};
     if(m.scale)for(int i=0;i<rows;i++)if(m.scale[i]<=0)r->bad=1;
+#ifdef KLM_S3_PROJECT
+    if (m.w) m.dma_ready = klm_prepare_s3(m.w, (size_t)rows * cols);
+#endif
     return m;
 }
 size_t klm_workspace_bytes(void) {return sizeof(klm)+(size_t)2*L*T*D*4;}
@@ -177,37 +190,50 @@ static void norm(float *out,const float *in,const float *w) {
     float gain=1/sqrtf(square/D+1e-5f);
     for(int i=0;i<D;i++)out[i]=in[i]*gain*w[i];
 }
-static void linear(klm *m,float *out,const float *in,const Matrix *w) {
+static float pack_row(int8_t *dst,const float *in,const Matrix *w) {
     float peak=1e-8f;for(int i=0;i<w->cols;i++)if(fabsf(in[i])>peak)peak=fabsf(in[i]);
     float inv=127/peak,scale=peak/127;
-    for(int i=0;i<w->cols;i++) {
-        int q=(int)lrintf(in[i]*inv);if(q>127)q=127;if(q< -127)q=-127;m->quant[i]=(int8_t)q;
+#ifdef KLM_S3_PROJECT
+    // The activation peak bounds every rounded result to [-127,127].
+    // Use the same round-to-nearest instruction as the S3 voice kernel.
+    if (!((uintptr_t)in & 15) && !(w->cols & 3)) {
+        chibi_pack8(in, dst, w->cols / 4, &inv);
+        return scale;
     }
+#endif
+    for(int i=0;i<w->cols;i++) {
+        int q=(int)lrintf(in[i]*inv);if(q>127)q=127;if(q< -127)q=-127;dst[i]=(int8_t)q;
+    }
+    return scale;
+}
+static void linear(klm *m,float *out,const float *in,const Matrix *w) {
+    float scale=pack_row(m->quant,in,w);
+#ifdef KLM_S3_PROJECT
+    if (w->dma_ready && klm_project_s3(w->w, w->scale, w->rows, w->cols,
+                                       m->quant, F, &scale, 1, out)) return;
+#endif
     for(int o=0;o<w->rows;o++)out[o]=(float)dot(w->w+(size_t)o*w->cols,m->quant,w->cols)*scale*w->scale[o];
 }
-int klm_step(klm *m,int token,float *logits) {
-    if(!m || token<0 || token>=V || m->position>=T)return -1;
-    int p=m->position;
-    for(int i=0;i<D;i++)m->x[i]=m->emb.w[token*D+i]*m->emb.scale[token]+m->pos[p*D+i];
-    for(int l=0;l<L;l++) {
-        Block *b=&m->block[l];norm(m->z,m->x,b->n1);linear(m,m->qkv,m->z,&b->qkv);
-        float *k=m->kv+(size_t)(2*l)*T*D,*v=k+T*D;
-        memcpy(k+p*D,m->qkv+D,D*4);memcpy(v+p*D,m->qkv+2*D,D*4);
+static void attend(klm *m,const float *query,const float *k,const float *v,int p,float *out) {
         for(int h=0;h<H;h++) {
             float max=-INFINITY;
             for(int t=0;t<=p;t++) {
-                float s=0;for(int i=0;i<HD;i++)s+=m->qkv[h*HD+i]*k[t*D+h*HD+i];
+                float s=0;for(int i=0;i<HD;i++)s+=query[h*HD+i]*k[t*D+h*HD+i];
                 m->scores[t]=s/sqrtf((float)HD);if(m->scores[t]>max)max=m->scores[t];
             }
             float sum=0;for(int t=0;t<=p;t++) {m->scores[t]=expf(m->scores[t]-max);sum+=m->scores[t];}
-            for(int i=0;i<HD;i++) {float s=0;for(int t=0;t<=p;t++)s+=m->scores[t]*v[t*D+h*HD+i];m->att[h*HD+i]=s/sum;}
+            for(int i=0;i<HD;i++) {float s=0;for(int t=0;t<=p;t++)s+=m->scores[t]*v[t*D+h*HD+i];out[h*HD+i]=s/sum;}
         }
-        linear(m,m->z,m->att,&b->o);for(int i=0;i<D;i++)m->x[i]+=m->z[i];
-        norm(m->z,m->x,b->n2);linear(m,m->ff,m->z,&b->up);
-        for(int i=0;i<F;i++)if(m->ff[i]<0)m->ff[i]=0;
-        linear(m,m->z,m->ff,&b->down);for(int i=0;i<D;i++)m->x[i]+=m->z[i];
-    }
-    norm(m->z,m->x,m->norm);linear(m,m->logits,m->z,&m->emb);m->position++;
+}
+
+static void finish_block(klm *m,const Block *b) {
+    linear(m,m->z,m->att,&b->o);for(int i=0;i<D;i++)m->x[i]+=m->z[i];
+    norm(m->z,m->x,b->n2);linear(m,m->ff,m->z,&b->up);
+    for(int i=0;i<F;i++)if(m->ff[i]<0)m->ff[i]=0;
+    linear(m,m->z,m->ff,&b->down);for(int i=0;i<D;i++)m->x[i]+=m->z[i];
+}
+
+static int choose(klm *m,float *logits) {
     if(logits)memcpy(logits,m->logits,sizeof(m->logits));
     int best=3;
     for(int i=3;i<V;i++) {
@@ -220,6 +246,148 @@ int klm_step(klm *m,int token,float *logits) {
         if(i!=4 && valid && m->logits[i]>m->logits[best])best=i;
     }
     return best;
+}
+
+static int predict_next(klm *m,float *logits) {
+    norm(m->z,m->x,m->norm);linear(m,m->logits,m->z,&m->emb);
+    return choose(m,logits);
+}
+
+static int step(klm *m,int token,float *logits,int prefix) {
+    if(!m || token<0 || token>=V || m->position>=T)return -1;
+    int p=m->position;
+    for(int i=0;i<D;i++)m->x[i]=m->emb.w[token*D+i]*m->emb.scale[token]+m->pos[p*D+i];
+    for(int l=0;l<L;l++) {
+        Block *b=&m->block[l];norm(m->z,m->x,b->n1);linear(m,m->qkv,m->z,&b->qkv);
+        float *k=m->kv+(size_t)(2*l)*T*D,*v=k+T*D;
+        memcpy(k+p*D,m->qkv+D,D*4);memcpy(v+p*D,m->qkv+2*D,D*4);
+        /* Earlier prompt positions only contribute KV to future tokens.
+           Once the last layer has stored them its output is dead. */
+        if(prefix && l==L-1) {m->position++;return 0;}
+        attend(m,m->qkv,k,v,p,m->att);
+        finish_block(m,b);
+    }
+    m->position++;
+    return predict_next(m,logits);
+}
+int klm_step(klm *m,int token,float *logits) {return step(m,token,logits,0);}
+int klm_prefill_token(klm *m,int token) {return step(m,token,NULL,1);}
+/* Reuse each PSRAM weight row across several prompt positions. The
+   attention loop still sees only keys up to and including its position. */
+enum { BATCH=8 };
+typedef struct {
+    _Alignas(16) int8_t q[BATCH][F];
+    float scale[BATCH];
+} Packed;
+
+static void pack_input(Packed *b,int i,const float *src,const Matrix *w) {
+    b->scale[i]=pack_row(b->q[i],src,w);
+}
+static void project_batch(const Packed *b,int n,const Matrix *w,float *out) {
+#ifdef KLM_S3_PROJECT
+    if (w->dma_ready && klm_project_s3(w->w, w->scale, w->rows, w->cols,
+                                       &b->q[0][0], F, b->scale, n, out)) return;
+#endif
+    for(int o=0;o<w->rows;o++) {
+        const int8_t *row=w->w+(size_t)o*w->cols;
+        for(int i=0;i<n;i++)
+            out[i*w->rows+o]=(float)dot(row,b->q[i],w->cols)*b->scale[i]*w->scale[o];
+    }
+}
+/* A draft needs all output distributions. Each row attends only to
+   its own past, so an incorrect suffix can be dropped without replay. */
+static int batch_forward(klm *m,const int *ids,int n,int predict,float *logits,int *used) {
+    if(!m || !ids || n<1 || n>BATCH || m->position>T-n)return -1;
+    for(int i=0;i<n;i++)if(ids[i]<0 || ids[i]>=V)return -1;
+    Packed *b=n>1 ? alloc_mem(sizeof(Packed),1) : NULL;
+    const int width=F>3*D?F:3*D;
+    const int scratch=used && V>width ? V : width;
+    float *x=b ? alloc_mem((size_t)n*(D+scratch)*sizeof(float),0) : NULL;
+    if(!x) {
+        free(b);
+        if(used)return klm_step(m,ids[0],logits);
+        for(int i=0;i<n-predict;i++)if(klm_prefill_token(m,ids[i]))return -1;
+        return predict ? klm_step(m,ids[n-1],logits) : 0;
+    }
+    float *tmp=x+n*D;
+    int base=m->position;
+    for(int i=0;i<n;i++)for(int j=0;j<D;j++)
+        x[i*D+j]=m->emb.w[ids[i]*D+j]*m->emb.scale[ids[i]]+m->pos[(base+i)*D+j];
+    for(int l=0;l<L;l++) {
+        const Block *blk=&m->block[l];
+        float *k=m->kv+(size_t)(2*l)*T*D,*v=k+T*D;
+        for(int i=0;i<n;i++) {
+            norm(m->z,x+i*D,blk->n1);
+            pack_input(b,i,m->z,&blk->qkv);
+        }
+        project_batch(b,n,&blk->qkv,tmp);
+        for(int i=0;i<n;i++) {
+            int p=base+i;
+            float *q=tmp+i*3*D;
+            memcpy(k+p*D,q+D,D*sizeof(float));
+            memcpy(v+p*D,q+2*D,D*sizeof(float));
+            if(l==L-1 && !used)continue;
+            attend(m,q,k,v,p,m->att);
+            pack_input(b,i,m->att,&blk->o);
+        }
+        if(l==L-1 && !used) {
+            /* Only the final prompt position needs this block's output.
+               Its Q has already been projected with the rest of the batch. */
+            if(predict) {
+                memcpy(m->x,x+(n-1)*D,D*sizeof(float));
+                attend(m,tmp+(n-1)*3*D,k,v,base+n-1,m->att);
+                finish_block(m,blk);
+            }
+            break;
+        }
+        project_batch(b,n,&blk->o,tmp);
+        for(int j=0;j<n*D;j++)x[j]+=tmp[j];
+        for(int i=0;i<n;i++) {
+            norm(m->z,x+i*D,blk->n2);
+            pack_input(b,i,m->z,&blk->up);
+        }
+        project_batch(b,n,&blk->up,tmp);
+        for(int j=0;j<n*F;j++)if(tmp[j]<0)tmp[j]=0;
+        for(int i=0;i<n;i++)pack_input(b,i,tmp+i*F,&blk->down);
+        project_batch(b,n,&blk->down,tmp);
+        for(int j=0;j<n*D;j++)x[j]+=tmp[j];
+    }
+    if(used) {
+        for(int i=0;i<n;i++) {
+            norm(m->z,x+i*D,m->norm);
+            pack_input(b,i,m->z,&m->emb);
+        }
+        project_batch(b,n,&m->emb,tmp);
+        int next;
+        do {
+            memcpy(m->logits,tmp+(*used-1)*V,V*sizeof(float));
+            next=choose(m,NULL);
+            if(*used==n || next!=ids[*used])break;
+            ++*used;
+        } while(1);
+        if(logits)memcpy(logits,m->logits,V*sizeof(float));
+        /* Unconfirmed KV rows are out of range and overwritten on reuse. */
+        m->position+=*used;
+        free(x);free(b);
+        return next;
+    }
+    m->position+=n;
+    free(x);free(b);
+    return predict ? predict_next(m,logits) : 0;
+}
+int klm_prefill(klm *m,const int *ids,int n) {
+    return batch_forward(m,ids,n,0,NULL,NULL);
+}
+int klm_prompt(klm *m,const int *ids,int n,float *logits) {
+    return batch_forward(m,ids,n,1,logits,NULL);
+}
+int klm_verify(klm *m,const int *ids,int n,int *used,float *logits) {
+    if(!m || !ids || !used || n<1 || n>BATCH || m->position>=T)return -1;
+    for(int i=0;i<n;i++)if(ids[i]<5 || ids[i]>=V)return -1;
+    if(n>T-m->position)n=T-m->position;
+    *used=1;
+    if(n==1)return klm_step(m,ids[0],logits);
+    return batch_forward(m,ids,n,1,logits,used);
 }
 int klm_encode(const klm *m,const char *text,int *ids,int capacity) {
     if(!m || !text || !ids || capacity<3)return -1;

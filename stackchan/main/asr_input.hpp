@@ -6,34 +6,42 @@
 // Mix the two CoreS3 microphones before applying one gain to the whole turn.
 // Fall back to the stronger channel if destructive interference cancels the mix.
 inline void conditionForAsr(const int16_t *stereo, int count, float *audio) {
-    double sums[3]{}, squares[3]{};
+    // The mic samples are integers. Sum L, R and L+R exactly and apply
+    // the mixer's 1/2 gain after reduction, avoiding software FP64 per sample.
+    int64_t sums[3]{}, squares[3]{};
     for (int i = 0; i < count; ++i) {
-        float left = stereo[2*i], right = stereo[2*i+1];
-        float values[] = {left, right, .5f * (left + right)};
+        int32_t left = stereo[2*i], right = stereo[2*i+1];
+        int32_t values[] = {left, right, left+right};
         for (int c = 0; c < 3; ++c) {
             sums[c] += values[c];
-            squares[c] += double(values[c]) * values[c];
+            squares[c] += int64_t(values[c])*values[c];
         }
     }
-    double variance[3];
-    for (int c = 0; c < 3; ++c)
-        variance[c] = squares[c] / count - std::pow(sums[c] / count, 2);
+    double variance[3], means[3];
+    for (int c = 0; c < 3; ++c) {
+        double scale = c==2 ? .5 : 1.;
+        means[c] = sums[c]*scale/count;
+        variance[c] = squares[c]*scale*scale/count - means[c]*means[c];
+    }
     int louder = variance[0] >= variance[1] ? 0 : 1;
     int channel = variance[2] >= .16 * variance[louder] ? 2 : louder;
-    float mean = sums[channel] / count;
+    float mean = means[channel];
     float peak = 1, loudestFrame = 1;
     for (int i = 0; i < count; i += 320) {
         const int n = std::min(320, count - i);
-        double sum = 0, energy = 0;
+        int64_t sum = 0, energy = 0;
         for (int j = i; j < i+n; ++j) {
-            float x = channel == 2 ? .5f * (int(stereo[2*j]) + stereo[2*j+1]) : stereo[2*j+channel];
-            x -= mean;
+            int raw = channel == 2 ? int(stereo[2*j]) + stereo[2*j+1] : stereo[2*j+channel];
+            float x = (channel == 2 ? .5f*raw : float(raw)) - mean;
             audio[j] = x;
-            sum += x;
-            energy += double(x) * x;
+            sum += raw;
+            energy += int64_t(raw) * raw;
             peak = std::max(peak, std::abs(x));
         }
-        loudestFrame = std::max(loudestFrame, float(std::sqrt(std::max(0., energy/n - (sum/n)*(sum/n)))));
+        // Subtracting the same DC offset does not change variance.
+        double avg = double(sum)/n;
+        float rms = std::sqrt(std::max(0., double(energy)/n - avg*avg));
+        loudestFrame = std::max(loudestFrame, channel==2 ? .5f*rms : rms);
     }
     float gain = std::min({20.f/32768, .10f/loudestFrame, .90f/peak});
     float previous = 0, filtered = 0;

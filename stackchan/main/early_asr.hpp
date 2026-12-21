@@ -1,0 +1,114 @@
+#pragma once
+#include "asr_input.hpp"
+#include "utterance.hpp"
+#include "ralomi_bridge.h"
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include <atomic>
+#include <cstdlib>
+
+// There is only one recognizer. A 300 ms pause makes the retained prefix
+// immutable, but does not commit the turn. If speech resumes, reuse the
+// loaded model, discard the old scores and recondition the entire clip.
+class EarlyAsr {
+    SemaphoreHandle_t done = nullptr, wake = nullptr;
+    TaskHandle_t task = nullptr;
+    const int16_t *clip = nullptr;
+    int pad = 0;
+    std::atomic<int> requested{0}, completed{0};
+    std::atomic<bool> finishing{false};
+    int decoding = 0; // Only the worker writes this until join().
+    char result[1024]{};
+    bool ok = false;
+
+    static void run(void *arg) {
+        auto &self = *static_cast<EarlyAsr *>(arg);
+        const bool opened = ralomi_open();
+        for (;;) {
+            xSemaphoreTake(self.wake, portMAX_DELAY);
+            // Read the final flag first: a concurrent finish() either
+            // publishes its count here or leaves another wake-up pending.
+            const bool final = self.finishing.load();
+            const int n = self.requested.load();
+            if (n > 0 && n != self.decoding) {
+                self.decoding = n;
+                self.ok = opened && self.decode(n);
+                self.completed.store(n);
+            }
+            if (final) break;
+        }
+        ralomi_close();
+        xSemaphoreGive(self.done);
+        vTaskDelete(nullptr);
+    }
+
+    bool decode(int count) {
+        const int size = count + pad;
+        auto audio = static_cast<float *>(heap_caps_malloc(size * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!audio) return false;
+        std::fill_n(audio, pad, 0.f);
+        conditionForAsr(clip, count, audio + pad);
+        const bool success = requested.load() == count &&
+            ralomi_decode_open(audio, size, result, sizeof(result), [](void *context) {
+                auto &self = *static_cast<EarlyAsr *>(context);
+                return self.requested.load() == self.decoding;
+            }, this);
+        free(audio);
+        return success;
+    }
+
+    void join(int count, void (*poll)()) {
+        if (!task) return;
+        requested.store(count);
+        finishing.store(true);
+        xSemaphoreGive(wake);
+        while (xSemaphoreTake(done, pdMS_TO_TICKS(40)) != pdTRUE)
+            if (poll) poll();
+        task = nullptr;
+        vSemaphoreDelete(done);
+        vSemaphoreDelete(wake);
+        done = wake = nullptr;
+        vTaskDelay(2); // Let the idle task reclaim the transient worker stack.
+    }
+
+public:
+    EarlyAsr() = default;
+    EarlyAsr(const EarlyAsr &) = delete;
+    ~EarlyAsr() {
+        join(0, nullptr);
+        if (done) vSemaphoreDelete(done);
+        if (wake) vSemaphoreDelete(wake);
+    }
+
+    // The start and padding are fixed at onset. Only publish completed
+    // microphone blocks. The caller owns the stereo storage until join.
+    void advance(const Utterance &vad, const int16_t *stereo) {
+        if (!vad.started()) return;
+        if (!done) {
+            done = xSemaphoreCreateBinary();
+            if (!done) return;
+            wake = xSemaphoreCreateBinary();
+            if (!wake) return;
+            pad = vad.padSamples();
+            clip = stereo + 2 * vad.firstSample();
+            if (xTaskCreatePinnedToCore(run, "asr", 20480, this, 1, &task, 1) != pdPASS)
+                task = nullptr;
+        }
+        if (!task) return;
+        int n = vad.tailReady() ? vad.endSample() - vad.firstSample() : 0;
+        if (requested.exchange(n) != n && n) xSemaphoreGive(wake);
+    }
+
+    bool decodingTail() const {
+        const int n = requested.load();
+        return n > 0 && completed.load() != n;
+    }
+
+    const char *finish(const Utterance &vad, void (*poll)()) {
+        const int count = vad.endSample() - vad.firstSample();
+        join(count, poll);
+        return ok && decoding == count ? result : nullptr;
+    }
+};

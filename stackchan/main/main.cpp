@@ -9,6 +9,8 @@
 #include "freertos/task.h"
 #include "ralomi_bridge.h"
 #include "speech.h"
+#include "chibi.hpp"
+#include "chibi_profile.hpp"
 extern "C" {
 #include "klm.h"
 #include "lm_bridge.h"
@@ -22,12 +24,16 @@ extern "C" {
 #include "listening_light.hpp"
 #include "utterance.hpp"
 #include "asr_input.hpp"
+#include "early_asr.hpp"
+#include "features.h"
 #include "neck.hpp"
+#include "playback_queue.hpp"
 #include "voice_controls.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 
 namespace {
 using screen::State;
@@ -37,9 +43,20 @@ ListeningLight listeningLight;
 int64_t retryLightOffAt = 0;
 constexpr int rate = Utterance::rate, diagnosticSamples = 5 * rate;
 VoiceControls controls;
+// Only the current synchronous USB playback test uses the lower mixer
+// setting. Never change the user's saved volume or the exported PCM.
+bool usbPlaybackTest = false;
+constexpr uint8_t testVolume = 55;
+uint8_t playbackVolume() {
+    const auto normal = controls.levels[controls.volume];
+    return usbPlaybackTest ? std::min(normal, testVolume) : normal;
+}
+bool useChibi = true;
 bool replied = false;
 int followups = 0;
 void showSettings() {
+    screen::chibiSelected=useChibi;
+    screen::showVoiceSwitch=enableSano;
     screen::volumeChoice = controls.volume;
     screen::speedChoice = controls.speed;
     screen::show(State::Settings, "");
@@ -52,6 +69,15 @@ template<typename T> Buffer<T> allocate(size_t count) {
 void logText(const char *msg) {
     // A USB host is optional. A full log queue must never stall a battery-powered turn.
     usb_serial_jtag_write_bytes(msg, std::strlen(msg), 0);
+}
+void setPlaybackVolume() {
+    const auto level = playbackVolume();
+    M5.Speaker.setVolume(level);
+    if (usbPlaybackTest) {
+        char msg[40];
+        std::snprintf(msg, sizeof msg, "TEST_VOLUME:%u\n", unsigned(level));
+        logText(msg);
+    }
 }
 void wakeForInput() {
     if (screen::activity()) logText("DISPLAY:on\n");
@@ -66,90 +92,205 @@ void setListeningLight(bool listening) {
         retryLightOffAt = esp_timer_get_time() + 1000000;
     }
 }
+void pollPowerButton() {
+    static int64_t nextPoll = 0;
+    const int64_t now = esp_timer_get_time();
+    if (now < nextPoll) return;
+    nextPoll = now + 50000;
+    // The AXP2101 latches a short press until getKeyState() reads it.
+    constexpr uint8_t shortPress = 2;
+    if (!(M5.Power.getKeyState() & shortPress)) return;
+    logText("POWER:off\n");
+    M5.Speaker.stop();
+    M5.Speaker.end();
+    M5.Mic.end();
+    setListeningLight(false);
+    neck.releaseForPowerOff();
+    M5.Display.setBrightness(0);
+    M5.Power.powerOff();
+}
+
+[[noreturn]] void waitForPowerOff() {
+    M5.Power.getKeyState(); // Discard the startup event on the error screen as well.
+    for (;;) {
+        pollPowerButton();
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
 void retry(const char *reason, const char *label) {
     neck.finish();
     logText("ERROR:"); logText(reason); logText("\n");
     screen::show(State::Retry, label);
 }
 void ready() { screen::show(State::Ready, "スタックチャン"); }
-void speak(const char *reading, const char *display) {
+void logDuration(const char *name, int64_t start) {
+    char line[72];
+    std::snprintf(line, sizeof(line), "%s:%lld\n", name, static_cast<long long>((esp_timer_get_time() - start) / 1000));
+    logText(line);
+}
+
+float speechLevel(const int16_t *pcm, size_t samples) {
+    float energy = 0;
+    for (size_t i = 0; i < samples; i += 4) {
+        float v = pcm[i] / 32768.f;
+        energy += v * v;
+    }
+    float rms = samples ? std::sqrt(energy / ((samples + 3) / 4)) : 0;
+    return std::clamp((rms - .008f) * 9.f, 0.f, 1.f);
+}
+
+static int64_t turnStart = 0, voiceStart = 0;
+void speakSano(const char *reading, const char *display) {
+    pollPowerButton();
+    const int64_t renderAt = esp_timer_get_time();
     screen::caption(display);
     screen::show(State::Rendering, "声をつくっています");
     char normalized[1024];
-    size_t count = 0;
     if (klm_tts_text(reading, normalized, sizeof(normalized)) <= 0) {
         retry("TTS_TEXT", "読み上げられませんでした"); return;
     }
-    Buffer<int16_t> pcm(speech_render(normalized, &count, controls.speed == 0), &std::free);
-    if (!pcm || !M5.Speaker.begin()) { retry("TTS_OUTPUT", "音声を準備できませんでした"); return; }
-    M5.Speaker.setVolume(controls.levels[controls.volume]);
-    screen::show(State::Speaking, "お話し中");
-    neck.nod();
-    bool ok = M5.Speaker.playRaw(pcm.get(), count, SAAN_SR, false, 1, 0);
+    if (!M5.Speaker.begin()) { retry("TTS_OUTPUT", "音声を準備できませんでした"); return; }
+    setPlaybackVolume();
+    size_t total = 0;
+    std::unique_ptr<SpeechStream, decltype(&speech_close)> stream(
+        speech_open(normalized, controls.speed == 0, &total), &speech_close);
+    auto pcm = allocate<int16_t>(total);
     const auto cfg = M5.Speaker.config();
     const int64_t drainUs = 1000000LL * cfg.dma_buf_len * cfg.dma_buf_count / cfg.sample_rate;
-    int64_t start = esp_timer_get_time();
-    int64_t until = start + 2000000 + count * 1000000ULL / SAAN_SR;
+    size_t produced = 0, queued = 0;
+    // Keep the submitted prefix immutable until end() has joined the mixer.
+    // On K151 the mixer, display and servos slow down synthesis after playback
+    // starts. Keep half a reply ready even if the initial pulls are fast.
+    constexpr size_t packet = SAAN_SR / 8;
+    const size_t minimumLead = std::min(total, std::max(2 * packet, total / 2));
+    size_t prebuffer = minimumLead, firstBlock = 0;
+    int64_t firstBlockAt = 0, playbackAt = 0, drainDeadline = 0;
+    bool ok = stream && pcm, interrupted = false;
     head.reset();
-    bool interrupted = false;
-    while (ok && M5.Speaker.isPlaying(0)) {
-        if (head.released(esp_timer_get_time())) {
-            M5.Speaker.stop(0);
-            interrupted = true;
-            break;
+    while (ok && (queued < total || M5.Speaker.isPlaying(0))) {
+        pollPowerButton();
+        if (head.released(esp_timer_get_time())) { interrupted = true; break; }
+        if (produced < total) {
+            int n = speech_next(stream.get(), pcm.get() + produced, total - produced);
+            if (n <= 0) { ok = false; break; }
+            produced += n;
+            const int64_t now = esp_timer_get_time();
+            if (!firstBlockAt) {
+                firstBlockAt = now;
+                firstBlock = produced;
+            } else if (!queued && produced >= 2 * packet) {
+                // Exclude the first pull's decoder warmup. On a slow render,
+                // accumulate enough audio to cover the estimated remaining work.
+                double usPerSample = 1.15 * (now - firstBlockAt) / (produced - firstBlock);
+                if (usPerSample > 1000000.0 / SAAN_SR) {
+                    size_t lead = total * (1.0 - 1000000.0 / (SAAN_SR * usPerSample));
+                    prebuffer = std::clamp(2 * packet + lead, minimumLead, total);
+                }
+            }
+            if (produced == total) {
+                stream.reset();
+                logDuration("TTS_ALL_PCM_MS", renderAt);
+                drainDeadline = now + 2000000 + total * 1000000LL / SAAN_SR;
+            }
         }
-        const int64_t elapsed = esp_timer_get_time() - start;
-        if (start + elapsed > until) { ok = false; break; }
-        // Match the envelope to the samples reaching the speaker after DMA buffering.
-        const size_t offset = std::min(count, static_cast<size_t>(std::max<int64_t>(0, elapsed - drainUs) * SAAN_SR / 1000000));
-        const size_t window = std::min<size_t>(count - offset, SAAN_SR / 40);
-        float energy = 0;
-        for (size_t i = 0; i < window; i += 4) {
-            float v = pcm.get()[offset + i] / 32768.f;
-            energy += v * v;
+        size_t slots = M5.Speaker.isPlaying(0);
+        if (produced >= prebuffer && slots < 2 && queued < produced &&
+            (produced == total || produced - queued >= packet)) {
+            // Submit all available samples. Restricting the packet size here
+            // can starve the mixer even with a large synthesized backlog.
+            size_t n = produced - queued;
+            if (!M5.Speaker.playRaw(pcm.get() + queued, n, SAAN_SR, false, 1, 0)) { ok = false; break; }
+            if (!queued) {
+                playbackAt = esp_timer_get_time();
+                logDuration("TTS_FIRST_QUEUE_MS", renderAt);
+                logDuration("VOICE_TO_QUEUE_MS", voiceStart);
+                logDuration("TURN_FIRST_QUEUE_MS", turnStart);
+                screen::show(State::Speaking, "お話し中");
+                neck.nod();
+            } else if (!slots) {
+                // Re-anchor the face if synthesis fell behind actual playback.
+                playbackAt = esp_timer_get_time() - queued * 1000000LL / SAAN_SR;
+                logText("SPEAKER:queue_empty\n");
+            }
+            queued += n;
         }
-        float rms = window ? std::sqrt(energy / ((window + 3) / 4)) : 0;
-        neck.tick();
-        screen::tick(std::clamp((rms - .008f) * 9.f, 0.f, 1.f));
-        vTaskDelay(pdMS_TO_TICKS(10));
+        if (queued) {
+            const int64_t elapsed = std::max<int64_t>(0, esp_timer_get_time() - playbackAt - drainUs);
+            size_t offset = std::min(queued, size_t(elapsed * SAAN_SR / 1000000));
+            neck.tick();
+            screen::tick(speechLevel(pcm.get() + offset, std::min(queued - offset, size_t(SAAN_SR / 40))));
+        }
+        if (drainDeadline && esp_timer_get_time() > drainDeadline) { ok = false; break; }
+        vTaskDelay(1);
     }
-    if (ok && !interrupted) vTaskDelay(pdMS_TO_TICKS(10 + drainUs / 1000));
-    // end() stops the mixer before the PCM buffer can go out of scope.
+    if (!ok || interrupted) M5.Speaker.stop(0);
+    else vTaskDelay(pdMS_TO_TICKS(10 + drainUs / 1000));
     M5.Speaker.end();
     neck.finish();
-    if (!ok) { retry("SPEAKER", "再生できませんでした"); return; }
+    if (!ok) { retry("TTS_OUTPUT", "音声を再生できませんでした"); return; }
     replied = true;
     if (interrupted) { logText("SPEAKER_STOPPED\n"); screen::caption(""); ready(); return; }
     char metric[80];
-    std::snprintf(metric, sizeof(metric), "SPEAKER_DONE:samples=%u rate=%d volume=%u\n", unsigned(count), SAAN_SR, unsigned(M5.Speaker.getVolume()));
+    std::snprintf(metric, sizeof(metric), "SPEAKER_DONE:samples=%u rate=%d volume=%u\n", unsigned(total), SAAN_SR, unsigned(playbackVolume()));
     logText(metric);
     ready();
 }
 
-void replyTo(const char *text) {
+void tryChibi(const char *text,bool exportAudio=false,bool silent=false,const char *display=nullptr,
+              int delayMs = -2, float testSpeed = 0.f);
+enum class PaceTest { Off, Whole, Auto };
+static PaceTest testPaceMode = PaceTest::Off;
+static bool splitReplies = true; // Temporary USB override, not stored in NVS.
+constexpr int wholeReply = -2, autoReply = -3;
+void speak(const char *reading,const char *display) {
+    // Time both engines from receipt of the complete reply, including LCD updates.
+    voiceStart = esp_timer_get_time();
+    if (useChibi) {
+        const bool split = testPaceMode == PaceTest::Auto || (testPaceMode == PaceTest::Off && splitReplies);
+        tryChibi(reading, testPaceMode != PaceTest::Off, false, display ? display : reading,
+                 split ? autoReply : wholeReply);
+    } else speakSano(reading, display);
+}
+
+void onInference() {
+    pollPowerButton();
+    neck.pollStart();
+    screen::react();
+}
+void replyTo(const char *text, bool fromMic=false) {
+    const int64_t started = esp_timer_get_time();
+    pollPowerButton();
     wakeForInput();
     screen::caption(text);
     screen::show(State::Thinking, "考えています");
-    neck.think();
+    if (!fromMic) turnStart = started;
+    if (!fromMic || !useChibi) neck.think(useChibi);
+    else neck.pollStart();
     char output[256] = {};
     reply_fact fact{};
     if (stackchan_lookup(text, fact)) {
         logText("LOCAL_REPLY:"); logText(fact.id); logText("\n");
+        logDuration("REPLY_MS", started);
         speak(fact.reading, fact.display);
-    } else if (lm_bridge_reply(text, output, sizeof(output), logText)) {
+    } else if (lm_bridge_reply_progress(text, output, sizeof(output), logText, onInference)) {
         const auto reply = stackchan_generated(output);
+        logDuration("REPLY_MS", started);
         speak(reply.reading, reply.display);
     } else retry("REPLY", "もう一度話してね");
 }
 
 void recognize(const float *samples, int count) {
-    screen::show(State::Recognizing, "聞きとっています");
+    const int64_t started = esp_timer_get_time();
+    pollPowerButton();
     char text[1024] = {};
-    if (!ralomi_transcribe(samples, count, text, sizeof(text))) {
+    if (!ralomi_transcribe_progress(samples, count, text, sizeof(text), onInference)) {
         retry("NO_WORDS", "聞きとれませんでした"); return;
     }
+    logDuration("ASR_MS", started);
+    logDuration("TURN_ASR_READY_MS", turnStart);
     logText("HEARD:"); logText(text); logText("\n");
-    replyTo(text);
+    replyTo(text,true);
 }
 
 bool usbBytes(const void *data, size_t size) {
@@ -166,6 +307,7 @@ bool usbBytes(const void *data, size_t size) {
 bool waitForMic(size_t outstanding, int timeoutMs) {
     const int64_t deadline = esp_timer_get_time() + timeoutMs * 1000LL;
     while (M5.Mic.isRecording() >= outstanding) {
+        pollPowerButton();
         if (esp_timer_get_time() >= deadline) return false;
         vTaskDelay(1);
     }
@@ -212,7 +354,7 @@ void recordDiagnostic() {
     else retry("SERIAL", "転送を中断しました");
 }
 
-void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int16_t> stereo) {
+void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int16_t> &stereo, EarlyAsr &early) {
     if (result == Utterance::Result::Error || result == Utterance::Result::More) {
         retry("MIC_READ", "録音できませんでした"); return;
     }
@@ -222,11 +364,27 @@ void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int1
         ready();
         return;
     }
+    // React as soon as capture stops, before conditioning the clip.
+    screen::caption("");
+    screen::show(State::Recognizing, "聞きとっています");
+    logDuration("VAD_TO_FACE_MS", turnStart);
+
     int count = vad.endSample() - vad.firstSample();
     char metric[120];
     std::snprintf(metric, sizeof(metric), "VAD_END:%s elapsed_ms=%d kept_ms=%d\n",
                   result == Utterance::Result::Limit ? "limit" : "pause", vad.analyzedMs(), count * 1000 / rate);
     logText(metric);
+    const char *recognized = early.finish(vad, onInference);
+    if (useChibi) neck.think(true);
+    if (recognized) {
+        stereo.reset();
+        logDuration("TURN_ASR_READY_MS", turnStart);
+        logText("HEARD:"); logText(recognized); logText("\n");
+        replyTo(recognized, true);
+        return;
+    }
+    // A missing worker or an unsuccessful decode gets one synchronous
+    // attempt on the complete recording.
     const int pad = vad.padSamples();
     auto audio = allocate<float>(count + pad);
     if (!audio) { retry("MEMORY", "メモリが足りません"); return; }
@@ -244,6 +402,7 @@ void listen(bool follow = false) {
     constexpr int blocks = (Utterance::waitFrames + Utterance::maxVoiceFrames + blockFrames - 1) / blockFrames;
     auto stereo = allocate<int16_t>(blocks * blockSamples * 2);
     Utterance vad;
+    EarlyAsr early;
     if (!stereo || !vad.init()) { retry("VAD_INIT", "録音を準備できませんでした"); return; }
     if (!startMic(stereo.get(), blockSamples)) return;
     auto queueBlock = [&](int block) {
@@ -282,24 +441,26 @@ void listen(bool follow = false) {
         }
         bool alreadySpeaking = vad.started();
         for (int f = 0; f < blockFrames && result == Utterance::Result::More; ++f)
-            result = vad.push(stereo.get() + (block * blockSamples + f * Utterance::samples) * 2);
+            result = vad.push(stereo.get() + (block * blockSamples + f * Utterance::samples) * 2, early.decodingTail());
         if (!alreadySpeaking && vad.started()) {
             logText("VAD_START\n");
             screen::show(State::Listening, "聞いてるよ");
         }
+        early.advance(vad, stereo.get());
         if (follow && !vad.started() && vad.analyzedMs() >= 2800) result = Utterance::Result::Silence;
         if (vad.started()) screen::tick(vad.meter());
     }
+    turnStart=esp_timer_get_time();
     stopMic();
     if (follow && result == Utterance::Result::Silence) {
         logText("FOLLOWUP:idle\n");
         ready();
         return;
     }
-    finishUtterance(result, vad, std::move(stereo));
+    finishUtterance(result, vad, stereo, early);
 }
 
-void testAudio() {
+void testAudio(bool paced = false) {
     wakeForInput();
     auto *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(0x42), "testaudio");
     uint32_t n = 0;
@@ -312,9 +473,10 @@ void testAudio() {
     // Replay the stored fixture through the same detector, conditioning and ASR
     // as a mic turn. Append silence so a fixture ending in speech can release.
     constexpr int frame = Utterance::samples;
-    const int size = ((int(n) + frame - 1) / frame + Utterance::silenceFrames + 10) * frame;
+    const int size = ((int(n) + frame - 1) / frame + Utterance::silenceFrames + Utterance::maxGraceFrames + 10) * frame;
     auto stereo = allocate<int16_t>(2 * size);
     Utterance vad;
+    EarlyAsr early;
     if (!stereo || !vad.init()) { retry("VAD_INIT", "録音を準備できませんでした"); return; }
     for (int i = 0; i < size; ++i) {
         const auto v = i < int(n) ? std::lround(std::clamp(audio.get()[i], -1.f, 1.f) * 32767) : 0;
@@ -324,9 +486,20 @@ void testAudio() {
     // The diagnostic fixture has a leading room-tone segment.
     vad.calibrate(stereo.get(), 2);
     auto result = Utterance::Result::More;
-    for (int i = 0; i < size && result == Utterance::Result::More; i += frame)
-        result = vad.push(stereo.get() + 2*i);
-    finishUtterance(result, vad, std::move(stereo));
+    // TESTPACE releases completed blocks at microphone cadence. TESTCHAT
+    // remains the original instantaneous fixture for historical comparisons.
+    const TickType_t start = xTaskGetTickCount();
+    for (int i = 0; i < size && result == Utterance::Result::More; i += frame) {
+        result = vad.push(stereo.get() + 2*i, early.decodingTail());
+        if (paced && ((i + frame) % blockSamples == 0 || result != Utterance::Result::More)) {
+            const auto target = pdMS_TO_TICKS(vad.analyzedMs());
+            const auto elapsed = xTaskGetTickCount() - start;
+            if (elapsed < target) vTaskDelay(target - elapsed);
+            early.advance(vad, stereo.get());
+        }
+    }
+    turnStart=esp_timer_get_time();
+    finishUtterance(result, vad, stereo, early);
 }
 void reportModelHash() {
     const auto *partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(0x43), "tiny_lm");
@@ -352,7 +525,344 @@ void reportModelHash() {
     std::snprintf(line + pos, sizeof(line) - pos, "\n");
     logText(line);
 }
+constexpr char demoText[] = "今日はいい天気だね。";
+struct ChibiPlayback {
+    const int16_t *pcm;
+    int64_t start;
+    bool conversation;
+    size_t queued = 0;
+    int64_t playAt = 0;
+    int64_t lastPaint = 0;
+    bool opened = false, failed = false, stopped = false;
+    int64_t minLead = INT64_MAX;
+
+    bool pump(size_t ready, size_t total, bool joining = false) {
+        const bool last = ready == total;
+        // With partial face updates, five six-frame chunks leave enough
+        // audio for the first paint and servo I/O (299 ms after lookahead).
+        if (!last && ready < chibi_queue::initialSamples) return true;
+        if (!opened) {
+            if (!M5.Speaker.begin()) return false;
+            opened = true;
+            setPlaybackVolume();
+            screen::show(State::Speaking, "お話し中");
+        }
+        do {
+            const auto now = esp_timer_get_time();
+            pollPowerButton();
+            if (head.released(now)) { stopped = true; return false; }
+            if (playAt && now - playAt > 7000000) return false;
+            size_t slots = M5.Speaker.isPlaying(0);
+            const auto remaining = playAt + int64_t(queued) * 1000000LL / chibi::sampleRate - now;
+            if (slots < 2 && (joining || chibi_queue::shouldQueue(queued, ready, remaining, total))) {
+                if (queued) {
+                    minLead = std::min<int64_t>(minLead, remaining);
+                    if (!slots) logText("SPEAKER:queue_empty\n");
+                }
+                if (!M5.Speaker.playRaw(pcm + queued, ready - queued, chibi::sampleRate, false, 1, 0)) return false;
+                if (!queued) {
+                    playAt = esp_timer_get_time();
+                    logDuration("CHIBI_FIRST_QUEUE_MS", start);
+                    if (conversation) {
+                        logDuration("VOICE_TO_QUEUE_MS", voiceStart);
+                        logDuration("TURN_FIRST_QUEUE_MS", turnStart);
+                        neck.nod();
+                    }
+                }
+                queued = ready;
+            }
+            if (conversation) neck.tick();
+            if (now - lastPaint >= 185000 && now >= playAt && remaining > 210000) {
+                size_t at = std::min(ready, size_t((now - playAt) * chibi::sampleRate / 1000000));
+                screen::tick(speechLevel(pcm + at, std::min(ready - at, size_t(600))));
+                lastPaint = now;
+            }
+            if (queued == ready) return true;
+            if (!last && (slots < 2 || !chibi_queue::waitForSlot(queued, ready, remaining)))
+                return true;
+            vTaskDelay(pdMS_TO_TICKS(last ? 5 : 2));
+        } while (true);
+    }
+
+    static bool push(void *context, size_t ready, size_t total) {
+        return submit(context, ready, total, false);
+    }
+    static bool submit(void *context, size_t ready, size_t total, bool joining) {
+        auto &self = *static_cast<ChibiPlayback *>(context);
+        if (self.pump(ready, total, joining)) return true;
+        self.failed = !self.stopped;
+        return false;
+    }
+};
+
+// Never synthesize two utterances concurrently: the
+// chibi worker, mapping and SRAM arena are shared. Hold the first PCM until
+// a checkpoint in the second pass, without sleeping the inference task.
+struct SentencePlayback {
+    explicit SentencePlayback(ChibiPlayback &output) : play(output) {}
+    ChibiPlayback &play;
+    size_t prefix = 0;
+    int64_t releaseAt = 0;
+    bool joined = false;
+    static inline SentencePlayback *active = nullptr;
+
+    bool release() {
+        if (play.queued || !prefix) return true;
+        return ChibiPlayback::push(&play, prefix, prefix);
+    }
+
+    chibi::SentenceTail tail;
+    int64_t startSecond = 0;
+    bool automatic = false;
+    static bool defer(void *arg, size_t ready, size_t total) {
+        auto &pair = *static_cast<SentencePlayback *>(arg);
+        if (pair.automatic && pair.tail.ids.empty())
+            return ChibiPlayback::push(&pair.play, ready, total);
+        return true;
+    }
+
+    // Remove only quiet trailing padding; leave a guard after the last
+    // audible sample, and never touch a buffer after offering it to M5.
+    void trim() {
+        const size_t guard = 105 * 24;
+        size_t i = prefix;
+        while (i && play.pcm[i-1] > -110 && play.pcm[i-1] < 110) --i;
+        if (i && prefix > i + guard) {
+            const size_t remove = std::min(prefix - i - guard, size_t(215 * 24));
+            prefix -= remove & ~size_t(15);
+        }
+    }
+    void schedule() {
+        if (!automatic || releaseAt != INT64_MAX || !tail.frames) return;
+        const int frames = tail.frames;
+        const int64_t now = esp_timer_get_time();
+        // Calibrated after the duration predictor on K151, mixed kernel.
+        // Outside the measured lengths, wait for the acoustic model
+        // or the first packet instead of extrapolating the delay.
+        if (!chibi::timedContinuation(frames)) {
+            // After the main acoustic pass, a long prefix
+            // can cover the much smaller initial waveform pass.
+            if (tail.acousticReady && prefix >= chibi::sampleRate)
+                releaseAt = now;
+            return;
+        }
+        const int64_t remaining = frames * 7200LL + std::max(0, 135 - frames) * 2500LL
+                                + std::max(0, frames - 190) * 1300LL;
+        // Include 150 ms of headroom and check this deadline once between
+        // normal UI polls. A busy inference tile can still delay the callback.
+        releaseAt = now + remaining + 150000 - int64_t(prefix) * 1000000 / chibi::sampleRate;
+        if (releaseAt > now) chibi::requestProgressAt(releaseAt);
+        char line[112];
+        std::snprintf(line,sizeof line,"PREDICT:frames=%d elapsed=%lld release=%lld\n",frames,
+            (long long)((now-startSecond)/1000),(long long)((releaseAt-startSecond)/1000));
+        logText(line);
+    }
+
+    static bool append(void *arg, size_t ready, size_t total) {
+        auto &pair = *static_cast<SentencePlayback *>(arg);
+        auto &play = pair.play;
+        if (ready != total && ready < chibi_queue::initialSamples) {
+            // One slot already holds the prefix. Queue the first packet of
+            // the continuation before starting the next attention pass.
+            const int64_t left = play.playAt + int64_t(pair.prefix) * 1000000 / chibi::sampleRate
+                               - esp_timer_get_time();
+            const bool early = chibi::timedContinuation(pair.tail.frames)
+                             ? chibi_queue::joinReady(ready, left)
+                             : (ready >= 22 * 256 && left <= 185000);
+            if (!pair.automatic || !play.queued || !early)
+                return true;
+        }
+        if (!pair.release()) return false;
+        const bool joining = !pair.joined && pair.automatic && play.queued &&
+                             chibi::timedContinuation(pair.tail.frames);
+        if (!pair.joined) {
+            const int64_t now = esp_timer_get_time();
+            const int64_t lead = play.playAt + int64_t(pair.prefix) * 1000000 / chibi::sampleRate - now;
+            char line[96];
+            std::snprintf(line, sizeof line, "JOIN:prefix=%u lead_us=%lld slots=%u ready=%u\n",
+                unsigned(pair.prefix), (long long)lead, unsigned(M5.Speaker.isPlaying(0)), unsigned(ready));
+            logText(line);
+            // Recover the playback clock after a late join. Leave the
+            // negative lead in the log, including the actual slot count.
+            if (lead < 0) play.playAt -= lead;
+            pair.joined = true;
+        }
+        return ChibiPlayback::submit(&play, pair.prefix + ready, pair.prefix + total, joining);
+    }
+};
+
+void tryChibi(const char *text, bool exportAudio, bool silent,const char *display, int delayMs, float testSpeed) {
+    const bool conversation = display != nullptr;
+    if(!conversation && !std::strcmp(text,demoText)) {
+        display=demoText;
+        text="きょうわいいてんきだね。";
+    }
+    if(!std::strcmp(text,"こんにちは")) {
+        if(!display) display=text;
+        text="こんにちわ";
+    }
+    wakeForInput();
+    head.reset();
+    if(!conversation) followups = 0;
+    screen::caption(display ? display : text);
+    screen::show(State::Rendering, "声をつくっています");
+    if(conversation) logDuration("TURN_CAPTION_MS", turnStart);
+    size_t initial = heap_caps_get_free_size(external);
+    bool monitoring = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
+    const bool automatic = delayMs == autoReply;
+    const char *cut = delayMs != wholeReply ? std::strstr(text, "。") : nullptr;
+    constexpr size_t dotSize = sizeof("。") - 1;
+    if (cut && (cut == text || !cut[dotSize])) cut = nullptr;
+    // The schedule is calibrated for the default kernel with both cores
+    // available. Keep a single utterance when the extra PCM will not fit.
+    if (automatic && (std::strcmp(chibi::kernelName(), "mixed") || initial < 4 * 1024 * 1024))
+        cut = nullptr;
+    auto pcm = allocate<int16_t>(chibi::maxFrames * 256 * (cut ? 2 : 1));
+    if (!pcm && cut) {
+        cut = nullptr;
+        pcm = allocate<int16_t>(chibi::maxFrames * 256);
+    }
+    size_t samples = 0;
+    int64_t start = esp_timer_get_time();
+    bool stopped = false;
+    logText("CHIBI:start\nVOICE:" CHIBI_VOICE "-int4\n");
+    auto progress = [](const char *stage) {
+        pollPowerButton();
+        neck.pollStart();
+        if (stage) {
+            logText(stage);
+            logText("\n");
+        }
+        auto *pair = SentencePlayback::active;
+        if (pair) {
+            if (head.released(esp_timer_get_time())) {
+                pair->play.stopped = true;
+                return false;
+            }
+            pair->schedule();
+            if (!pair->play.queued && esp_timer_get_time() >= pair->releaseAt && !pair->release())
+                return false;
+        }
+        if (pair && pair->play.queued) {
+            auto &play = pair->play;
+            const auto now = esp_timer_get_time();
+            if (play.conversation) neck.tick();
+            if (now - play.lastPaint >= 185000) {
+                const size_t offset = std::min(play.queued, size_t((now-play.playAt) * chibi::sampleRate / 1000000));
+                screen::tick(speechLevel(play.pcm + offset, std::min(play.queued - offset, size_t(600))));
+                play.lastPaint = now;
+            }
+        } else screen::react();
+        return pair || !head.released(esp_timer_get_time());
+    };
+    ChibiPlayback playback{pcm.get(), start, conversation};
+    const float speed = testSpeed ? testSpeed : (conversation && controls.speed == 0 ? .93f : 1.f);
+    bool rendered = false;
+    if (cut && pcm) {
+        std::string first;
+        if (!automatic) first.assign(text, size_t(cut - text) + dotSize);
+        SentencePlayback pair(playback);
+        pair.automatic = automatic;
+        const bool immediate = delayMs == -1;
+        if (chibi::synthesize(automatic ? text : first.c_str(), pcm.get(), pair.prefix,
+                              progress, automatic ? display : nullptr, speed,
+                              immediate ? ChibiPlayback::push : SentencePlayback::defer,
+                              immediate ? static_cast<void *>(&playback) : &pair,
+                              automatic ? &pair.tail : nullptr)) {
+            if (automatic && pair.tail.ids.empty()) {
+                logText("PAIR:fallback\n");
+                samples = pair.prefix;
+                rendered = true;
+            } else {
+                logDuration("PREFIX_DONE_MS", start);
+                if (automatic) {
+                    pair.trim();
+                    pair.tail.frames = 0;
+                    pair.tail.acousticReady = false;
+                }
+                pair.startSecond = esp_timer_get_time();
+                pair.releaseAt = automatic ? INT64_MAX : pair.startSecond + int64_t(delayMs) * 1000;
+                SentencePlayback::active = &pair;
+                size_t tail = 0;
+                rendered = chibi::synthesize(cut + dotSize, pcm.get() + pair.prefix, tail, progress,
+                                             nullptr, speed, SentencePlayback::append, &pair,
+                                             automatic ? &pair.tail : nullptr);
+                SentencePlayback::active = nullptr;
+                samples = pair.prefix + tail;
+            }
+        }
+    } else if (pcm) {
+        rendered = chibi::synthesize(text, pcm.get(), samples, progress, display, speed,
+                                     silent ? nullptr : ChibiPlayback::push, &playback);
+    }
+    stopped = playback.stopped;
+    if (!rendered && playback.opened) {
+        M5.Speaker.stop(0);
+        M5.Speaker.end();
+        if (!playback.failed) stopped = true;
+    }
+    if (monitoring) {
+        size_t minimum = heap_caps_get_minimum_free_size(external);
+        heap_caps_monitor_local_minimum_free_size_stop();
+        char stats[96];
+        std::snprintf(stats, sizeof stats, "CHIBI_PSRAM:before=%zu min_free=%zu samples=%zu\n", initial, minimum, samples);
+        logText(stats);
+    }
+    if (!rendered && !stopped) {
+        if (playback.failed) retry("SPEAKER", "再生できませんでした");
+        else retry("CHIBI", "読み上げを中止しました");
+        return;
+    }
+    if (rendered) logDuration("CHIBI_SYNTH_MS", start);
+    if (rendered && !silent) {
+        auto playAt = playback.playAt;
+        bool ok = true;
+        if (playback.minLead != INT64_MAX) {
+            char buf[64];
+            std::snprintf(buf,sizeof buf,"CHIBI_MIN_LEAD_MS:%d\n",int(playback.minLead/1000));
+            logText(buf);
+        }
+        while (ok && M5.Speaker.isPlaying(0)) {
+            if(conversation) neck.tick();
+            pollPowerButton();
+            const auto now = esp_timer_get_time();
+            if (head.released(now)) { stopped = true; break; }
+            if (now - playAt > 7000000) { ok = false; break; }
+            size_t at = std::min(samples, size_t((now - playAt) * chibi::sampleRate / 1000000));
+            screen::tick(speechLevel(pcm.get() + at, std::min(samples - at, size_t(600))));
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (stopped || !ok) M5.Speaker.stop(0);
+        else {
+            const auto cfg = M5.Speaker.config();
+            int drain = 10 + cfg.dma_buf_len * cfg.dma_buf_count * 1000 / cfg.sample_rate;
+            vTaskDelay(pdMS_TO_TICKS(drain));
+        }
+        M5.Speaker.end();
+        if (!ok) { retry("SPEAKER", "再生できませんでした"); return; }
+    }
+    if(conversation){neck.finish();replied=!stopped;}
+    if (exportAudio && !stopped) {
+        char header[64];
+        std::snprintf(header, sizeof header, "CHIBI_PCM:%zu\n", samples * sizeof(int16_t));
+        logText(header);
+        if (!usbBytes(pcm.get(), samples * sizeof(int16_t))) logText("ERROR:USB_PCM\n");
+    }
+    if (exportAudio && !stopped)
+        usbBytes("CHIBI:done\n", sizeof("CHIBI:done\n") - 1);
+    else
+        logText(stopped ? "CHIBI:stopped\n" : "CHIBI:done\n");
+    head.reset();
+    ready();
+}
+
 void command(const char *s) {
+    usbPlaybackTest = !std::strncmp(s, "TEST", 4) || !std::strncmp(s, "CHIBIWAV", 8) ||
+                      !std::strcmp(s, "CHIBI") || !std::strncmp(s, "CHIBI ", 6) ||
+                      !std::strncmp(s, "ASKSAY ", 7);
+    struct ResetTestVolume {
+        ~ResetTestVolume() { usbPlaybackTest = false; }
+    } resetTestVolume;
     if (!std::strcmp(s, "ID")) {
         logText(screen::headAvailable ? "HEAD_TOUCH:SI12T\n" : "HEAD_TOUCH:UNAVAILABLE\n");
         // CoreS3 AXP2101 DLDO1 powers the LCD backlight.
@@ -360,7 +870,7 @@ void command(const char *s) {
         if (M5.In_I2C.readRegister(0x34, 0x90, &rail, 1, 100000))
             logText((rail & 0x80) ? "BACKLIGHT:on\n" : "BACKLIGHT:off\n");
         reportModelHash();
-        logText("STACKCHAN_OFFLINE:K151 RALOMI BPE_W8A8 SANOTTS\n");
+        logText(useChibi?"STACKCHAN_OFFLINE:K151 RALOMI BPE_W8A8 CHIBI_" CHIBI_PROFILE "\n":"STACKCHAN_OFFLINE:K151 RALOMI BPE_W8A8 SANOTTS\n");
     } else if (!std::strcmp(s, "FRAME")) {
         // Export exactly the frame shown on the panel, with no camera access.
         logText("RGB:320:240\n");
@@ -370,9 +880,60 @@ void command(const char *s) {
             if (usb_serial_jtag_write_bytes(row, sizeof(row), pdMS_TO_TICKS(80)) != sizeof(row)) break;
         }
     }
+    else if (!std::strcmp(s, "CHIBIKERNEL") || !std::strncmp(s, "CHIBIKERNEL ", 12)) {
+        using chibi::Kernel;
+        if (s[11]) {
+            const char *k = s + 12;
+            if (!std::strcmp(k, "block")) chibi::setKernel(Kernel::Block);
+            else if (!std::strcmp(k, "mixed")) chibi::setKernel(Kernel::Mixed);
+            else if (!std::strcmp(k, "full")) chibi::setKernel(Kernel::Full);
+            else { logText("ERROR:KERNEL\n"); return; }
+        }
+        logText("CHIBI_KERNEL:"); logText(chibi::kernelName()); logText("\n");
+    }
+    else if (!std::strcmp(s, "CHIBISPLIT") || !std::strncmp(s, "CHIBISPLIT ", 11)) {
+        if (s[10]) {
+            if (!std::strcmp(s + 11, "off")) splitReplies = false;
+            else if (!std::strcmp(s + 11, "on")) splitReplies = true;
+            else { logText("ERROR:SPLIT\n"); return; }
+        }
+        logText(splitReplies ? "CHIBI_SPLIT:on\n" : "CHIBI_SPLIT:off\n");
+    }
+    // TESTSENT S|N delay_ms text   (-3 automatic, -2 whole, -1 immediate, >=0 deferred)
+    else if (!std::strncmp(s, "TESTSENT ", 9)) {
+        char *end = nullptr;
+        if ((s[9] != 'S' && s[9] != 'N') || s[10] != ' ') { logText("ERROR:SENT\n"); return; }
+        long delay = std::strtol(s + 11, &end, 10);
+        if (end == s + 11 || *end != ' ' || !end[1] || delay < -3 || delay > 3000) {
+            logText("ERROR:SENT\n"); return;
+        }
+        tryChibi(end + 1, true, false, nullptr, int(delay), s[9] == 'S' ? .93f : 1.f);
+    }
+    else if (!std::strncmp(s, "CHIBIBENCH ", 11)) tryChibi(s + 11, true, true);
+    else if (!std::strcmp(s, "CHIBIBENCH")) tryChibi(demoText, true, true);
+    else if (!std::strncmp(s, "CHIBIWAV ", 9)) tryChibi(s + 9, true);
+    else if (!std::strcmp(s, "CHIBIWAV")) tryChibi(demoText, true);
+    else if (!std::strcmp(s, "CHIBI")) tryChibi(demoText);
+    else if (!std::strncmp(s, "CHIBI ", 6)) tryChibi(s + 6);
+    else if (!std::strcmp(s, "CHIBIMODE")) { useChibi=true; logText("VOICE:chibi\n"); }
+    else if (!std::strcmp(s, "SANOMODE")) {
+        if (enableSano) { useChibi=false; logText("VOICE:sano\n"); }
+        else logText("ERROR:SANOTTS_DISABLED\n");
+    }
     else if (!std::strcmp(s, "CHAT")) listen();
     else if (!std::strcmp(s, "REC")) recordDiagnostic();
-    else if (!std::strcmp(s, "TESTCHAT")) testAudio();
+    else if (!std::strcmp(s, "VOICESETTINGS")) {
+        if(screen::state==State::Settings) ready();
+        else showSettings();
+        logText(screen::state==State::Settings ? "VOICESETTINGS:on\n" : "VOICESETTINGS:off\n");
+    }
+    else if (!std::strcmp(s, "TESTPACEFULL") || !std::strcmp(s, "TESTPACEPAIR")) {
+        testPaceMode = !std::strcmp(s, "TESTPACEPAIR") ? PaceTest::Auto : PaceTest::Whole;
+        testAudio(true);
+        testPaceMode = PaceTest::Off;
+    }
+    else if (!std::strcmp(s, "TESTPACE")) testAudio(true);
+    else if (!std::strcmp(s, "TESTCHAT") || !std::strcmp(s, "TESTFULL")) testAudio();
     else if (!std::strcmp(s, "TESTFOLLOW")) { replied = false; testAudio(); followups = replied ? 1 : 0; }
     else if (!std::strncmp(s, "ASKSAY ", 7)) replyTo(s + 7);
     else if (*s) logText("ERROR:COMMAND\n");
@@ -385,6 +946,7 @@ extern "C" void app_main() {
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
     auto cfg = M5.config();
     cfg.external_display_value = 0;
+    cfg.pmic_button = false; // pollPowerButton is the sole consumer of latched key events.
     cfg.internal_imu = cfg.internal_rtc = false;
     M5.begin(cfg);
     M5.Speaker.end(); M5.Mic.end();
@@ -393,19 +955,36 @@ extern "C" void app_main() {
     M5.Mic.config(mic);
     controls.load();
     M5.Display.setBrightness(105);
-    if (!screen::init()) { logText("ERROR:DISPLAY_ALLOC\n"); return; }
+    if (!screen::init()) { logText("ERROR:DISPLAY_ALLOC\n"); waitForPowerOff(); }
     screen::headAvailable = head.begin();
     neck.log = logText;
     setListeningLight(false);
-    if (M5.Display.width() != 320 || M5.Display.height() != 240 || !esp_psram_is_initialized() || !speech_init()) {
-        retry("INIT", "本体・モデルを確認してね"); return;
+    if (M5.Display.width() != 320 || M5.Display.height() != 240 || !esp_psram_is_initialized() || (enableSano && !speech_init())) {
+        retry("INIT", "本体・モデルを確認してね");
+        waitForPowerOff();
     }
+    if (!lm_bridge_preload()) logText("LM:load_on_demand\n");
+    if (!chibi::verifyWeights()) {
+        logText("CHIBI:bad_weights\n");
+        retry("CHIBI", "モデルを確認してね");
+        waitForPowerOff();
+    }
+    // Initialize the shared FFT tables outside the short-lived ASR task.
+    ralomi::features_init();
+    M5.Power.getKeyState(); // Discard the press that powered the device on.
+    neck.homeOnBoot([] {
+        pollPowerButton();
+        head.released(esp_timer_get_time());
+        return head.pressed();
+    });
+    head.reset();
     ready();
     char line[512];
     size_t used = 0;
     bool overflow = false;
     bool touchArmed = false;
     for (;;) {
+        pollPowerButton();
         M5.update();
         const auto touch = M5.Touch.getDetail();
         const bool faceTap = touch.wasClicked() && touchArmed;
@@ -413,8 +992,9 @@ extern "C" void app_main() {
         if (head.pressed() || M5.Touch.getCount()) wakeForInput();
         const bool inSettings = screen::state == State::Settings;
         if (inSettings && (faceTap || headTap)) {
-            if (headTap || (touch.y >= 193 && touch.y < 235 && touch.x >= 80 && touch.x < 240)) ready();
+            if (headTap || (touch.y >= 193 && touch.y < 235 && touch.x >= 160 && touch.x < 320)) ready();
             else {
+                if (enableSano && touch.y >= 193 && touch.y < 235 && touch.x < 160) useChibi=!useChibi;
                 if (touch.y >= 64 && touch.y < 106) controls.select(true, std::clamp(int(touch.x) * 3 / 320, 0, 2));
                 if (touch.y >= 140 && touch.y < 182) controls.select(false, touch.x >= 160);
                 showSettings();
@@ -423,6 +1003,9 @@ extern "C" void app_main() {
         } else if (!inSettings && touchArmed && touch.wasHold()) {
             followups = 0;
             showSettings();
+            touchArmed = false;
+        } else if (!inSettings && faceTap && touch.x >= 246 && touch.y < 42) {
+            tryChibi(demoText);
             touchArmed = false;
         } else if (!inSettings && (faceTap || headTap || followups > 0)) {
             const bool follow = followups > 0 && !faceTap && !headTap;

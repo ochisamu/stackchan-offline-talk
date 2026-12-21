@@ -2,6 +2,11 @@ set(RALOMI_SOURCE "${CMAKE_CURRENT_LIST_DIR}/../.cache/ralomi/esp32s3/firmware/m
 if(NOT EXISTS "${RALOMI_SOURCE}/features.cpp")
     message(FATAL_ERROR "Run python3 tools/fetch_ralomi.py from offline-voice first")
 endif()
-idf_component_register(SRCS "ralomi_bridge.cpp" "${RALOMI_SOURCE}/features.cpp"
+set(RALOMI_FRONTEND "${RALOMI_SOURCE}/features.cpp")
+idf_build_get_property(compact_mel STACKCHAN_COMPACT_MEL)
+if(compact_mel)
+    set(RALOMI_FRONTEND "features_compact.cpp")
+endif()
+idf_component_register(SRCS "ralomi_bridge.cpp" "${RALOMI_FRONTEND}"
     INCLUDE_DIRS "." "${RALOMI_SOURCE}" REQUIRES esp-dl esp-dsp esp_timer esp_partition)
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_17)

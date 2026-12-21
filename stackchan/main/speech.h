@@ -7,8 +7,11 @@
 extern "C" {
 #endif
 bool speech_init(void);
-// The caller owns the returned mono PCM and keeps it alive until playback ends.
-int16_t *speech_render(const char *text, size_t *samples, bool slow);
+typedef struct SpeechStream SpeechStream;
+SpeechStream *speech_open(const char *text, bool slow, size_t *total);
+// Writes the next cleaned block into the caller's remaining PCM storage.
+int speech_next(SpeechStream *s, int16_t *out, size_t remaining);
+void speech_close(SpeechStream *s);
 #ifdef __cplusplus
 }
 #endif

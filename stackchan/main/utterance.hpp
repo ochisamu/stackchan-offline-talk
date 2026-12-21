@@ -12,7 +12,7 @@ class Utterance {
 public:
     static constexpr int rate = 16000, samples = rate / 50;
     static constexpr int waitFrames = 200, maxVoiceFrames = 500;
-    static constexpr int silenceFrames = 32, preRollFrames = 40, tailFrames = 15;
+    static constexpr int silenceFrames = 32, preRollFrames = 40, tailFrames = 15, maxGraceFrames = 12;
     enum class Result { More, Silence, End, Limit, Error };
 
     bool init() {
@@ -38,9 +38,7 @@ public:
         noise = std::clamp(quietest, 8.f, 240.f);
     }
 
-    Result push(const int16_t *stereo) {
-
-
+    Result push(const int16_t *stereo, bool decoding = false) {
         int16_t mono[samples];
         float energy = 0;
         for (int i = 0; i < samples; ++i) {
@@ -66,8 +64,15 @@ public:
             first = std::max(0, seen - preRollFrames);
         }
         if (!started()) return seen >= waitFrames ? Result::Silence : Result::More;
-        if (voice) lastVoice = seen;
-        if (seen - lastVoice >= silenceFrames) return Result::End;
+        if (voice) {
+            // Learn pauses within this turn only. Keep listening during work
+            // already in flight, without extending the audio sent to ASR.
+            const int gap = seen - lastVoice - 1;
+            if (lastVoice && gap >= 12)
+                grace = std::max(grace, std::min(maxGraceFrames, gap / 2));
+            lastVoice = seen;
+        }
+        if (seen - lastVoice >= silenceFrames + (decoding ? grace : 0)) return Result::End;
         return seen - onset >= maxVoiceFrames ? Result::Limit : Result::More;
     }
 
@@ -77,6 +82,7 @@ public:
     // speaks immediately. Supply missing context in memory without delaying capture.
     int padSamples() const { return std::max(0, preRollFrames - onset) * samples; }
     float noiseRms() const { return noise; }
+    bool tailReady() const { return started() && seen - lastVoice >= tailFrames; }
     int endSample() const { return std::min(seen, lastVoice + tailFrames) * samples; }
     int analyzedMs() const { return seen * 20; }
     float meter() const { return std::clamp((level - noise) / 900.f, 0.f, 1.f); }
@@ -94,7 +100,7 @@ private:
     int channel = -1;
     std::unique_ptr<Fvad, decltype(&fvad_free)> vad{nullptr, &fvad_free};
     unsigned votes = 0;
-    int seen = 0, onset = 0, first = 0, lastVoice = 0;
+    int seen = 0, onset = 0, first = 0, lastVoice = 0, grace = 0;
     float lastInput = 0, lastOutput = 0;
     float noise = 12.f, level = 0;
 };

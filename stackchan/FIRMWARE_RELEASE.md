@@ -1,51 +1,41 @@
-# StackChan K151 オフライン会話ファーム
+# StackChan K151 オフライン会話ファーム v0.2.0
 
-対象は M5Stack StackChan K151（ESP32-S3、16 MiB flash）です。このZIPには、起動用ファイル、会話アプリ、音声認識モデル Ralomi W16A16、対話モデル v5、第三者のライセンスが入っています。会話には、別途、対応する音声合成モデルが1つ必要です。接続したPCは初回の書き込みに使用し、実行時の推論は本体で行います。
+M5Stack StackChan K151（ESP32-S3、16 MiBフラッシュ）専用です。[配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.2.0) は chibi-tts の標準話者 **mio** を使用します。実演動画のコハク音声は含みません。認識、対話、読み上げに必要なモデルをすべて同梱しています。
 
-スタックチャンの標準音声には、フリー素材キャラクター「つくよみちゃん」（© Rei Yumesaki）の音声データが使用されています（つくよみちゃんコーパス、CV：夢前黎）。この声を含む会話の録画・録音の公開、および出力音声から作った音声合成ソフトやその出力音声の公開はできません。[音声の利用条件](licenses/VOICE_TERMS.md)・[つくよみちゃんコーパス](https://tyc.rei-yumesaki.net/material/corpus/)
+## バックアップ
 
-## すでに同じStackChan版を使っている場合
-
-下表と同じ配置で対応する音声と対話モデルv5を導入済みなら、アプリだけを書き換えます。更新時は全消去しないでください。ZIPを展開し、シリアルモニターを閉じ、次の例の PORT を実機のポート名に置き換えてください。書き込み前にその個体のバックアップを手元に保存してください。コマンド例は esptool v4.12 用です。
+書き込むと現在のアプリやデータが上書きされます。十分に充電し、USBデータケーブルで接続して、シリアルモニターを閉じます。ZIPを展開したフォルダで作業し、以下の PORT を接続先（例 COM3 または /dev/ttyACM0）に置き換えてください。Windowsでは python の代わりに py も使えます。
 
 ```sh
-python -m esptool --chip esp32s3 --port PORT read_flash 0x0 0x1000000 stackchan-private-backup.bin
-python -m esptool --chip esp32s3 --port PORT write_flash 0x10000 stackchan_offline_voice.bin
+python -m pip install "esptool>=5,<6"
+python -m esptool --chip esp32s3 --port PORT flash-id
+python -m esptool --chip esp32s3 --port PORT read-flash 0x0 0x1000000 stackchan-private-backup.bin
 ```
 
-## 新品または別のファームから導入する場合
+フラッシュ容量が16 MBで、読み出しが成功し、バックアップが16,777,216バイトあることを確認します。バックアップには設定や個人情報が入る場合があります。公開せず手元に保管してください。以前のバックアップは別名で残してください。
 
-先に下表の6ファイルをすべて用意してください。必要な音声合成モデルがないと、起動時に「本体・モデルを確認してね」と表示されます。RLCD版やメーカー出荷時のパーティション配置は異なります。
+## 書き込み
 
-| アドレス | ファイル | 入手方法 |
-| --- | --- | --- |
-| 0x000000 | bootloader.bin | 同梱 |
-| 0x008000 | partition-table.bin | 同梱 |
-| 0x010000 | stackchan_offline_voice.bin | 同梱 |
-| 0x410000 | ralomi_w16a16_stream100.espdl | 同梱。上流モデルをそのまま使用 |
-| 0x910000 | saanotts-jp-v4-int8.bin | 別途取得。[sanoTTS-jp 標準音声](https://github.com/ayutaz/sanoTTS-jp/releases/tag/v1.0.0) |
-| 0xB10000 | model.bin | 同梱（CC BY-SA 4.0）。StackChan v5 BPE W8A8、3,074,496バイト。[v5の再現手順](training/corrections/RESULTS.md) |
-
-標準音声は、[公式リリース](https://github.com/ayutaz/sanoTTS-jp/releases/tag/v1.0.0)から `saanotts-jp-v4-int8.bin` を取得してください。公式版の SHA-256 は `a1eb6b0812e2ad2a228836088a3e34160cb66731492fb957a5891605db2fa1b6` です。[公式モデルの利用条件](https://github.com/ayutaz/sanoTTS-jp/blob/v1.0.0/LICENSE-MODEL.md)
-
-手元で作成したコハク版を使用する場合は、コマンドの `saanotts-jp-v4-int8.bin` を `kohaku-int8.bin` に置き換えてください。[コハク版の手順](voice/kohaku/README.md)
-
-6ファイルを同じディレクトリに置き、上記のバックアップを取得してから次を実行します。0xA10000 の検証音声は通常の会話には不要です。
+v0.1.0から更新する場合も、次の10ファイルを一緒に書き込みます。全消去は不要です。モデルの一部に既存パーティション末尾の空き領域を使うため、他のバージョンのファイルと混ぜないでください。
 
 ```sh
-python -m esptool --chip esp32s3 --port PORT write_flash --flash_mode dio --flash_freq 80m --flash_size 16MB 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 stackchan_offline_voice.bin 0x410000 ralomi_w16a16_stream100.espdl 0x910000 saanotts-jp-v4-int8.bin 0xB10000 model.bin
+python -m esptool --chip esp32s3 --port PORT write-flash --flash-mode dio --flash-freq 80m --flash-size 16MB 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 stackchan_offline_voice.bin 0x210000 210000.bin 0x410000 ralomi_w16a16_stream100.espdl 0x833000 833000.bin 0x9B0000 9b0000.bin 0xA60000 a60000.bin 0xB10000 model.bin 0xE00000 e00000.bin
 ```
 
-起動したら頭に軽く触れて離し、LEDが点いたら話しかけます。ファイルを照合するには、展開先で `sha256sum -c SHA256SUMS` を実行してください。
+書き込みと検証が完了したら頭をタップし、LEDが点いたら「こんにちは」と話しかけてください。電池表示をタップすると合成テストができます。会話にはPCもWi-Fiも不要です。音量と話速は顔を長押しして調整します。モデルのエラーが出たら全10ファイルの組み合わせと書き込み先を確認してください。
 
-## 帰属と再配布
+## 元に戻す
 
-対話モデル v5（`model.bin`、内蔵のBPE語彙を含む）は CC BY-SA 4.0 です。RealPersonaChat ほか学習元の作者、使用版、加工内容を[対話モデルのライセンスと学習元](training/SLM-LICENSE.md)に記載しています。
+同じ個体で取得した16 MiBのバックアップを使います。現在の内容は上書きされます。
 
-オリジナルのアプリコードはMITです。Ralomiは © 2026 ayousanz、Apache License 2.0です。本アプリは上流の特徴抽出と語彙を使用し、ストリーミング推論の統合と、かな候補の探索処理を変更しています。[Ralomiのモデルと条件](https://huggingface.co/ayousanz/ralomi/tree/2f9f750bea1009a6766b93a1e03318213245a2f6)
+```sh
+python -m esptool --chip esp32s3 --port PORT write-flash 0x0 stackchan-private-backup.bin
+```
 
-ESP-IDF 5.5.4、FreeRTOS、Xtensa HAL、TLSF、Mbed TLS（Apache-2.0を選択）、newlib、GCCランタイム、ESP-DL（FlatBuffersを含む）、ESP-DSP、M5Unified、M5GFX、efont、StackChan-BSP、FTServo、WebRTC/libfvad、sanoTTS-jp のライセンスと帰属表示は ZIP の `licenses/` に収録しています。再配布するときはこのディレクトリと `LICENSE` を同梱してください。依存バージョンは `dependencies.lock` に記録しています。
+## 出典とライセンス
 
-**学習データ：あみたろの声素材工房（https://amitaro.net/）**
-
-別途導入するコハク版は、本プロジェクトが「あみたろの声素材工房」の声を学習に使用して制作したモデルです。あみたろ氏本人の制作物ではありません。sanoTTS-jpのベースモデルにはフリー素材キャラクター「つくよみちゃん」（© Rei Yumesaki、CV：夢前黎）の音声データが使用されています。音声つきモデルや生成音声を公開する際は、それぞれの条件が適用されます。[あみたろの声素材工房](https://amitaro.net/voice/voice_rule/)・[つくよみちゃんコーパス](https://tyc.rei-yumesaki.net/material/corpus/)・[sanoTTS-jpモデル利用条件](https://github.com/ayutaz/sanoTTS-jp/blob/v1.0.0/LICENSE-MODEL.md)
+- アプリの独自コードはMITです。[ソースコードと操作方法](https://github.com/ochisamu/stackchan-offline-talk/tree/v0.2.0/stackchan)
+- [chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts/tree/f1d97065f3bd87586e2af41aef24e9acc8569c95)、[chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi/tree/d76d99c3c193db5bdd3086cb1723e80fb70749fd)、[chibi-runtime](https://github.com/simulacra-inc/chibi-runtime/tree/2f92f5b1e471a8f871525d7263858e7fcabace5b) は Simulacra の Apache-2.0 のモデルとコードです。C++に移植し、音声合成の重みはINT4のまま、読みとアクセントの必要な部分を抽出・再量子化して5ファイルに配置しました。
+- [Ralomi](https://huggingface.co/ayousanz/ralomi/tree/2f9f750bea1009a6766b93a1e03318213245a2f6) W16A16 は © 2026 ayousanz、Apache-2.0。ストリーミング推論とかな候補の探索を変更しました。[FLEURS由来の統計表](licenses/FLEURS.md) はCC BY 4.0です。
+- 対話モデル v5（model.bin、内蔵のBPE語彙と先読み用の候補表を含む）は CC BY-SA 4.0 です。[RealPersonaChat ほか学習元の作者と加工内容](training/SLM-LICENSE.md)
+- 再配布時は LICENSE、licenses/、training/、dependencies.lock とこの説明を同梱してください。
