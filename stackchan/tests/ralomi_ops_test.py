@@ -62,6 +62,12 @@ def test_stream_plan():
     kinds = [kind for kind, _, _ in ops]
     assert len(ops) == 293 and kinds.count("MatMul") == 26
     assert kinds.count("LayerNormalization") == 9
+    assert kinds[:3] == ["Slice", "Reshape", "MatMul"]
+    assert ops[0][1][0] == "log_mel_features"
+    assert list(map(scalar, ops[0][1][1:])) == [0, 100, 1, 1]
+    assert ops[1][1][0] == ops[0][2][0] and ops[2][1][0] == ops[1][2][0]
+    assert ops[284][2] == ["logits"]
+    assert kinds.count("Concat") == 8
     uses = Counter(x for _, inputs, _ in ops for x in inputs)
     for block in range(8):
         source = f"/blocks.{block}/Concat_output_0"
@@ -70,6 +76,10 @@ def test_stream_plan():
         # The original history remains live until the trailing state copies.
         kind, args, out = ops[285 + block]
         assert kind == "Slice" and args[0] == source and out == [f"next_state_{block}"]
+        assert list(map(scalar, args[1:])) == [25, 33, 1, 1]
+        joins = [inputs for kind, inputs, outputs in ops
+                 if kind == "Concat" and outputs == [source]]
+        assert len(joins) == 1 and joins[0][0] == f"state_{block}" and len(joins[0]) == 2
         assert kinds[start:start + 24] == ["Slice"] * 8 + ["Mul"] * 8 + ["Add"] * 8
         for j in range(8):
             _, args, sliced = ops[start + j]

@@ -2,7 +2,7 @@
 #include <cstdint>
 
 // A tiny mora language model for the pinned ja-mora-v0 vocabulary.
-// Both arrays are read-only and accessed directly from flash.
+// The tables are read-only and accessed directly from flash.
 namespace mora_prior {
 constexpr int size = 157;
 struct Context {
@@ -13,11 +13,19 @@ struct Edge {
     uint8_t token, multiplier;
 };
 #include "mora_prior.inc"
-static_assert(sizeof(contexts) / sizeof(Context) == size * size + 1);
-static_assert(contexts[size * size].start == sizeof(edges) / sizeof(Edge));
+constexpr int histories = sizeof(contexts) / sizeof(Context) - 1;
+static_assert(sizeof(offsets) / sizeof(*offsets) == size);
+static_assert(sizeof(slots) == size * size);
+static_assert(contexts[histories].start == sizeof(edges) / sizeof(Edge));
+
+// A row has at most 157 distinct contexts. Repeated empty histories
+// can share their score without storing a separate four-byte entry.
+inline const Context &lookup(int a, int b) {
+    return contexts[offsets[a] + slots[a * size + b]];
+}
 
 inline float bonus(int prev, int last, int id) {
-    const auto *ctx = contexts + prev * size + last;
+    const auto *ctx = &lookup(prev, last);
     int lo = ctx->start, hi = ctx[1].start;
     int multiplier = ctx->backoff;
     while (lo < hi) {
@@ -29,6 +37,6 @@ inline float bonus(int prev, int last, int id) {
         if (edges[mid].token < id) lo = mid + 1;
         else hi = mid;
     }
-    return (contexts[last * size + id].bigram * multiplier) * (1.f / (64 * 32));
+    return (lookup(last, id).bigram * multiplier) * (1.f / (64 * 32));
 }
 } // namespace mora_prior

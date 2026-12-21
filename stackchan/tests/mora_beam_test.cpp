@@ -33,7 +33,12 @@ int main() {
     // Every history indexes a sorted, non-overlapping range in flash.
     using namespace mora_prior;
     assert(contexts[0].start == 0);
-    for (int i = 0; i < size * size; ++i) {
+    for (int i = 0; i < size; ++i) {
+        int end = i + 1 < size ? offsets[i + 1] : histories;
+        for (int j = 0; j < size; ++j)
+            assert(offsets[i] + slots[i * size + j] < end);
+    }
+    for (int i = 0; i < histories; ++i) {
         assert(contexts[i].bigram && contexts[i].backoff);
         assert(contexts[i].start <= contexts[i+1].start);
         assert(contexts[i+1].start <= sizeof(edges) / sizeof(Edge));

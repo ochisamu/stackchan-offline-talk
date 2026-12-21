@@ -54,8 +54,7 @@ template<typename T> void quantize(int frames) {
     float scale = std::ldexp(1.0f, -features->get_exponent());
     for (int i = 0; i < frames * 40; ++i) data[i] = dl::quantize<T>(mel[i], scale);
 }
-template<typename T> bool decode(int steps) {
-    const T *data = logits->get_element_ptr<T>();
+template<typename T> bool decode(int steps, const T *data) {
     const int count = logits->shape.back();
     for (int t = 0; t < steps; ++t) {
         const T *row = data + t * count;
@@ -167,7 +166,7 @@ static bool feed(const float *pcm, int samples, bool final) {
     model->run();
 #endif
     elapsed += esp_timer_get_time() - start;
-    const bool ok = decode<int16_t>(frames / 4);
+    const bool ok = decode<int16_t>(frames / 4, logits->get_element_ptr<int16_t>());
     if (!final) {
         // Read outputs before touching inputs: the ESP-DL planner aliases tensors.
         for (auto &s : states)
@@ -210,8 +209,56 @@ extern "C" bool ralomi_transcribe_progress(const float *pcm, int samples, char *
 extern "C" bool ralomi_decode_open(const float *pcm, int samples, char *out, size_t capacity,
                                     bool (*keep_going)(void *), void *context) {
     if (!pcm || samples < 880 || samples > 240000 || !model) return false;
+    // A pause may have started a speculative pass. No output from that
+    // prefix is valid after the whole-utterance level and endpoint change.
+    for (auto &state : states) std::fill(state.saved.begin(), state.saved.end(), 0);
+    elapsed = 0;
+    text.clear();
+#ifdef STACKCHAN_MORA_BEAM
+    beam.reset();
+#else
+    previous = -1;
+#endif
     bool ok = true;
-    int total = ralomi::frame_count(samples);
+    const int total = ralomi::frame_count(samples);
+#ifdef STACKCHAN_MORA_BEAM
+    // Only widen the last few passes if that removes a weight sweep.
+    // An allocation failure leaves the standard path untouched.
+    auto tail = ralomi::planTail(total / 4);
+    if (tail.windows && plan && plan->reserveWindow()) {
+        int pos = 0;
+        for (int i = 0; i < tail.prefix; ++i) {
+            if (!feed(pcm + pos * 4 * ralomi::kHop, 99 * ralomi::kHop + ralomi::kWindow, false)) return false;
+            pos += 25;
+            if (keep_going && !keep_going(context)) return false;
+        }
+        for (auto &state : states)
+            std::memcpy(state.input->get_element_ptr(), state.saved.data(), state.saved.size());
+        const float scale = std::ldexp(1.0f, -features->get_exponent());
+        while (tail.windows) {
+            const int steps = tail.next(total / 4 - pos);
+            // Keep the original 100-frame FFT workspace and hop. Each
+            // completed group of four mel frames supplies one CTC step.
+            for (int j = 0; j < steps; j += 25) {
+                const int count = std::min(25, steps - j) * 4;
+                ralomi::log_mel(pcm + (pos + j) * 4 * ralomi::kHop,
+                                (count - 1) * ralomi::kHop + ralomi::kWindow, mel);
+                auto *dst = plan->input() + j * 160;
+                for (int i = 0; i < count * 40; ++i)
+                    dst[i] = dl::quantize<int16_t>(mel[i], scale);
+            }
+            const int64_t start = esp_timer_get_time();
+            auto *scores = plan->runWindow(*model, steps);
+            elapsed += esp_timer_get_time() - start;
+            if (!decode<int16_t>(steps, scores)) return false;
+            pos += steps;
+            --tail.windows;
+            vTaskDelay(1);
+            if (keep_going && !keep_going(context)) return false;
+        }
+        return ralomi_finish(out, capacity, nullptr);
+    }
+#endif
     for (int frame = 0; frame < total && ok; frame += 100) {
         int count = std::min(100, total - frame);
         ok = feed(pcm + frame * 160, (count - 1) * 160 + 400, frame + count == total);

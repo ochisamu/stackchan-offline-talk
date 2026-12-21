@@ -6,7 +6,7 @@ extern "C" {
 #endif
 bool ralomi_open(void);
 bool ralomi_feed(const float *pcm, int samples);
-// Consume one complete clip after ralomi_open(). Caller always closes.
+// Decode an independent clip. Restarting discards previous scores and history. Caller closes.
 bool ralomi_decode_open(const float *pcm, int samples, char *out, size_t capacity,
                         bool (*keep_going)(void *), void *context);
 bool ralomi_finish(char *text, size_t capacity, long long *run_us);

@@ -372,8 +372,8 @@ void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int1
         replyTo(recognized, true);
         return;
     }
-    // A resumed utterance, a time limit, or an unavailable worker takes
-    // the original whole-clip path, including fresh gain and decoder state.
+    // A missing worker or an unsuccessful decode gets one synchronous
+    // attempt on the complete recording.
     const int pad = vad.padSamples();
     auto audio = allocate<float>(count + pad);
     if (!audio) { retry("MEMORY", "メモリが足りません"); return; }

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "dl_model_base.hpp"
+#include "tail_plan.hpp"
+#include <cassert>
 #include "esp_heap_caps.h"
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -14,9 +17,11 @@ namespace ralomi {
 class StreamPlan {
     using Tensor = dl::TensorBase;
     static constexpr int nodes = 293, rows = 25, width = 320, taps = 8, channels = 216;
-    enum Kind { Other, Matrix, Norm, Slice, Mul, Add, History };
+    enum Kind { Other, Matrix, Norm, Slice, Mul, Add, History, Concat };
     struct Op {
         Kind kind = Other;
+        int slot = -1;
+        void *saved = nullptr;
         Tensor *a = nullptr, *b = nullptr, *out = nullptr;
     };
     std::vector<Op> ops;
@@ -104,16 +109,21 @@ public:
             else if (type == "Slice") op.kind = Slice;
             else if (type == "Mul") op.kind = Mul;
             else if (type == "Add") op.kind = Add;
-            else continue;
+            else if (type == "Concat") op.kind = Concat;
+            else if (type != "Relu" && type != "RequantizeLinear" && type != "Reshape") {
+                f->clear_map();
+                return false;
+            }
             std::vector<std::string> in, out;
             f->get_operation_inputs_and_outputs(order[i], in, out);
-            if (in.empty() || out.empty() || (op.kind == Add && in.size() < 2)) {
+            const bool binary = op.kind == Add || op.kind == Concat;
+            if (in.empty() || out.size() != 1 || (binary && in.size() != 2)) {
                 f->clear_map();
                 return false;
             }
             op.a = net.get_intermediate(in[0]);
             op.out = net.get_intermediate(out[0]);
-            if (op.kind == Add) op.b = net.get_intermediate(in[1]);
+            if (binary) op.b = net.get_intermediate(in[1]);
         }
         f->clear_map();
         int blocks = 0, matrices = 0, norms = 0;
@@ -130,14 +140,123 @@ public:
             }
         }
         if (blocks != 8 || matrices != 26 || norms != 9) return false;
-        for (auto *buf : {&x, &y}) {
-            buf->reset(static_cast<int16_t *>(heap_caps_aligned_alloc(
-                16, rows * width * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
-            if (!*buf) return false;
+        if (planWindows() && allocate(extended)) return true;
+        return allocate(rows);
+    }
+
+private:
+    // Each input step is four adjacent 40-bin mel frames. Stream100
+    // normally reshapes 100 frames to 25 steps before the first matrix.
+    static constexpr int first = 2, last = 284, slots = 5;
+    static constexpr int extended = TailPlan::maximum;
+    static_assert(rows == TailPlan::regular);
+    bool windowsReady = false;
+    Buffer pool{nullptr, std::free};
+    static constexpr int stride = (extended + taps) * width;
+
+    bool planWindows() {
+        if (ops[first].kind != Matrix || !valid(ops[first].a, rows, 160) ||
+            !valid(ops[last].out, rows, 157)) return false;
+        Tensor *active[slots] = {};
+        int joins = 0;
+        for (int i = first; i <= last; ++i) {
+            Op &op = ops[i];
+            if (op.kind == Slice || op.kind == Mul) return false;
+            if (op.kind == Concat) {
+                if (!valid(op.a, taps, channels) || !valid(op.b, rows, channels) ||
+                    !valid(op.out, rows + taps, channels)) return false;
+                ++joins;
+            } else if (!valid(op.out)) return false;
+            // All but the last Add of a history block use local SRAM.
+            int end = op.kind == History ? i + 3*taps - 1 : i;
+            int j = 0;
+            while (j < slots && active[j]) ++j;
+            if (j == slots) return false;
+            active[j] = ops[end].out;
+            ops[end].slot = j;
+            i = end;
+            // Release after the last consumer, including the skip connections.
+            for (auto &t : active) {
+                if (!t) continue;
+                int k = i + 1;
+                while (k <= last && ops[k].a != t && ops[k].b != t) ++k;
+                if (k > last) t = nullptr;
+            }
         }
+        return joins == 8;
+    }
+
+    static void resize(Tensor *t, int n) {
+        t->set_shape({1, n, t->shape.back()});
+    }
+
+    bool allocate(int n) {
+        auto buffer = [](int elements) {
+            return static_cast<int16_t *>(heap_caps_aligned_alloc(
+                16, elements * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        };
+        x.reset();
+        y.reset();
+        x.reset(buffer(n * width));
+        y.reset(buffer(n * width));
+        if (!x || !y) return false;
+        windowsReady = n == extended;
         return true;
     }
 
+public:
+    bool reserveWindow() {
+        if (!windowsReady) return false;
+        if (pool) return true;
+        pool.reset(static_cast<int16_t *>(heap_caps_aligned_alloc(
+            16, (slots + 1) * stride * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
+        return bool(pool);
+    }
+
+    int16_t *input() { return pool.get() + slots * stride; }
+
+    const int16_t *runWindow(dl::Model &net, int steps) {
+        // Requantize uses TensorBase::data directly. Bind a separate arena
+        // for this window and restore every borrowed tensor before returning.
+        assert(steps > rows && steps <= extended && pool);
+        auto *in = ops[first].a;
+        void *original = in->data;
+        in->data = input();
+        resize(in, steps);
+        for (int i = first; i <= last; ++i) {
+            Op &op = ops[i];
+            op.saved = op.out->data;
+            if (op.slot >= 0) op.out->data = pool.get() + op.slot * stride;
+            resize(op.out, steps + (op.kind == Concat ? taps : 0));
+        }
+        for (int i = first; i <= last; ++i) {
+            auto &op = ops[i];
+            if (op.kind == History) {
+                history(net, i);
+                i += 3*taps - 1;
+            } else if (op.kind == Concat) {
+                // ESP-DL's Concat and trailing state slices cache fixed
+                // offsets. Carry the last eight rows into the next window.
+                auto *dest = op.out->get_element_ptr<int16_t>();
+                std::memcpy(dest, op.a->data, taps * channels * sizeof(int16_t));
+                std::memcpy(dest + taps * channels, op.b->data, steps * channels * sizeof(int16_t));
+                std::memcpy(op.a->data, dest + steps * channels, taps * channels * sizeof(int16_t));
+            } else if (op.kind == Matrix) {
+                project(net, i, steps);
+            } else {
+                net.run(nodes, i);
+            }
+        }
+        auto *result = ops[last].out->get_element_ptr<int16_t>();
+        in->data = original;
+        resize(in, rows);
+        for (int i = first; i <= last; ++i) {
+            Op &op = ops[i];
+            op.out->data = op.saved;
+            resize(op.out, op.kind == Concat ? rows + taps : rows);
+        }
+        return result;
+    }
     void run(dl::Model &net, int steps) {
         for (int i = 0; i < nodes; ++i) {
             if (ops[i].kind == History) {
