@@ -6,6 +6,12 @@
 
 [▶ 音付き実機デモを再生（12秒）](https://ochisamu.github.io/stackchan-offline-talk/)　「こんにちは」と話しかけると、スタックチャンが「こんにちは。きょうもよろしくね」と返します。
 
+## v0.3.0 で mio を蒸留しました
+
+**あいろぐさん（ailog）** の [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) から、[蒸留の手法と学習コード](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98/training)、ESP32-S3 向けの推論処理を使わせていただきました。 ありがとうございます！
+
+標準話者の **mio** を教師に、小さなデコーダーと声の高さを補正するモデルを学習しました。返事が決まるたびに、スタックチャンがその場で全文を合成します。[学習手順と K151 向けの変更点](stackchan/chibi/student/) ｜ [ファームを入れる](#実機で使う)
+
 ## スタックチャンの返事が速くなるまで（chibi-tts 開発版）
 
 [![「おなかがすいた」に答えるスタックチャン。クリックで高速化の過程と実機デモを再生](media/stackchan-chibi-speed.jpg)](https://ochisamu.github.io/stackchan-offline-talk/speed.html)
@@ -14,13 +20,13 @@
 
 「おなかがすいたんだね。ごはんにしよう。」の2文を最後まで合成する時間が、**293.92秒から4.10秒**になりました。同じスタックチャンで7つの開発版を測り、ESP32-S3の2つのコアや内蔵メモリをどう使ったか、6段階に分けて紹介します。
 
-動画の声は追加学習したコハクです。**配布版の声は chibi-tts 標準の mio** です。[音声合成のソースと実測記録](stackchan/chibi/)・[分割合成の仕組み](stackchan/chibi/SENTENCE.md)
+この動画は蒸留導入前の開発記録です。動画の声は追加学習したコハクです。**配布版の声は chibi-tts 標準の mio** です。[音声合成のソースと実測記録](stackchan/chibi/)・[旧版の分割合成](stackchan/chibi/SENTENCE.md)
 
 ## 実機で使う
 
-1. [K151 用ファーム v0.2.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.2.0/stackchan-k151-offline-talk-v0.2.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
+1. [K151 用ファーム v0.3.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.3.0/stackchan-k151-offline-talk-v0.3.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
 2. K151をUSBで接続して、元のファームをバックアップします。
-3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、10ファイルをまとめて書き込みます。v0.1.0からの更新も同じ手順です。
+3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、10ファイルをまとめて書き込みます。v0.1.0、v0.2.0からの更新も同じ手順です。
 4. 頭か画面を軽くタップし、左右のLEDが点いたら話しかけてください。話し終わると自動で聞き取りを終え、表情と首を動かしながら返事を読み上げます。
 
 返事のあとは少しの間、そのまま続けて話せます。待ち受けで顔を長押しすると音量と話速を選べます。操作せずに60秒経つと画面が消え、タップすると目を覚まします。[詳しい操作とUSBコマンド](stackchan/README.md)
@@ -32,7 +38,7 @@
 | 声の検出 | WebRTC VAD（libfvad）。発話直前の音も保持します。 |
 | 日本語の聞き取り | Ralomi W16A16。複数のかな候補から読みを選びます。 |
 | 返事の生成 | 約291万パラメータの日本語対話モデルv5。操作案内などは端末内の知識表も使います。 |
-| 読み上げ | chibi-tts（mio、INT4）と chibi-yomi のかな・アクセント処理。 |
+| 読み上げ | chibi-tts（mio、蒸留版）と chibi-yomi のかな・アクセント処理。 |
 
 短いやりとりを想定した実験用ファームです。似た音の名前や長い文は聞き違えることがあり、返事が文脈から外れることもあります。[対話モデルの評価と実際の誤答例](stackchan/training/corrections/RESULTS.md)
 
@@ -51,6 +57,8 @@ idf.py -C stackchan -B "$PWD/.cache/build" build
 本体のコードは [stackchan/main](stackchan/main)、音声認識は [ralomi](ralomi)、対話モデルの追加学習は [stackchan/training](stackchan/training) にあります。
 
 ## ライセンスと音声クレジット
+
+音声合成には、逆瀬川さんの [chibi-tts](https://github.com/simulacra-inc/chibi-tts) と、あいろぐさんの [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) を使用しています。移植部分は [Apache-2.0](stackchan/chibi/student/LICENSE) です。[原著者の NOTICE](stackchan/chibi/student/NOTICE) ｜ [変更内容とモデルの出典](stackchan/chibi/student/)
 
 認識候補の採点に使う統計表は、[Google FLEURS](https://huggingface.co/datasets/google/fleurs) の日本語版を加工したものです。[出典と加工内容（CC BY 4.0）](licenses/FLEURS.md)
 

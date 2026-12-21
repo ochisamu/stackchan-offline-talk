@@ -1,6 +1,10 @@
-# StackChan K151 オフライン会話ファーム v0.2.0
+# StackChan K151 オフライン会話ファーム v0.3.0
 
-M5Stack StackChan K151（ESP32-S3、16 MiBフラッシュ）専用です。[配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.2.0) は chibi-tts の標準話者 **mio** を使用します。実演動画のコハク音声は含みません。認識、対話、読み上げに必要なモデルをすべて同梱しています。
+M5Stack StackChan K151（ESP32-S3、16 MiBフラッシュ）専用です。[配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.3.0) は chibi-tts の標準話者 **mio** を使用します。実演動画のコハク音声は含みません。認識、対話、読み上げに必要なモデルをすべて同梱しています。
+
+## mio の蒸留について
+
+**あいろぐさん（ailog）** の [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) から、[蒸留の手法と学習コード](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98/training)、ESP32-S3 向けの推論処理を使わせていただきました。 標準の mio から本プロジェクトで学習しました。あいろぐさんの話者モデルやキャラクター素材は収録していません。[移植と学習の詳細](https://github.com/ochisamu/stackchan-offline-talk/tree/v0.3.0/stackchan/chibi/student)
 
 ## バックアップ
 
@@ -16,7 +20,7 @@ python -m esptool --chip esp32s3 --port PORT read-flash 0x0 0x1000000 stackchan-
 
 ## 書き込み
 
-v0.1.0から更新する場合も、次の10ファイルを一緒に書き込みます。全消去は不要です。モデルの一部に既存パーティション末尾の空き領域を使うため、他のバージョンのファイルと混ぜないでください。
+v0.1.0 または v0.2.0 から更新する場合も、次の10ファイルを一緒に書き込みます。全消去は不要です。モデルの一部に既存パーティション末尾の空き領域を使うため、他のバージョンのファイルと混ぜないでください。
 
 ```sh
 python -m esptool --chip esp32s3 --port PORT write-flash --flash-mode dio --flash-freq 80m --flash-size 16MB 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 stackchan_offline_voice.bin 0x210000 210000.bin 0x410000 ralomi_w16a16_stream100.espdl 0x833000 833000.bin 0x9B0000 9b0000.bin 0xA60000 a60000.bin 0xB10000 model.bin 0xE00000 e00000.bin
@@ -34,8 +38,9 @@ python -m esptool --chip esp32s3 --port PORT write-flash 0x0 stackchan-private-b
 
 ## 出典とライセンス
 
-- アプリの独自コードはMITです。[ソースコードと操作方法](https://github.com/ochisamu/stackchan-offline-talk/tree/v0.2.0/stackchan)
-- [chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts/tree/f1d97065f3bd87586e2af41aef24e9acc8569c95)、[chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi/tree/d76d99c3c193db5bdd3086cb1723e80fb70749fd)、[chibi-runtime](https://github.com/simulacra-inc/chibi-runtime/tree/2f92f5b1e471a8f871525d7263858e7fcabace5b) は Simulacra の Apache-2.0 のモデルとコードです。C++に移植し、音声合成の重みはINT4のまま、読みとアクセントの必要な部分を抽出・再量子化して5ファイルに配置しました。
+- あいろぐさんの実装と移植部分は Apache-2.0 です。ZIP 内の `licenses/chibi-tts-esp32-LICENSE.txt`、`licenses/chibi-tts-esp32-NOTICE.txt`、`licenses/chibi-NOTICE.md` を参照してください。
+- アプリの独自コードはMITです。[ソースコードと操作方法](https://github.com/ochisamu/stackchan-offline-talk/tree/v0.3.0/stackchan)
+- [chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts/tree/f1d97065f3bd87586e2af41aef24e9acc8569c95)、[chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi/tree/d76d99c3c193db5bdd3086cb1723e80fb70749fd)、[chibi-runtime](https://github.com/simulacra-inc/chibi-runtime/tree/2f92f5b1e471a8f871525d7263858e7fcabace5b) は Simulacra の Apache-2.0 のモデルとコードです。C++に移植し、音声合成では量子化したエンコーダーと蒸留したデコーダー・音高補正器を使い、読みとアクセントの必要な部分を抽出・再量子化して5ファイルに配置しました。
 - [Ralomi](https://huggingface.co/ayousanz/ralomi/tree/2f9f750bea1009a6766b93a1e03318213245a2f6) W16A16 は © 2026 ayousanz、Apache-2.0。ストリーミング推論とかな候補の探索を変更しました。[FLEURS由来の統計表](licenses/FLEURS.md) はCC BY 4.0です。
 - 対話モデル v5（model.bin、内蔵のBPE語彙と先読み用の候補表を含む）は CC BY-SA 4.0 です。[RealPersonaChat ほか学習元の作者と加工内容](training/SLM-LICENSE.md)
 - 再配布時は LICENSE、licenses/、training/、dependencies.lock とこの説明を同梱してください。

@@ -1,0 +1,44 @@
+chibi-tts for ESP32
+移植・蒸留・実機デモ　ailog
+
+音声合成・読み推定
+逆瀬川さんの chibi-runtime の crates/tts、crates/core、crates/yomi、
+js/frontend.js をもとにした C++ 実装です。メモリ上限、行列演算、
+FFT、2コアでの処理、音声合成と画面描画の連携を変更しています。
+Copyright 2026 Sakasegawa
+Apache License 2.0
+https://github.com/simulacra-inc/chibi-runtime/tree/cdcf92e8fc7558a79b11a500d12b41cc2e2b86ea
+
+逆瀬川さんの chibi-tts と chibi-yomi の重み・辞書を取得し、
+端末用に量子化・再配置します。英単語辞書はかなの ID で索引化します。
+chibi-tts の原型は Muhammed Nazeem さんの tiny-voca です。
+Apache License 2.0
+https://huggingface.co/simulacra-inc/chibi-tts/tree/f1d97065f3bd87586e2af41aef24e9acc8569c95
+https://huggingface.co/simulacra-inc/chibi-yomi/tree/d76d99c3c193db5bdd3086cb1723e80fb70749fd
+https://github.com/n4ze3m/tiny-voca
+
+あいろぐの学習用音声には Aratako さんの Irodori-TTS v5-Small-MF を
+使用しています。学習文には chibi-tts corpus（CC0 1.0）を使用しています。
+https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF
+https://github.com/simulacra-inc/chibi-tts/tree/862e58717ac5bc9373e6dd9b2f7b6172d6d095bf/src/chibi_tts/corpus
+
+描画と素材
+ろてじんさんの Keshin2D で作成したあいろぐのモデルを、
+端末の画面で使う表情と動きに絞り、ailog.bin に収録しています。
+描画と動きの実装は Keshin2D と Keshin2D Lab を参考にしています。
+Copyright (c) 2026 ろてじん
+https://github.com/rotejin/Keshin2D/tree/028bd9a61c1f65f2b73f2a41460ba01eb9221dee
+https://github.com/rotejin/Keshin2D-lab/tree/a72eef497532f016b302801e08716e8f066818da
+
+端末向けの描画実装とあいろぐのキャラクター素材
+Copyright (c) 2026 あいろぐ
+上記の MIT License の原文と著作権表示は examples/keshin2d/LICENSE に収録しています。
+
+TouchSansJP.ttf（Noto Sans JP Thin）は SIL Open Font License 1.1 です。
+examples/keshin2d/TouchSansJP-OFL.txt
+LZMA デコーダーは Igor Pavlov さんによるパブリックドメインの実装です。
+
+外部ライブラリ
+ESP-IDF、Arduino-ESP32、M5GFX、M5Unified、StackChan-BSP 等は
+ビルド時に使用します。ファームウェアを再配布する場合は、
+リンクしたライブラリとフォントのライセンス・表示条件もご確認ください。

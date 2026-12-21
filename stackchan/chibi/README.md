@@ -1,12 +1,12 @@
 # StackChan K151 で chibi-tts を動かす
 
-[配布版 v0.2.0 の導入](../FIRMWARE_RELEASE.md) ｜ [推論処理](chibi.cpp) ｜ [ESP32-S3 のベクトル演算](dot16.S) ｜ [分割合成](SENTENCE.md)
+[配布版 v0.3.0 の導入](../FIRMWARE_RELEASE.md) ｜ [推論処理](chibi.cpp) ｜ [ESP32-S3 のベクトル演算](dot16.S) ｜ [mio の蒸留](student/) ｜ [旧版の分割合成](SENTENCE.md)
 
-配布版の話者は mio です。電池表示をタップすると「今日はいい天気だね。」を合成します。頭に触れて離すと中止できます。
+**あいろぐさん（ailog）** の [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) から、[蒸留の手法と学習コード](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98/training)、ESP32-S3 向けの推論処理を使わせていただきました。 配布版では mio を蒸留し、返事を一度に合成します。電池表示をタップすると「今日はいい天気だね。」を合成します。頭に触れて離すと中止できます。
 
 [高速化の動画](https://ochisamu.github.io/stackchan-offline-talk/speed.html) の「おなかがすいたんだね。ごはんにしよう。」を同じK151で合成しました。各版の起動後1回目、全文のPCM完成までの秒数は、初版から順に 293.916 → 154.146 → 16.891 → 13.617 → 6.209 → 4.344 → 4.095 です。初期3版は mio、以降はコハクで、生成された長さは297フレームから289フレームに変わりました。
 
-以下はコハクでの開発記録です。sanoTTS-jp への切り替えとコハク専用の波形比較スクリプトは実験環境向けです。
+以下は蒸留前のコハクでの開発記録です。sanoTTS-jp への切り替えとコハク専用の波形比較スクリプトは実験環境向けです。
 
 ## 起動時の首の位置
 

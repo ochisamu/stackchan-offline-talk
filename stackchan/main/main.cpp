@@ -241,7 +241,7 @@ void tryChibi(const char *text,bool exportAudio=false,bool silent=false,const ch
               int delayMs = -2, float testSpeed = 0.f);
 enum class PaceTest { Off, Whole, Auto };
 static PaceTest testPaceMode = PaceTest::Off;
-static bool splitReplies = true; // Temporary USB override, not stored in NVS.
+static bool splitReplies = !distilledVoice; // Temporary USB override, not stored in NVS.
 constexpr int wholeReply = -2, autoReply = -3;
 void speak(const char *reading,const char *display) {
     // Time both engines from receipt of the complete reply, including LCD updates.
@@ -710,7 +710,7 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
     size_t initial = heap_caps_get_free_size(external);
     bool monitoring = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
     const bool automatic = delayMs == autoReply;
-    const char *cut = delayMs != wholeReply ? std::strstr(text, "。") : nullptr;
+    const char *cut = !distilledVoice && delayMs != wholeReply ? std::strstr(text, "。") : nullptr;
     constexpr size_t dotSize = sizeof("。") - 1;
     if (cut && (cut == text || !cut[dotSize])) cut = nullptr;
     // The schedule is calibrated for the default kernel with both cores
@@ -725,7 +725,7 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
     size_t samples = 0;
     int64_t start = esp_timer_get_time();
     bool stopped = false;
-    logText("CHIBI:start\nVOICE:" CHIBI_VOICE "-int4\n");
+    logText("CHIBI:start\nVOICE:" CHIBI_VOICE CHIBI_SUFFIX "\n");
     auto progress = [](const char *stage) {
         pollPowerButton();
         neck.pollStart();
@@ -892,6 +892,7 @@ void command(const char *s) {
         logText("CHIBI_KERNEL:"); logText(chibi::kernelName()); logText("\n");
     }
     else if (!std::strcmp(s, "CHIBISPLIT") || !std::strncmp(s, "CHIBISPLIT ", 11)) {
+        if (distilledVoice) { logText("CHIBI_SPLIT:off (distilled)\n"); return; }
         if (s[10]) {
             if (!std::strcmp(s + 11, "off")) splitReplies = false;
             else if (!std::strcmp(s + 11, "on")) splitReplies = true;

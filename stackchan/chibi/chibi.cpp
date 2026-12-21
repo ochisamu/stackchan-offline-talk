@@ -184,12 +184,19 @@ struct Mapping {
     }
 };
 
+#ifdef K151_DISTILLED
+extern "C" void student_prepare();
+extern "C" int student_render(const int8_t *, const int8_t *, const char *, float, int16_t *, int);
+#endif
 bool verifyWeights() {
     Mapping map;
     if (!map.open())
         return false;
 #ifdef ESP_PLATFORM
     preparePhases();
+#ifdef K151_DISTILLED
+    student_prepare();
+#endif
 #endif
     return true;
 }
@@ -1916,6 +1923,52 @@ static bool readText(const string &text, Input &out, const char *caption, size_t
     return !checkpoint(label.c_str());
 }
 
+#ifdef K151_DISTILLED
+bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progress, const char *caption,
+                float speed, Stream stream, void *context, SentenceTail *) {
+    notify = progress;
+    cancelled = false;
+    samples = 0;
+#ifdef ESP_PLATFORM
+    notifyAt = 0;
+    beforePlayback = true;
+#endif
+    Mapping map;
+    if (!map.open()) { checkpoint("CHIBI:bad_weights"); return false; }
+    Input input;
+    {
+#ifdef ESP_PLATFORM
+        Scratch scratch;
+        Worker aux;
+        worker = &aux;
+        struct ResetWorker { ~ResetWorker() { worker = nullptr; } } resetWorker;
+#endif
+        if (!readText(text, input, caption, nullptr)) return false;
+    }
+    if (input.ids.size() > 96 || input.ids.size() != input.pitch.size()) return false;
+    const char *hex = "0123456789abcdef";
+    string phones = "S ";
+    for (size_t j=0;j<input.ids.size();++j) {
+        unsigned v = 4*input.ids[j] + input.pitch[j];
+        if (v>=212) return false;
+        phones += hex[v/16]; phones += hex[v%16];
+    }
+    char info[48];
+    if (checkpoint("CHIBI:distill")) return false;
+    int n = student_render(reinterpret_cast<const int8_t *>(data[0]),
+                           reinterpret_cast<const int8_t *>(data[2]), phones.c_str(), speed,
+                           pcm, 256 * maxFrames);
+    if (n <= 0) {
+        checkpoint(n == -1 ? "ERROR:workspace" : "ERROR:student");
+        return false;
+    }
+    snprintf(info, sizeof info, "CHIBI_FRAMES:%d", n / 256);
+    if (checkpoint(info)) return false;
+    if (stream && !stream(context, n, n)) return false;
+    samples = n;
+    return true;
+}
+#else
 static Vec durationLayer(const Vec &x, int d, int which) {
     string suffix = to_string(which);
     Vec padded(x.size() + 2 * d, 0.f);
@@ -2531,4 +2584,5 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     samples = audio.size();
     return true;
 }
+#endif // K151_DISTILLED
 } // namespace chibi

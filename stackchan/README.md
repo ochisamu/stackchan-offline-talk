@@ -10,7 +10,7 @@ M5Stack StackChan K151 の内蔵マイクで話し終わりを検出し、Ralomi
 
 [配布版の導入手順](FIRMWARE_RELEASE.md)・[chibi-tts の実装と測定結果](chibi/README.md)・[出典と変更点](../licenses/chibi-NOTICE.md)
 
-配布版には mio を収録しています。動画のコハク音声は追加学習した実験用モデルです。以下は動画のクレジットです。
+配布版は、あいろぐさんの [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32) の手法で [mio を蒸留](chibi/student/) しています。動画のコハク音声は追加学習した実験用モデルです。以下は動画のクレジットです。
 
 **学習データ：あみたろの声素材工房（https://amitaro.net/）**
 
@@ -53,6 +53,7 @@ M5Stack StackChan K151 の内蔵マイクで話し終わりを検出し、Ralomi
 ESP-IDF 5.5.4を有効にし、リポジトリのルートで以下を実行します。初回の構成時にlibfvad v1.0と、サーボ制御に使う[M5Stack公式StackChan-BSP](https://github.com/m5stack/StackChan-BSP/tree/e2f3b02dbe7f28e26a02adc72bef3aa2c545e4a0)を取得し、SHA-256を照合します。生成済みの知識・字幕テーブルは `stackchan/generated/reply_assets.h` に収録しています。Ralomi の取得スクリプトは認識器の特徴抽出コードも用意します。[Ralomiの出典と条件](../licenses/Ralomi-NOTICE.md)
 
 ```sh
+git submodule update --init
 python3 tools/fetch_ralomi.py
 python3 stackchan/chibi/prepare.py
 idf.py -C stackchan -B "$PWD/.cache/build" build
@@ -67,7 +68,7 @@ K151用に16 MiBのフラッシュとQuad PSRAMを設定しています。USBポ
 | `0x010000` | `.cache/build/stackchan_offline_voice.bin`（このブランチでは最大2 MiB） |
 | `0x410000` | `.cache/ralomi/esp32s3/ralomi_w16a16_stream100.espdl` |
 | 0x210000、0x833000、0x9B0000、0xA60000、0xE00000 | .cache/chibi-lab/ 内の5ファイル。ファイル名は各アドレスの小文字16進数に .bin を付けたもの |
-| 0xB10000 | [配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.2.0)の model.bin |
+| 0xB10000 | [配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.3.0)の model.bin |
 
 WindowsではCOMポートに対応するWindows版esptoolを使います。全フラッシュを戻す場合は、保存した同じ個体の16 MiBイメージを `0x0` に書き込みます。バックアップとモデルはローカルに保存します。
 
@@ -86,4 +87,4 @@ WindowsではCOMポートに対応するWindows版esptoolを使います。全�
 
 ### 返事が出るまでの計測
 
-返事の冒頭を合成したらスピーカーに渡し、再生中に続きを合成します。同じ挨拶で比較する場合は、USBログの `ASR_MS`（認識）、`REPLY_MS`（首の準備を含む返答処理）、`TTS_FIRST_QUEUE_MS`（読み上げ開始処理から最初の音声をスピーカーに渡すまで）、`TTS_ALL_PCM_MS`（同じ起点から全文の音声がそろうまで）を記録します。実際の第一声までの時間は録音で測ります。
+蒸留版は全文を一度に合成します。`TURN_FIRST_QUEUE_MS` は発話終了判定から最初の音声を再生キューに入れるまでです。終了判定を待つ時間とスピーカーの遅延は含みません。`CHIBIBENCH こんにちは` で再生せずに合成した場合、RTF は `CHIBI_SYNTH_MS × 24 ÷ samples` です。サンプル数は `CHIBI_PSRAM` の行に表示されます。

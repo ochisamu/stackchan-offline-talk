@@ -1,4 +1,4 @@
-"""Keep chibi-tts INT4 intact. Pack the kana/accent subset of chibi-yomi to Q3."""
+"""Prepare distilled mio or the legacy INT4 model. Pack the kana/accent subset of chibi-yomi to Q3."""
 
 import argparse
 import hashlib
@@ -14,7 +14,12 @@ from weights import fetch, pack, parse
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--voice", choices=["mio", "kohaku"], default="mio")
+parser.add_argument("--legacy", action="store_true", help="Use the v0.2 INT4 synthesis path")
+parser.add_argument("--student-dir", type=Path, help="Local mio encoder.bin + student.bin for retraining")
 args = parser.parse_args()
+distilled = not args.legacy and args.voice == "mio"
+if args.student_dir and not distilled:
+    parser.error("--student-dir is only for distilled mio")
 
 root = Path(__file__).resolve().parents[2]
 cache = root / ".cache/chibi-q3-20261220"
@@ -71,6 +76,8 @@ for model in ["yomi", "tts"]:
     for offset, size, kind, name, dims in tensors:
         n = math.prod(dims)
         if model == "tts":
+            if distilled:
+                continue  # GGUF supplies the phone vocabulary only.
             # Q4_1 scale and offset, packed nibbles and all FP32 vectors as trained.
             if kind not in (0, 3):
                 raise ValueError(name)
@@ -98,9 +105,38 @@ for model in ["yomi", "tts"]:
         )
 
 
-print(
-    "Total", sum(len(x[1]) for x in items), "available", sum(b - a for a, b in regions)
-)
+if distilled:
+    # Same contiguous layout as the mapped S3 decoder in ailog's
+    # Corvelis/chibi-tts-esp32. The remaining bytes hold chibi-yomi.
+    if args.student_dir:
+        encoder = (args.student_dir / "encoder.bin").read_bytes()
+        student = (args.student_dir / "student.bin").read_bytes()
+    else:
+        from urllib.request import urlopen
+        from zipfile import ZipFile
+
+        filename = "stackchan-k151-offline-talk-v0.3.0.zip"
+        archive = cache / filename
+        if not archive.exists():
+            url = "https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.3.0/"
+            with urlopen(url + filename, timeout=120) as response:
+                contents = response.read()
+            archive.write_bytes(contents)
+        with ZipFile(archive) as z:
+            with z.open("210000.bin") as src:
+                encoder = src.read(1873280)
+            with z.open("9b0000.bin") as src:
+                student = src.read(375104)
+        if hashlib.sha256(student).hexdigest() != "fca790197b27c8ca6ae9df888d1e93933febafb00314cf4a83e9dbe07cbd0e34":
+            raise ValueError("Unexpected v0.3.0 mio student")
+    if hashlib.sha256(encoder).hexdigest() != "da208e9225638b76d7bdc5056d11d458ac6b14eb6b503d11599ce79047740392":
+        raise ValueError("Expected the pinned chibi-tts encoder")
+    if len(student) != 375104:
+        raise ValueError("Expected the INT8 decoder and pitch head")
+    buffers[0].extend(encoder)
+    buffers[2].extend(student)
+    print("mio student SHA-256", hashlib.sha256(student).hexdigest())
+
 entries = []
 for name, buf, kind, width, rows in sorted(items, key=lambda x: -len(x[1])):
     choices = [
@@ -122,6 +158,8 @@ header = [
     "};",
     "static const Region regions[] = {",
 ]
+if distilled:
+    header.insert(0, "#define K151_DISTILLED 1")
 for (start, end), buf in zip(regions, buffers):
     print(hex(start), len(buf), end - start - len(buf))
     assert len(buf) <= end - start
@@ -170,7 +208,9 @@ print("characters", len(keep), "unmapped", [m for m in moras if m not in table][
 # Keep the public build independent of any prior sanoTTS voice in flash.
 (out / "chibi_profile.hpp").write_text(
     "#pragma once\n"
-    f'#define CHIBI_PROFILE "{args.voice.upper()}"\n'
+    f'#define CHIBI_PROFILE "{args.voice.upper()}{"_DISTILL" if distilled else ""}"\n'
+    f'#define CHIBI_SUFFIX "{"-distill" if distilled else "-int4"}"\n'
+    f"constexpr bool distilledVoice = {str(distilled).lower()};\n"
     f'#define CHIBI_VOICE "{args.voice}"\n'
     f"constexpr bool enableSano = {str(args.voice == 'kohaku').lower()};\n"
 )

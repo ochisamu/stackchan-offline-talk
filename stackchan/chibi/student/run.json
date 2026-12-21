@@ -1,0 +1,11 @@
+{
+  "smoke": false,
+  "refine": false,
+  "teacher": "c2ff45d0eed43ae90c66f76b4c8a6182c2231f4306a99e204229bb2f869f58aa",
+  "inputs": {
+    "train.txt": "b369871ccf57d37751db0dac9ea34d763abfcdb4c52cd58855514d302313f44f",
+    "valid.txt": "1fe871e91b4f95fb91216f9bf67befab7ba86058d6a17d9e7a82573375aed333",
+    "greeting.train": "839020edac67f0fce7335e5a6ea3bbf0723dee4dd6e20d82befc25217093dd75",
+    "greeting.val": "ae71758e52b5b3c790528e693fd85ab79c1956aa47978903ab7348bd3abc2330"
+  }
+}

@@ -1,5 +1,5 @@
 set(LAB "${CMAKE_CURRENT_LIST_DIR}/../..")
-idf_component_register(SRCS "main.cpp" "lm_project.cpp" "../chibi/chibi.cpp" "../chibi/dot16.S" "speech.c" "speech_output.c"
+idf_component_register(SRCS "../chibi/student/tts.cpp" "../chibi/student/synth.cpp" "main.cpp" "lm_project.cpp" "../chibi/chibi.cpp" "../chibi/dot16.S" "speech.c" "speech_output.c"
     "${LAB}/firmware/main/lm_bridge.c" "${LAB}/tiny_lm/klm.c"
     "${LAB}/runtime/reply_support.c"
     INCLUDE_DIRS "." "../chibi" "${LAB}/.cache/chibi-lab" "${LAB}/firmware/main" "${LAB}/tiny_lm" "${LAB}/runtime" "${CMAKE_CURRENT_LIST_DIR}/../generated"
@@ -11,3 +11,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE KLM_S3_PROJECT=1 KLM_PAIR_HI
 idf_component_get_property(espdl_dir espressif__esp-dl COMPONENT_DIR)
 include("${espdl_dir}/cmake/compile_register.cmake")
 esp_dl_compile_add_yml("${CMAKE_CURRENT_LIST_DIR}/ralomi.compile_req.yml")
+
+set_source_files_properties("../chibi/student/tts.cpp" "../chibi/student/synth.cpp"
+    PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-fno-math-errno;-std=gnu++17"
+               COMPILE_DEFINITIONS "chibi=student;CHIBI_MAPPED=1")

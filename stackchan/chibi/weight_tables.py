@@ -75,9 +75,12 @@ def prepare(tensors, regions):
 
 def cpp_tables(tensors, regions):
     peaks, packed, index = prepare(tensors, regions)
-    if not peaks or not packed:
-        raise ValueError("Missing Kohaku weight tables")
+    if not peaks:
+        raise ValueError("Missing weight tables")
     print("Weight tables", len(peaks), "row peaks,", len(packed), "INT8 weights")
+    # Distilled builds have no streamed INT4 rows. Avoid an empty C++ array.
+    if not packed:
+        packed.append(0)
     with StringIO() as out:
         out.write("struct TableRow { int peak, weights; };\nstatic constexpr TableRow tables[] = {\n")
         for p, w in index:

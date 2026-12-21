@@ -1,0 +1,82 @@
+diff --git a/training/extract.cpp b/training/extract.cpp
+index aa175c3..b4981d7 100644
+--- a/training/extract.cpp
++++ b/training/extract.cpp
+@@ -1 +1,2 @@
++#include <immintrin.h>
+ #include <fstream>
+@@ -18,3 +19,3 @@ int main(int argc,char** argv){
+  auto put=[&](int x){out.write((const char*)&x,4);};
+- auto half=[&](float *src,int count){_Float16 buf[192];for(int i=0;i<count;i++)buf[i]=src[i];out.write((const char*)buf,2*count);};
++ auto half=[&](float *src,int count){unsigned short buf[192];for(int i=0;i<count;i++)buf[i]=_cvtss_sh(src[i],0);out.write((const char*)buf,2*count);};
+  std::string x;int done=0,skipped=0;
+diff --git a/training/pitch.cpp b/training/pitch.cpp
+index f822068..df55c54 100644
+--- a/training/pitch.cpp
++++ b/training/pitch.cpp
+@@ -1 +1,2 @@
++#include <immintrin.h>
+ #define CHIBI_PITCH_PREP
+@@ -14,3 +15,3 @@ int main(int argc,char **argv){
+  auto read=[&](int &x){in.read((char*)&x,4);};
+- auto readf=[&](){_Float16 x;in.read((char*)&x,2);return float(x);};
++ auto readf=[&](){unsigned short x;in.read((char*)&x,2);return _cvtsh_ss(x);};
+  while(in.peek()!=EOF){
+diff --git a/training/run.py b/training/run.py
+index 7197956..eb16503 100644
+--- a/training/run.py
++++ b/training/run.py
+@@ -77,3 +77,3 @@ def main():
+     for tool in ['extract','pitch']:
+-        run(os.getenv('CXX','c++'), '-std=c++17','-O3','-DCHIBI_DISTILL=1',
++        run(os.getenv('CXX','c++'), '-std=c++17','-O3','-mf16c','-include','cstdint','-include','cstring','-DCHIBI_DISTILL=1',
+             '-I'+str(ROOT/'core'), '-I'+str(WORK), HERE/(tool+'.cpp'),
+@@ -83,3 +83,5 @@ def main():
+     targets = {k: 'val.bin' if k=='valid.txt' else k+'.bin' for k in names}
+-    for key, dest in targets.items():
++    import concurrent.futures as cf
++    def extract(pair):
++        key,dest=pair
+         with open(key) as stream:
+@@ -88,2 +90,3 @@ def main():
+             raise ValueError(f'All rows skipped in {key}')
++    with cf.ThreadPoolExecutor(9) as pool: list(pool.map(extract,targets.items()))
+     flags = ['--smoke'] if args.smoke else []
+@@ -92,4 +95,3 @@ def main():
+     Path('work/decoder.bin').write_bytes(Path('base.bin').read_bytes() + bytes(46592))
+-    for key, dest in targets.items():
+-        run(out/'pitch', model, dest, key+'.dat')
++    with cf.ThreadPoolExecutor(8) as pool: list(pool.map(lambda key: run(out/'pitch', model, targets[key], key+'.dat'),targets))
+     run(sys.executable,HERE/'train_pitch.py',*flags)
+diff --git a/training/train.py b/training/train.py
+index f64ab74..9b03500 100644
+--- a/training/train.py
++++ b/training/train.py
+@@ -75,5 +75,5 @@ class Student(nn.Module):
+             scale=w.abs().amax(1).clamp_min(1e-10)/127
+-            out.extend((w/scale[:,None]).round().to(torch.int8).numpy().tobytes())
+-            out.extend(b.numpy().tobytes())
+-            out.extend(scale.numpy().tobytes())
++            out.extend((w/scale[:,None]).round().to(torch.int8).cpu().numpy().tobytes())
++            out.extend(b.cpu().numpy().tobytes())
++            out.extend(scale.cpu().numpy().tobytes())
+             out.extend(bytes(-len(out)%16))
+@@ -84,3 +84,3 @@ class Student(nn.Module):
+ def run():
+- global xm,ym,ys
++ global xm,ym,ys,wt
+  guard()
+@@ -115,5 +115,6 @@ def run():
+  print('train',n)
+- model=Student('base')
++ train,valid,xm,ym,ys,wt=[a.cuda() for a in (train,valid,xm,ym,ys,wt)]
++ model=Student('base').cuda()
+  print('params',sum(p.numel() for p in model.parameters()))
+- opt=torch.optim.AdamW(model.parameters(),lr=.002,weight_decay=.006)
++ opt=torch.optim.AdamW(model.parameters(),lr=.002,weight_decay=.006,fused=True)
+  steps=3 if "--smoke" in sys.argv else 20000
+@@ -122,3 +123,3 @@ def run():
+  for step in range(1,steps+1):
+-  b=train.index_select(0,torch.randint(n,(1024,))).float()
++  b=train.index_select(0,torch.randint(n,(1024,),device="cuda")).float()
+   err=model(b)-b[:,592:]
