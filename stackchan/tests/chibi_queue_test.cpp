@@ -5,6 +5,10 @@
 
 int main() {
     using namespace chibi_queue;
+    assert(!joinReady(10 * 256, 0));
+    assert(joinReady(16 * 256, 180000));
+    assert(!joinReady(16 * 256, 180001));
+    assert(joinReady(22 * 256, 250000));
     constexpr size_t total = 309 * 256;
     constexpr size_t batch = 6 * 256;
     assert(!shouldQueue(0, initialSamples - 1, 0, total));

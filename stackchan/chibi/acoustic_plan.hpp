@@ -17,7 +17,15 @@ struct AcousticPlan {
     }
 };
 
-constexpr AcousticPlan acousticPlan(int frames) {
+constexpr bool timedContinuation(int frames) {
+    return frames >= 100 && frames <= 230;
+}
+
+constexpr AcousticPlan acousticPlan(int frames, bool continuation = false) {
+    // Commit 22 frames of the second sentence before the next
+    // attention pass at frame 30. Keep the six-frame vocoder cadence.
+    if (continuation && timedContinuation(frames))
+        return {36, 42, 6};
     // For longer utterances start attention at frame 60, after the
     // second enqueue at frame 54. Run feed-forward at frame 72.
     if (frames > 200)

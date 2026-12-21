@@ -6,6 +6,12 @@
 namespace chibi_queue {
 constexpr size_t initialSamples = 7168;
 
+// The prefix is already playing. Feed its successor before attention
+// blocks the producer, even if the ordinary batch threshold is larger.
+constexpr bool joinReady(size_t ready, int64_t leftUs) {
+    return ready >= 22 * 256 || (ready >= 16 * 256 && leftUs <= 180000);
+}
+
 constexpr bool shouldQueue(size_t queued, size_t ready, int64_t remainingUs, size_t total) {
     if (ready <= queued) return false;
     if (ready == total) return true;

@@ -534,7 +534,7 @@ struct ChibiPlayback {
     bool opened = false, failed = false, stopped = false;
     int64_t minLead = INT64_MAX;
 
-    bool pump(size_t ready, size_t total) {
+    bool pump(size_t ready, size_t total, bool joining = false) {
         const bool last = ready == total;
         // With partial face updates, five six-frame chunks leave enough
         // audio for the first paint and servo I/O (299 ms after lookahead).
@@ -552,7 +552,7 @@ struct ChibiPlayback {
             if (playAt && now - playAt > 7000000) return false;
             size_t slots = M5.Speaker.isPlaying(0);
             const auto remaining = playAt + int64_t(queued) * 1000000LL / chibi::sampleRate - now;
-            if (slots < 2 && chibi_queue::shouldQueue(queued, ready, remaining, total)) {
+            if (slots < 2 && (joining || chibi_queue::shouldQueue(queued, ready, remaining, total))) {
                 if (queued) {
                     minLead = std::min<int64_t>(minLead, remaining);
                     if (!slots) logText("SPEAKER:queue_empty\n");
@@ -583,8 +583,11 @@ struct ChibiPlayback {
     }
 
     static bool push(void *context, size_t ready, size_t total) {
+        return submit(context, ready, total, false);
+    }
+    static bool submit(void *context, size_t ready, size_t total, bool joining) {
         auto &self = *static_cast<ChibiPlayback *>(context);
-        if (self.pump(ready, total)) return true;
+        if (self.pump(ready, total, joining)) return true;
         self.failed = !self.stopped;
         return false;
     }
@@ -634,7 +637,7 @@ struct SentencePlayback {
         // Calibrated after the duration predictor on K151, mixed kernel.
         // Outside the measured lengths, wait for the acoustic model
         // or the first packet instead of extrapolating the delay.
-        if (frames < 100 || frames > 230) {
+        if (!chibi::timedContinuation(frames)) {
             // After the main acoustic pass, a long prefix
             // can cover the much smaller initial waveform pass.
             if (tail.acousticReady && prefix >= chibi::sampleRate)
@@ -643,7 +646,10 @@ struct SentencePlayback {
         }
         const int64_t remaining = frames * 7200LL + std::max(0, 135 - frames) * 2500LL
                                 + std::max(0, frames - 190) * 1300LL;
-        releaseAt = now + remaining + 170000 - int64_t(prefix) * 1000000 / chibi::sampleRate;
+        // Include 150 ms of headroom and check this deadline once between
+        // normal UI polls. A busy inference tile can still delay the callback.
+        releaseAt = now + remaining + 150000 - int64_t(prefix) * 1000000 / chibi::sampleRate;
+        if (releaseAt > now) chibi::requestProgressAt(releaseAt);
         char line[112];
         std::snprintf(line,sizeof line,"PREDICT:frames=%d elapsed=%lld release=%lld\n",frames,
             (long long)((now-startSecond)/1000),(long long)((releaseAt-startSecond)/1000));
@@ -654,28 +660,32 @@ struct SentencePlayback {
         auto &pair = *static_cast<SentencePlayback *>(arg);
         auto &play = pair.play;
         if (ready != total && ready < chibi_queue::initialSamples) {
-            // A whole prefix occupies one of the two slots. If it is
-            // about to finish, hand off 22 frames now instead of waiting
-            // for the normal 28. Preserve the prebuffer for all other cases.
+            // One slot already holds the prefix. Queue the first packet of
+            // the continuation before starting the next attention pass.
             const int64_t left = play.playAt + int64_t(pair.prefix) * 1000000 / chibi::sampleRate
                                - esp_timer_get_time();
-            if (!pair.automatic || !play.queued || ready < 22 * 256 || left > 185000)
+            const bool early = chibi::timedContinuation(pair.tail.frames)
+                             ? chibi_queue::joinReady(ready, left)
+                             : (ready >= 22 * 256 && left <= 185000);
+            if (!pair.automatic || !play.queued || !early)
                 return true;
         }
         if (!pair.release()) return false;
+        const bool joining = !pair.joined && pair.automatic && play.queued &&
+                             chibi::timedContinuation(pair.tail.frames);
         if (!pair.joined) {
             const int64_t now = esp_timer_get_time();
             const int64_t lead = play.playAt + int64_t(pair.prefix) * 1000000 / chibi::sampleRate - now;
             char line[96];
-            std::snprintf(line, sizeof line, "JOIN:prefix=%u lead_us=%lld slots=%u\n",
-                unsigned(pair.prefix), (long long)lead, unsigned(M5.Speaker.isPlaying(0)));
+            std::snprintf(line, sizeof line, "JOIN:prefix=%u lead_us=%lld slots=%u ready=%u\n",
+                unsigned(pair.prefix), (long long)lead, unsigned(M5.Speaker.isPlaying(0)), unsigned(ready));
             logText(line);
             // Recover the playback clock after a late join. Leave the
             // negative lead in the log, including the actual slot count.
             if (lead < 0) play.playAt -= lead;
             pair.joined = true;
         }
-        return ChibiPlayback::push(&play, pair.prefix + ready, pair.prefix + total);
+        return ChibiPlayback::submit(&play, pair.prefix + ready, pair.prefix + total, joining);
     }
 };
 

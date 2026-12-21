@@ -6,6 +6,9 @@ namespace chibi {
 bool verifyWeights();
 #ifdef ESP_PLATFORM
 enum class Kernel { Full, Block, Mixed };
+// Request a single progress callback at the first checkpoint at or after
+// the playback deadline, independent of the usual UI polling interval.
+void requestProgressAt(int64_t us);
 void setKernel(Kernel value);
 const char *kernelName();
 #endif

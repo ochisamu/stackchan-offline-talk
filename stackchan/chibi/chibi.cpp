@@ -109,11 +109,17 @@ static void preparePhases() {
 static const uint8_t *data[std::size(regions)];
 static Progress notify;
 static bool cancelled;
+#ifdef ESP_PLATFORM
+static int64_t notifyAt;
+void requestProgressAt(int64_t us) { notifyAt = us; }
+#endif
 static bool checkpoint(const char *stage = nullptr) {
 #ifdef ESP_PLATFORM
     static int64_t next;
     auto now = esp_timer_get_time();
-    if (!stage && now < next)
+    if (notifyAt && now >= notifyAt)
+        notifyAt = 0;
+    else if (!stage && now < next)
         return cancelled;
     next = now + 80000;
 
@@ -2031,13 +2037,13 @@ static bool predict(const Input &in, Spectrum &spec, float speed, bool streaming
 #ifdef ESP_PLATFORM
 // Interleave the next attention pass with waveform generation. Running
 // both attention and the FFN between two audio callbacks risks underrun.
-static bool extendSpectrum(Spectrum &s, int frames, int needed) {
+static bool extendSpectrum(Spectrum &s, int frames, int needed, AcousticPlan plan) {
     auto &tail = s.pending;
     const auto &at = tail.block;
     int start = s.harmonic.size() / 98;
     if (start == frames)
         return true;
-    const int end = acousticPlan(frames).end(start, frames);
+    const int end = plan.end(start, frames);
     // The seven-tap depthwise filter reads three neighbours on either side.
     const int lo = max(0, start - 3), hi = min(frames, end + 3);
     if (hi > tail.attended) {
@@ -2398,6 +2404,7 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
     cancelled = false;
     samples = 0;
 #ifdef ESP_PLATFORM
+    notifyAt = 0;
     beforePlayback = true;
     Scratch scratch;
     string pool = string("CHIBI_SRAM:") + to_string(arenaBytes) + "\nCHIBI_MATH:" + kernelName();
@@ -2416,7 +2423,8 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
         return false;
     }
     Input input;
-    if (tail && !tail->ids.empty()) {
+    const bool continuation = tail && !tail->ids.empty();
+    if (continuation) {
         if (tail->ids.size() != tail->pitch.size()) return false;
         input = std::move(*tail);
         *tail = {};
@@ -2451,6 +2459,9 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
 #endif
     float peak = 0, gain = 30000.f;
     const int frames = spec.f0.size();
+#ifdef ESP_PLATFORM
+    const auto plan = acousticPlan(frames, continuation);
+#endif
     const int chunk = stream ? 6 : max(1, frames);
     size_t combined = 0, emitted = 0;
     auto rise = [](float t) { return .5f - .5f * cosf(pi * clamp(t - 1, 0.f, 1.f)); };
@@ -2460,8 +2471,8 @@ bool synthesize(const char *text, int16_t *pcm, size_t &samples, Progress progre
 #ifdef ESP_PLATFORM
         const int needed = min(frames, ready + 2);
         const int available = spec.harmonic.size() / 98;
-        if (!spec.pending.x.empty() && acousticPlan(frames).due(available, needed, frames)) {
-            if (!extendSpectrum(spec, frames, needed))
+        if (!spec.pending.x.empty() && plan.due(available, needed, frames)) {
+            if (!extendSpectrum(spec, frames, needed, plan))
                 return false;
             // Projection tiles reuse the FFT scratch, including its twiddles.
             harmonic.dirty = hiss.dirty = true;
