@@ -1,5 +1,7 @@
 # スタックチャンと話そう
 
+> このブランチは [K151 向け chibi-asr 実験版](stackchan/asr_s3/README.md) です。以下は公開版の説明です。実験版はフラッシュ配置が異なるため、ビルドと書き込みにはリンク先の手順を参照してください。
+
 頭にそっと触れて「こんにちは」。スタックチャンがこちらを向いて、日本語で返事をします。M5Stack StackChan K151 の内蔵マイクとスピーカーを使い、聞き取りから返事の生成、読み上げまで ESP32-S3 上で動きます。書き込みが済めば、Wi-Fi・APIキー・PCは不要です。
 
 [![頭をタップしてからスタックチャンが返事をするまでの実機GIF](media/stackchan-conversation.gif)](https://ochisamu.github.io/stackchan-offline-talk/)

@@ -1,0 +1,47 @@
+// Independent oracle for the S3 row layout. Run on a little-endian host.
+#include "src/s3_tile.h"
+#include "reading.h"
+#include "../main/asr_edges.hpp"
+#include <cassert>
+#include <random>
+#include <cstdio>
+
+int main() {
+    std::mt19937 rng(531);
+    alignas(16) int8_t x[16*2432],w[16*2432],tile[4096];
+    uint8_t packed[16*2432/2]{};
+    int32_t out[256];
+    int checked=0;
+    for(int k : {128,256,512,768,1024,1152,2432}) {
+        for(int j=0;j<16*k;j++) {
+            x[j]=int(rng()%255)-127;
+            w[j]=rng()%16;
+        }
+        for(int j=0;j<16*k;j+=8)
+            for(int a=0;a<4;a++) packed[j/2+a]=w[j+a]|(w[j+a+4]<<4);
+        for(int frames=1;frames<=16;frames++) {
+            s3_rows(x,packed,k,frames,out,tile);
+            for(int t=0;t<frames;t++)for(int c=0;c<16;c++) {
+                int ref=0;
+                for(int j=0;j<k;j++) ref+=x[t*k+j]*w[c*k+j];
+                assert(ref==out[16*t+c]);
+                checked++;
+            }
+        }
+    }
+    float audio[60*320]{};
+    assert(asrSpan(audio,60*320).samples==25*320);
+    audio[28*320]=.01f;
+    auto span=asrSpan(audio,60*320);
+    assert(span.data==audio+20*320 && span.samples==25*320);
+    audio[0]=audio[60*320-1]=.01f;
+    assert(asrSpan(audio,60*320).samples==60*320);
+    char buf[64];
+    assert(to_hiragana("ゲンキ_デスカ？",buf,sizeof buf));
+    assert(std::string(buf)=="げんきですか");
+    assert(to_hiragana("キョーワ",buf,13) && std::string(buf)=="きょーわ");
+    assert(!to_hiragana("キョーワ",buf,12));
+    assert(!to_hiragana("_？",buf,sizeof buf));
+    assert(!to_hiragana("x",buf,sizeof buf));
+    printf("%d integer dots and kana checks OK\n",checked);
+}

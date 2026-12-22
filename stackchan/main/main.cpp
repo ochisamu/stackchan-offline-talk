@@ -30,7 +30,6 @@ extern "C" {
 #include "utterance.hpp"
 #include "asr_input.hpp"
 #include "early_asr.hpp"
-#include "features.h"
 #include "neck.hpp"
 #include "playback_queue.hpp"
 #include "voice_controls.hpp"
@@ -425,7 +424,8 @@ void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int1
     std::fill_n(audio.get(), pad, 0.f);
     conditionForAsr(clip, count, audio.get() + pad);
     stereo.reset();
-    recognize(audio.get(), count + pad);
+    const auto span = asrSpan(audio.get(), count + pad);
+    recognize(span.data, span.samples);
 }
 
 void listen(bool follow = false) {
@@ -921,7 +921,7 @@ void command(const char *s) {
         if (M5.In_I2C.readRegister(0x34, 0x90, &rail, 1, 100000))
             logText((rail & 0x80) ? "BACKLIGHT:on\n" : "BACKLIGHT:off\n");
         reportModelHash();
-        logText(useChibi?"STACKCHAN_OFFLINE:K151 RALOMI BPE_W8A8 CHIBI_" CHIBI_PROFILE "\n":"STACKCHAN_OFFLINE:K151 RALOMI BPE_W8A8 SANOTTS\n");
+        logText(useChibi?"STACKCHAN_OFFLINE:K151 CHIBI_ASR6 BPE_W8A8 CHIBI_" CHIBI_PROFILE "\n":"STACKCHAN_OFFLINE:K151 CHIBI_ASR6 BPE_W8A8 SANOTTS\n");
     } else if (!std::strcmp(s, "FRAME")) {
         // Export exactly the frame shown on the panel, with no camera access.
         logText("RGB:320:240\n");
@@ -1025,8 +1025,7 @@ extern "C" void app_main() {
         retry("CHIBI", "モデルを確認してね");
         waitForPowerOff();
     }
-    // Initialize the shared FFT tables outside the short-lived ASR task.
-    ralomi::features_init();
+
     M5.Power.getKeyState(); // Discard the press that powered the device on.
     neck.homeOnBoot([] {
         pollPowerButton();

@@ -38,6 +38,8 @@ bool verifyWeights() {
     for (int i=0; i<3; ++i) {
         Region r=regions[i];
 #ifdef ESP_PLATFORM
+        // ASR6 occupies the tail of the old STT region on this experiment branch.
+        if (r.address == 0x833000) r.address = 0xe10000;
         static spi_flash_mmap_handle_t handles[3];
         unsigned pad=r.address & 65535;
         const void *ptr;

@@ -1,5 +1,6 @@
 #pragma once
 #include "asr_input.hpp"
+#include "asr_edges.hpp"
 #include "utterance.hpp"
 #include "ralomi_bridge.h"
 #include "esp_heap_caps.h"
@@ -53,8 +54,9 @@ class EarlyAsr {
         if (!audio) return false;
         std::fill_n(audio, pad, 0.f);
         conditionForAsr(clip, count, audio + pad, measured.load() >= count ? frames : nullptr);
+        const auto span = asrSpan(audio, size);
         const bool success = requested.load() == count &&
-            ralomi_decode_open(audio, size, result, sizeof(result), [](void *context) {
+            ralomi_decode_open(span.data, span.samples, result, sizeof(result), [](void *context) {
                 auto &self = *static_cast<EarlyAsr *>(context);
                 return self.requested.load() == self.decoding;
             }, this);
@@ -99,7 +101,7 @@ public:
             clip = stereo + 2 * vad.firstSample();
             frames = static_cast<AsrFrame *>(heap_caps_malloc(maxFrames * sizeof(AsrFrame),
                                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-            if (xTaskCreatePinnedToCore(run, "asr", 20480, this, 1, &task, 1) != pdPASS)
+            if (xTaskCreatePinnedToCore(run, "asr", 32768, this, 1, &task, 1) != pdPASS)
                 task = nullptr;
         }
         if (!task) return;
