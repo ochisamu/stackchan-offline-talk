@@ -18,8 +18,21 @@
 namespace {
 using namespace chibi_asr;
 std::unique_ptr<Recognizer> active;
+// The ASR worker opens one recognizer per turn. Measure all calls, even
+// when a resumed utterance cancels a decode or the cache is discarded.
+int64_t turn_work_us = 0;
+struct AsrWork {
+    const int64_t start = esp_timer_get_time();
+    ~AsrWork() { turn_work_us += esp_timer_get_time() - start; }
+};
 const uint8_t *payload;
+#ifdef K151_ENC_PREVIEW
+constexpr size_t bytes = K151_KD_BYTES;
+constexpr uint32_t model_crc = K151_KD_CRC;
+#else
 constexpr size_t bytes = 5518544;
+constexpr uint32_t model_crc = 0xf07466fb;
+#endif
 // Run once, before starting either ASR worker. Only adopt a fixed-width
 // kernel after checking signed arithmetic and timing it on this chip.
 static void selectDot(int width, AsrDot candidate, AsrDot &selected) {
@@ -75,7 +88,7 @@ bool mapModel() {
     auto *hdr = static_cast<const OuterHeader *>(address);
     auto *p = reinterpret_cast<const uint8_t *>(hdr + 1);
     if(hdr->magic != OUTER_MAGIC || hdr->flags || hdr->uncompressed_size != bytes ||
-       hdr->compressed_size != bytes || hdr->payload_crc32 != 0xf07466fb ||
+       hdr->compressed_size != bytes || hdr->payload_crc32 != model_crc ||
        esp_rom_crc32_le(0, p, bytes) != hdr->payload_crc32) {
         spi_flash_munmap(handle);
         return false;
@@ -99,6 +112,7 @@ bool mapModel() {
     return true;
 }
 }
+bool asr6_warmup() { return mapModel(); }
 bool ralomi_open() {
     if(active) return true;
     if(!mapModel()) return false;
@@ -107,17 +121,33 @@ bool ralomi_open() {
         buf.data = const_cast<uint8_t*>(payload);
         buf.size = bytes;
         set_num_threads(2);
+        turn_work_us = 0;
         active.reset(new Recognizer(std::move(buf), 0, true));
         return true;
     } catch (...) { return false; }
 }
+void asr6_drop_preview() {
+    if (active) active->discard_preview();
+}
 void asr6_preview(const float *pcm, int samples, bool (*keep)(void *), void *ctx) {
     if (!active || !pcm || samples<=0 || !keep || !keep(ctx)) return;
     // Leave room for the recording and the unmodified final pass.
-    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<1536*1024) return;
+    const bool teacher = active->paired_model() && samples>40000;
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<(teacher ? 512u : 1536u)*1024) return;
+    AsrWork work;
+    if (active->chunk_model() && !teacher) {
+        // Finish the current chunk if VAD fires halfway through it. The final
+        // pass can reuse the completed state, or discard it on a PCM change.
+        try { active->preview_encoder(pcm, samples); }
+        catch (...) { active->discard_preview(); }
+        return;
+    }
     active->continue_decode=keep;
     active->decode_context=ctx;
-    try { active->preview(pcm,samples); }
+    try {
+        if (teacher) active->preview_teacher(pcm,samples);
+        else active->preview(pcm,samples);
+    }
     catch (const Cancelled &) { /* Final audio is ready. Keep completed tiles. */ }
     catch (...) { active->discard_preview(); }
     active->continue_decode=nullptr;
@@ -136,16 +166,34 @@ bool ralomi_decode_open(const float *pcm, int samples, char *out, size_t cap,
         active->decode_context=ctx;
         // Release speculative buffers first if a long turn has consumed the
         // memory needed for the full mel matrix and the subsampling scratch.
-        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<1280*1024)
+        // A matched teacher prefix releases its PCM guard before decoding.
+        const bool teacher = active->paired_model() && samples>40000;
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<(teacher ? 640u : 1280u)*1024)
             active->discard_preview();
         mem_reset_peak();
-        auto start = esp_timer_get_time();
-        auto result = active->recognize(pcm, samples, &t);
-        const int64_t elapsed = esp_timer_get_time() - start;
-        const int64_t total=elapsed+int64_t(t.preview_ms*1000.0+.5);
+        AsrWork work;
+        RecognizeOptions opts;
+        opts.streaming_enc = active->chunk_model();
+        Result result;
+        try {
+            result = active->recognize(pcm, samples, &t, opts);
+        } catch (const std::bad_alloc &) {
+            // A fragmented heap can have enough free bytes but no large
+            // contiguous block. Retry the original full pass without caches.
+            if (!teacher || (keep && !keep(ctx))) throw;
+            active->discard_preview();
+            result = active->recognize(pcm, samples, &t, opts);
+        }
+        const int64_t elapsed = esp_timer_get_time() - work.start;
+        const int64_t total=elapsed+turn_work_us;
         char metric[220];
+        if (opts.streaming_enc) {
+            std::snprintf(metric,sizeof metric,"CHUNK: size=%d reused=%d frames=%d full=%d shared=%d loss=%.4f\n",
+                          active->config().stream_chunk,t.encoded_prefix,result.frames,t.full_context,t.shared_frames,double(t.frame_loss));
+            usb_serial_jtag_write_bytes(metric,std::strlen(metric),0);
+        }
         std::snprintf(metric,sizeof metric,"STREAM: hits=%d rows=%d preview_ms=%.0f final_ms=%lld final_rtf=%.3f\n",
-                      t.reused_rows,t.preview_rows,t.preview_ms,elapsed/1000,double(elapsed)*.016/samples);
+                      t.reused_rows,t.preview_rows,turn_work_us/1000.,elapsed/1000,double(elapsed)*.016/samples);
         usb_serial_jtag_write_bytes(metric,std::strlen(metric),0);
         std::snprintf(metric,sizeof metric,
             "ASR6: mel=%.0f sub=%.0f enc=%.0f ctc=%.0f total_ms=%lld input_ms=%d rtf=%.3f min_psram=%u min_internal=%u\n",

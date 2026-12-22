@@ -15,6 +15,7 @@
 #include <array>
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#include "esp_memory_utils.h"
 #endif
 
 namespace chibi_asr {
@@ -153,13 +154,22 @@ void dispatch_small_t_or_frames(int T, int n_blocks, Fn &&run_range) {
 // K151: both cores read the same activation rows but expand disjoint
 // weight blocks. Bound the SRAM reservation and keep a small fallback
 // for a fragmented heap. Never put a large activation matrix on stack.
-constexpr int max_batch = 80;
+// A three-second turn including both pads fits in 96 projection rows.
+// shared_batches still limits wider inputs by the available internal RAM.
+constexpr int max_batch = 96;
 template <typename Compute, typename Finish>
 void shared_batches(const int8_t *x, int T, int K, int blocks, Compute compute, Finish finish,
                     int capacity = max_batch) {
     if (T <= 0) return;
     int budget = 80*1024;
 #ifdef ESP_PLATFORM
+    if (T <= capacity && esp_ptr_internal(x)) {
+        int mid=blocks/2;
+        parallel_pair([&]() { compute(x,0,T,0,mid,0); },
+                      [&]() { compute(x,0,T,mid,blocks,1); });
+        finish(0,T);
+        return;
+    }
     // Keep headroom for capture, display and interrupt-time allocations.
     const int free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     budget = std::min(budget, std::max(0,free-32*1024));
@@ -268,6 +278,13 @@ void matmul_q4_fused_act_quant(const int8_t *x_q, const float *x_scale, const fl
     free_aligned(tmp);
 }
 
+#ifdef ESP_PLATFORM
+extern "C" void asr_quant_lut(const uint16_t *,int8_t *,int,const float *,const float *);
+extern "C" int asr_silu16(const int32_t *,const float *,float *,const float *,uint16_t *);
+using Affine16 = void(const int32_t *,const float *,const float *,float *,int,int);
+extern "C" Affine16 asr_project16, asr_add16, asr_add_mid16;
+#endif
+
 void matmul_q4_row_packed(const int8_t *x_q, const float *x_scale, const float *x_mid, int T, int K_pad,
                           const uint8_t *w_pack, const float *w_scale, const float *w_min, const float *w_row_sum, const float *bias,
                           int N, int N_pad, float *out, int out_stride,
@@ -284,6 +301,18 @@ void matmul_q4_row_packed(const int8_t *x_q, const float *x_scale, const float *
     auto project = [&](const int8_t *xq_src, int t0, int cnt, int b0, int b1, int) {
         alignas(16) int8_t w_s8[s3_tile_bytes];
         alignas(16) int32_t acc_mf[max_batch * 16];
+#ifdef ESP_PLATFORM
+        const bool aligned = !(reinterpret_cast<uintptr_t>(out) & 15) && !(out_stride & 3);
+        const bool vector = aligned && (add_to_out || (!use_asym && out_scale_mul==1.f));
+        Affine16 *kernel = !add_to_out ? asr_project16 : (use_asym ? asr_add_mid16 : asr_add16);
+        alignas(16) float rows[max_batch][4];
+        if (vector) for (int i=0; i<cnt; ++i) {
+            rows[i][0]=x_scale[t0+i];
+            rows[i][1]=xm_eff[t0+i];
+            rows[i][2]=use_asym ? x_mid[t0+i] : 0.f;
+            rows[i][3]=out_scale_mul;
+        }
+#endif
         for (int bi = b0; bi < b1; bi++) {
             const int o0 = bi * 16;
             const int sub_n = std::min(16, N - o0);
@@ -293,6 +322,18 @@ void matmul_q4_row_packed(const int8_t *x_q, const float *x_scale, const float *
             const float *wm_p = w_min + o0;
             const float *rs_p = use_asym ? (w_row_sum + o0) : nullptr;
             const float *bp_p = bias ? (bias + o0) : nullptr;
+#ifdef ESP_PLATFORM
+            if (vector && sub_n==16) {
+                alignas(16) float params[64];
+                std::memcpy(params,ws_p,64);
+                std::memcpy(params+16,wm_p,64);
+                if (bp_p) std::memcpy(params+32,bp_p,64);
+                else std::fill_n(params+32,16,0.f);
+                if (rs_p) std::memcpy(params+48,rs_p,64);
+                kernel(acc_mf,params,&rows[0][0],out+size_t(t0)*out_stride+o0,cnt,out_stride*4);
+                continue;
+            }
+#endif
             for (int ti = 0; ti < cnt; ti++) {
                 const int t = t0 + ti;
                 const float xs = x_scale[t];
@@ -392,13 +433,25 @@ void matmul_q4_row_fused_act_quant(const int8_t *x_q, const float *x_scale, cons
             for (int bi=b0; bi<b1; ++bi) {
                 const int col=bi*16;
                 q4_row_gemm_block(src,w_pack+(size_t)bi*blk_bytes,K_pad,cnt,use_pie,acc,tile);
-                alignas(16) float ws[16],wm[16],bp[16]{};
-                std::memcpy(ws,w_scale+col,sizeof(ws));
-                std::memcpy(wm,w_min+col,sizeof(wm));
-                if (bias) std::memcpy(bp,bias+col,sizeof(bp));
-                for (int i=0; i<cnt; ++i)
+                alignas(16) float channel[48];
+                float *ws=channel, *wm=channel+16, *bp=channel+32;
+                std::memcpy(ws,w_scale+col,64);
+                std::memcpy(wm,w_min+col,64);
+                if (bias) std::memcpy(bp,bias+col,64);
+                else std::fill_n(bp,16,0.f);
+                for (int i=0; i<cnt; ++i) {
+#ifdef ESP_PLATFORM
+                    alignas(16) float params[7]={x_scale[at+i],sums.data()[at+i],
+                        lo[side][i],hi[side][i],SiluLut::XMAX,SiluLut::INV_STEP,.5f};
+                    if (asr_silu16(acc+16*i,channel,params,stab,base+i*pitch+col)) {
+                        lo[side][i]=params[2];
+                        hi[side][i]=params[3];
+                        continue;
+                    }
+#endif
                     q4_row_dequant_silu_minmax_16(acc+16*i,ws,wm,bp,
                         x_scale[at+i],sums.data()[at+i],stab,base+i*pitch+col,spill.data()+1024*i+col,lo[side][i],hi[side][i]);
+                }
             }
         };
         auto finish = [&](int at, int cnt) {
@@ -407,12 +460,26 @@ void matmul_q4_row_fused_act_quant(const int8_t *x_q, const float *x_scale, cons
                 for (int i=first; i<end; ++i) {
                     alignas(16) float p[1024];
                     const uint16_t *codes=base+i*pitch;
+                    const float mn=std::min(lo[0][i],lo[1][i]);
+                    const float mx=std::max(hi[0][i],hi[1][i]);
+#ifdef ESP_PLATFORM
+                    // A linear-tail spill is >= XMAX and participates in
+                    // the row maximum. All smaller rows contain only indices.
+                    const float half=.5f*(mx-mn);
+                    if (mx < SiluLut::XMAX && half >= 1e-12f) {
+                        const float param[]={mn,127.f/half,.5f};
+                        out_scale[at+i]=half/127.f;
+                        out_mid[at+i]=.5f*(mn+mx);
+                        asr_quant_lut(codes,row,N/4,param,stab);
+                        std::memcpy(out_q+size_t(at+i)*N,row,N);
+                        continue;
+                    }
+#endif
                     for(int j=0;j<1024;++j) {
                         const int idx=codes[j];
                         p[j]=idx==spill_code ? spill[1024*i+j] : stab[idx];
                     }
-                    finalize_asym_quant_split_row(p,p+512,512,
-                        std::min(lo[0][i],lo[1][i]),std::max(hi[0][i],hi[1][i]),
+                    finalize_asym_quant_split_row(p,p+512,512,mn,mx,
                         row,out_q+(size_t)(at+i)*N,out_scale[at+i],out_mid[at+i]);
                 }
             });

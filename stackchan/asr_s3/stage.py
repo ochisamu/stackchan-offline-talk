@@ -58,7 +58,7 @@ def main():
     old = (a.old_app or a.base/APP).read_bytes()
     for data in [app, old]:
         require(data[:1] == b'\xe9' and data[12:14] == b'\x09\x00', 'ESP32-S3 app')
-    require(b'0.4.0-asr6' in app[:512], 'ASR6 app')
+    require(any(v in app[:512] for v in (b'0.4.0-asr6', b'0.5.0-asr6')), 'ASR6 app')
     model = a.asr.read_bytes()
     require(len(model) == 5518576 and struct.unpack_from('<4s4I', model) ==
             (b'CHB1', 0, 5518544, 5518544, 0xf07466fb) and

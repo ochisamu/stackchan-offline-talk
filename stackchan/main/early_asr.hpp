@@ -24,6 +24,9 @@ class EarlyAsr {
     std::atomic<int> measured{0};
     std::atomic<int> requested{0}, completed{0};
     std::atomic<bool> finishing{false};
+#ifdef K151_ENC_PREVIEW
+    std::atomic<int> runningTail{0};
+#endif
     // Prefix work is coalesced. The audio buffer and frame statistics
     // below a published sample count are immutable until join().
     std::atomic<int> previewCount{0};
@@ -61,9 +64,14 @@ class EarlyAsr {
     bool decode(int count, bool preview=false) {
         const int size = count + pad;
         auto audio = static_cast<float *>(heap_caps_malloc(size * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!audio && !preview) {
+            asr6_drop_preview();
+            audio = static_cast<float *>(heap_caps_malloc(size * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        }
         if (!audio) return false;
         std::fill_n(audio, pad, 0.f);
-        conditionForAsr(clip, count, audio + pad, measured.load() >= count ? frames : nullptr);
+        const int anchor = asrAnchor(size, pad);
+        conditionForAsr(clip, count, audio + pad, measured.load() >= count ? frames : nullptr, anchor);
         const auto span = asrSpan(audio, size);
         if (preview) {
             asr6_preview(span.data,span.samples,[](void *context) {
@@ -73,11 +81,19 @@ class EarlyAsr {
             free(audio);
             return true;
         }
+#ifdef K151_ENC_PREVIEW
+        // A tail queued behind a student preview may only need the kana
+        // head. Don't delay a ready short answer for a whole extra mic block.
+        runningTail.store(count);
+#endif
         const bool success = requested.load() == count &&
             ralomi_decode_open(span.data, span.samples, result, sizeof(result), [](void *context) {
                 auto &self = *static_cast<EarlyAsr *>(context);
                 return self.requested.load() == self.decoding;
             }, this);
+#ifdef K151_ENC_PREVIEW
+        runningTail.store(0);
+#endif
         free(audio);
         return success;
     }
@@ -135,11 +151,17 @@ public:
         }
         int n = vad.tailReady() ? count : 0;
         if (requested.exchange(n) != n && n) xSemaphoreGive(wake);
-        // Include preroll. Eight new encoder frames take 320 ms. Bound
-        // work even on long turns, and let the final request preempt it.
+        // Include pre-roll. Start speculative work one 80 ms block before
+        // the gain anchor. Each reuse checks the conditioned PCM byte for byte.
         constexpr int samplesPerMs=Utterance::rate/1000;
+#ifdef K151_ENC_PREVIEW
+        const int step = count+pad>40000 ? 160 : 80;
+        if (!n && count+pad>=860*samplesPerMs &&
+            count-previewCount.load()>=step*samplesPerMs) {
+#else
         if (!n && count+pad>=1200*samplesPerMs && count+pad<=2400*samplesPerMs &&
             count-previewCount.load()>=320*samplesPerMs) {
+#endif
             previewCount.store(count);
             xSemaphoreGive(wake);
         }
@@ -147,7 +169,11 @@ public:
 
     bool decodingTail() const {
         const int n = requested.load();
+#ifdef K151_ENC_PREVIEW
+        return n > 0 && runningTail.load() == n;
+#else
         return n > 0 && completed.load() != n;
+#endif
     }
 
     const char *finish(const Utterance &vad, void (*poll)()) {

@@ -6,9 +6,13 @@
 #include "repeated_edges.h"
 #include "s3_tile.h"
 #include <stdexcept>
+#if defined(ASR6_DISTILL_TRACE) && !defined(ESP_PLATFORM)
+#include <cstdio>
+#endif
 #ifdef ESP_PLATFORM
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+extern "C" void asr_dw256(float *,const float *,const float *,int);
 #endif
 
 #include <algorithm>
@@ -24,25 +28,37 @@ namespace detail {
 // one routine, so streaming chunk by chunk gives exactly the batch result.
 void window_sdpa(const int8_t *q, const float *qs, int nq,
                  const int8_t *k, const float *ks, const int8_t *v, const float *vs, int nk,
-                 int d, int heads, int h0, int h1, float *ctx) {
+                 int d, int heads, int h0, int h1, float *ctx, int8_t *keys) {
     const int dh = d / heads;
     const float inv_sqrt_d = 1.0f / std::sqrt((float)dh);
     const auto &elut = exp_neg_lut();
-    AlignedBuf<float> scores((size_t)std::max(1, nk));
+    // Gather one head only once. The S3 kernel sums exactly 64 int8 pairs.
+    // Keep softmax and value accumulation in their original float order.
+    constexpr int cap=320;
+    alignas(16) float scores[cap], key_scale[cap], value_scale[cap];
+    alignas(16) int32_t dots[cap];
+    alignas(16) int8_t query[64];
+#ifdef ESP_PLATFORM
+    const auto score_dot=s3_dot64;
+#else
+    const auto score_dot=chibi_dot8_tile;
+#endif
+    int8_t *values=keys+nk*dh;
     for (int h = h0; h < h1; h++) {
         const int off = h * dh;
+        for (int j=0; j<nk; ++j) {
+            std::memcpy(keys+j*dh,k+j*d+off,dh);
+            std::memcpy(values+j*dh,v+j*d+off,dh);
+            key_scale[j]=ks[j*heads+h];
+            value_scale[j]=vs[j*heads+h];
+        }
         for (int t = 0; t < nq; t++) {
-            const int8_t *qq = q + (size_t)t * d + off;
-            const float qsc = qs[(size_t)t * heads + h] * inv_sqrt_d;
+            std::memcpy(query,q+t*d+off,dh);
+            const float qsc = qs[t*heads+h]*inv_sqrt_d;
+            score_dot(query,keys,dh,nk,dots);
             float max_sc = -1e30f;
             for (int j = 0; j < nk; j++) {
-                const int8_t *kp = k + (size_t)j * d + off;
-                int32_t dot = 0;
-                for (int i = 0; i < dh; i += 4) {
-                    dot += (int32_t)qq[i + 0] * kp[i + 0] + (int32_t)qq[i + 1] * kp[i + 1]
-                         + (int32_t)qq[i + 2] * kp[i + 2] + (int32_t)qq[i + 3] * kp[i + 3];
-                }
-                float sc = (float)dot * (qsc * ks[(size_t)j * heads + h]);
+                float sc = float(dots[j]) * (qsc * key_scale[j]);
                 scores[j] = sc;
                 if (sc > max_sc) max_sc = sc;
             }
@@ -56,8 +72,8 @@ void window_sdpa(const int8_t *q, const float *qs, int nq,
             float *dst = ctx + (size_t)t * d + off;
             std::memset(dst, 0, (size_t)dh * sizeof(float));
             for (int j = 0; j < nk; j++) {
-                const int8_t *vp = v + (size_t)j * d + off;
-                const float w = scores[j] * inv_s * vs[(size_t)j * heads + h];
+                const int8_t *vp = values+j*dh;
+                const float w = scores[j] * inv_s * value_scale[j];
                 for (int i = 0; i < dh; i += 4) {
                     dst[i + 0] += w * (float)vp[i + 0];
                     dst[i + 1] += w * (float)vp[i + 1];
@@ -93,50 +109,79 @@ namespace {
 
 // Chunk-masked self-attention over the whole sequence: chunk c sees chunks c-left..c (all past when left is 0).
 void masked_attention(float *qkv, int T, int d, int heads, int chunk, int left, const HalfRotaryTable &rot,
-                      float *ctx) {
-    AlignedBuf<int8_t> q_q((size_t)T * d), k_q((size_t)T * d), v_q((size_t)T * d);
-    AlignedBuf<float> q_s((size_t)T * heads), k_s((size_t)T * heads), v_s((size_t)T * heads);
-    rope_quant_qkv(qkv, T, d, heads, 0, rot, q_q.data(), q_s.data(), k_q.data(), k_s.data(), v_q.data(), v_s.data());
-    auto run = [&](int h0, int h1) {
+                      float *ctx, EncoderLayerCache *history) {
+    EncoderLayerCache local;
+    auto &kv = history ? *history : local;
+    if (!history) {
+        kv.k_q.reset(T*d);
+        kv.v_q.reset(T*d);
+        kv.k_s.reset(T*heads);
+        kv.v_s.reset(T*heads);
+    }
+    int base = kv.kv_len;
+    AlignedBuf<int8_t> q_q(T*d);
+    AlignedBuf<float> q_s(T*heads);
+    rope_quant_qkv(qkv, T, d, heads, base, rot, q_q.data(), q_s.data(),
+                   kv.k_q.data()+base*d, kv.k_s.data()+base*heads,
+                   kv.v_q.data()+base*d, kv.v_s.data()+base*heads);
+    kv.kv_len += T;
+    if (base+T > 320 || d/heads != 64) throw std::invalid_argument("streaming attention shape");
+    AlignedBuf<int8_t> scratch0((base+T)*128,true), scratch1((base+T)*128,true);
+    auto run = [&](int h0, int h1, int8_t *keys) {
         for (int c0 = 0; c0 < T; c0 += chunk) {
             const int nq = std::min(chunk, T - c0);
-            const int lo = left > 0 ? std::max(0, c0 - left * chunk) : 0;
-            const int hi = c0 + nq;
+            const int lo = left > 0 ? std::max(0, base + c0 - left * chunk) : 0;
+            const int hi = base + c0 + nq;
             window_sdpa(q_q.data() + (size_t)c0 * d, q_s.data() + (size_t)c0 * heads, nq,
-                        k_q.data() + (size_t)lo * d, k_s.data() + (size_t)lo * heads,
-                        v_q.data() + (size_t)lo * d, v_s.data() + (size_t)lo * heads, hi - lo,
-                        d, heads, h0, h1, ctx + (size_t)c0 * d);
+                        kv.k_q.data() + (size_t)lo * d, kv.k_s.data() + (size_t)lo * heads,
+                        kv.v_q.data() + (size_t)lo * d, kv.v_s.data() + (size_t)lo * heads, hi - lo,
+                        d, heads, h0, h1, ctx + (size_t)c0 * d, keys);
         }
     };
-    parallel_pair([&]() { run(0, heads / 2); }, [&]() { run(heads / 2, heads); });
+    parallel_pair([&]() { run(0, heads / 2, scratch0.data()); }, [&]() { run(heads / 2, heads, scratch1.data()); });
 }
 
 // Self-attention with Half-split RoPE, optional chunk/left mask, and S3 int8 SDPA
+// Normalization and Q4 projection are independent across time. Consume
+// each group before the next one so quantized rows stay in internal RAM.
+// Do not split the attention itself, which still sees the entire sequence.
+void normalized_projection(const Recognizer &rec, const std::string &pref,
+                           const char *layer, const float *x, int frames, float *dst, int width) {
+    const int d=rec.config().d;
+    const int span=std::min(96,frames);
+    AlignedBuf<int8_t> q(size_t(span)*d,true);
+    AlignedBuf<float> scales(span);
+    const float *w=rec.tensor(pref+".norm.weight").f32();
+    const float *b=rec.tensor(pref+".norm.bias").f32();
+    const auto &matrix=rec.tensor(pref+layer+".weight");
+    const float *bias=rec.tensor(pref+layer+".bias").f32();
+    for (int i=0; i<frames; i+=span) {
+        const int n=std::min(span,frames-i);
+        layer_norm_quant_sym(x+i*d,n,d,w,b,rec.config().norm_eps,q.data(),scales.data());
+        matmul_packed(q.data(),scales.data(),nullptr,n,matrix,bias,dst+i*width,width,
+                      rec.staging(),rec.staging_bytes());
+    }
+}
+
 void conformer_self_attention(const Recognizer &rec, const std::string &pref,
                               const float *x, float *out_add, int T,
                               int chunk, int left, const HalfRotaryTable &rot,
-                              const RepeatedEdges &edges) {
+                              const RepeatedEdges &edges, EncoderLayerCache *history,
+                              const FrontendRows *prefix) {
     const auto &cfg = rec.config();
     const int d = cfg.d;
     const int heads = cfg.heads;
     const int dh = d / heads;  // 64
     const float inv_sqrt_d = 1.0f / std::sqrt((float)dh);
 
-    AlignedBuf<int8_t> ln_q((size_t)edges.size() * d);
-    AlignedBuf<float>  ln_s(edges.size());
-    layer_norm_quant_sym(x + (size_t)edges.first*d, edges.size(), d, rec.tensor(pref + ".norm.weight").f32(),
-                         rec.tensor(pref + ".norm.bias").f32(), cfg.norm_eps,
-                         ln_q.data(), ln_s.data());
-
-    AlignedBuf<float> qkv((size_t)T * 3 * d);
-    matmul_packed(ln_q.data(), ln_s.data(), nullptr, edges.size(),
-                  rec.tensor(pref + ".qkv.weight"), rec.tensor(pref + ".qkv.bias").f32(),
-                  qkv.data() + (size_t)edges.first*3*d, 3 * d, rec.staging(), rec.staging_bytes());
-
+    const int skip = prefix ? prefix->count : 0;
+    AlignedBuf<float> qkv(size_t(T-skip)*3*d);
+    normalized_projection(rec,pref,".qkv",x+size_t(skip+edges.first)*d,edges.size(),
+                          qkv.data()+size_t(edges.first)*3*d,3*d);
     edges.restore(qkv.data(), 3*d);
     AlignedBuf<float> ctx((size_t)T * d);
     if (chunk > 0) {
-        masked_attention(qkv.data(), T, d, heads, chunk, left, rot, ctx.data());
+        masked_attention(qkv.data(), T, d, heads, chunk, left, rot, ctx.data(), history);
         linear_quant(ctx.data(), T, rec.tensor(pref + ".out.weight"), rec.tensor(pref + ".out.bias").f32(),
                      out_add, rec.staging(), rec.staging_bytes(), false, true, 1.0f);
         return;
@@ -170,15 +215,26 @@ void conformer_self_attention(const Recognizer &rec, const std::string &pref,
                                 rot.sin_tab.data()+t*rot.half);
                 return quantize_row_s8(tmp,dh,dh,dst);
             };
-            for (int t = 0; t < T; ++t) {
-                const float *row = head + t*3*d;
+            for (int t = 0; t < skip; ++t) {
+                const auto &a = prefix->attention;
+                ks[t]=a.ks[t*heads+h];
+                vs[t]=a.vs[t*heads+h];
+                const int off=t*d+h*dh;
+                std::memcpy(keys+t*dh,a.k.data()+off,dh);
+                for (int i=0; i<dh; ++i) values[i*stride+t]=a.v[off+i];
+            }
+            for (int t = skip; t < T; ++t) {
+                const float *row = head + (t-skip)*3*d;
                 ks[t] = rotate(row+d,t,keys+t*dh);
                 vs[t] = quantize_row_s8(row+2*d,dh,dh,input);
                 for (int i=0; i<dh; ++i) values[i*stride+t]=input[i];
             }
             for (int t = 0; t < T; ++t) {
-                const float qs = rotate(head+t*3*d,t,input) * inv_sqrt_d;
-                score_dot(input,keys,dh,T,dots);
+                const bool ready = t < skip;
+                const float qs = (ready ? prefix->attention.qs[t*heads+h] :
+                                  rotate(head+(t-skip)*3*d,t,input)) * inv_sqrt_d;
+                const int8_t *query = ready ? prefix->attention.q.data()+t*d+h*dh : input;
+                score_dot(query,keys,dh,T,dots);
                 float mx = -1e30f;
                 for (int k=0; k<T; ++k) {
                     float sc = (float)dots[k] * (qs * ks[k]);
@@ -225,23 +281,29 @@ void conformer_ff(const Recognizer &rec, const std::string &pref,
     const int d = cfg.d;
     const int ff = cfg.ff;
 
-    AlignedBuf<int8_t> ln_q((size_t)T * d);
-    AlignedBuf<float>  ln_s((size_t)T);
-    layer_norm_quant_sym(x, T, d, rec.tensor(pref + ".norm.weight").f32(),
-                         rec.tensor(pref + ".norm.bias").f32(), cfg.norm_eps,
-                         ln_q.data(), ln_s.data());
-
-    AlignedBuf<int8_t> h_q((size_t)T * ff);
-    AlignedBuf<float>  h_s((size_t)T);
-    AlignedBuf<float>  h_m((size_t)T);
-    matmul_fused_act_quant(ln_q.data(), ln_s.data(), nullptr, T,
-                           rec.tensor(pref + ".up.weight"), rec.tensor(pref + ".up.bias").f32(),
-                           ACT_SILU, h_q.data(), h_s.data(), h_m.data(),
-                           rec.staging(), rec.staging_bytes());
-
-    matmul_packed(h_q.data(), h_s.data(), h_m.data(), T,
-                  rec.tensor(pref + ".down.weight"), rec.tensor(pref + ".down.bias").f32(),
-                  out_add, d, rec.staging(), rec.staging_bytes(), 0, -1, true, scale_mul);
+    // Feed-forward blocks do not mix frames. Finish a stripe through
+    // both projections while its 1024-wide activation still fits in SRAM.
+    const int stripe=std::min(48,T);
+    AlignedBuf<int8_t> h_q((size_t)stripe * ff,true);
+    AlignedBuf<float> h_s(stripe), h_m(stripe);
+    AlignedBuf<int8_t> ln_q(size_t(stripe)*d,true);
+    AlignedBuf<float> ln_s(stripe);
+    const float *norm_w=rec.tensor(pref+".norm.weight").f32();
+    const float *norm_b=rec.tensor(pref+".norm.bias").f32();
+    const auto &up=rec.tensor(pref + ".up.weight");
+    const auto &down=rec.tensor(pref + ".down.weight");
+    const auto *up_bias=rec.tensor(pref + ".up.bias").f32();
+    const auto *down_bias=rec.tensor(pref + ".down.bias").f32();
+    for (int at=0; at<T; at+=stripe) {
+        const int cnt=std::min(stripe,T-at);
+        layer_norm_quant_sym(x+at*d,cnt,d,norm_w,norm_b,cfg.norm_eps,ln_q.data(),ln_s.data());
+        matmul_fused_act_quant(ln_q.data(), ln_s.data(), nullptr, cnt,
+                               up, up_bias, ACT_SILU, h_q.data(), h_s.data(), h_m.data(),
+                               rec.staging(), rec.staging_bytes());
+        matmul_packed(h_q.data(), h_s.data(), h_m.data(), cnt,
+                      down, down_bias, out_add+at*d, d, rec.staging(), rec.staging_bytes(),
+                      0, -1, true, scale_mul);
+    }
 }
 
 void conformer_conv(const Recognizer &rec, const std::string &pref,
@@ -252,16 +314,8 @@ void conformer_conv(const Recognizer &rec, const std::string &pref,
     const int K = cfg.kernel;  // 15
     const int pad = K - 1;     // 14
 
-    AlignedBuf<int8_t> ln_q((size_t)T * d);
-    AlignedBuf<float>  ln_s((size_t)T);
-    layer_norm_quant_sym(x, T, d, rec.tensor(pref + ".norm.weight").f32(),
-                         rec.tensor(pref + ".norm.bias").f32(), cfg.norm_eps,
-                         ln_q.data(), ln_s.data());
-
-    AlignedBuf<float> up_out((size_t)T * 2 * d);
-    matmul_packed(ln_q.data(), ln_s.data(), nullptr, T,
-                  rec.tensor(pref + ".up.weight"), rec.tensor(pref + ".up.bias").f32(),
-                  up_out.data(), 2 * d, rec.staging(), rec.staging_bytes());
+    AlignedBuf<float> up_out(size_t(T)*2*d);
+    normalized_projection(rec,pref,".up",x,T,up_out.data(),2*d);
 
     // GLU(up_out): a * sigmoid(b) -> [T, d]
     AlignedBuf<float> glu((size_t)T * d);
@@ -303,6 +357,15 @@ void conformer_conv(const Recognizer &rec, const std::string &pref,
         alignas(16) int8_t qs[256];
         for (int t = t0; t < t1; t++) {
             std::memcpy(acc, dw_b, (size_t)d * sizeof(float));
+#ifdef ESP_PLATFORM
+            if (d == 256 && (!h_cnt || !(uintptr_t(h_ptr)&15))) {
+                // Preserve the tap order across the streaming boundary.
+                const int past = std::min(h_cnt, std::max(0,pad-t));
+                if (past) asr_dw256(acc,h_ptr+(h_cnt-past)*d,w_kc+(pad-t-past)*d,past);
+                const int taps=std::min(t+1,K);
+                asr_dw256(acc,glu.data()+(t+1-taps)*d,w_kc+(K-taps)*d,taps);
+            } else
+#endif
             for (int k = 0; k < K; k++) {
                 int s = t - pad + k;
                 const float *src = nullptr;
@@ -348,13 +411,49 @@ void conformer_conv(const Recognizer &rec, const std::string &pref,
                   out_add, d, rec.staging(), rec.staging_bytes(), 0, -1, true, 1.0f);
 }
 
-void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, int left) {
+// Only Q/K/V and their absolute positions are stable. Attention scores
+// and normalization still see every key, including the final right pad.
+void preview_attention(const Recognizer &rec, FrontendRows &front, int count) {
+    const auto &cfg=rec.config();
+    const int at=front.count, d=cfg.d, h=cfg.heads;
+    AlignedBuf<float> qkv(size_t(count)*3*d);
+    normalized_projection(rec,"blocks.0.attn",".qkv",front.data.data()+at*d,
+                          count,qkv.data(),3*d);
+    HalfRotaryTable rot(count,d/h,cfg.rope_base,at);
+    auto &a=front.attention;
+    rope_quant_qkv(qkv.data(),count,d,h,at,rot,
+                   a.q.data()+at*d,a.qs.data()+at*h,a.k.data()+at*d,
+                   a.ks.data()+at*h,a.v.data()+at*d,a.vs.data()+at*h);
+}
+
+EncoderStreamCache::EncoderStreamCache(const Config &cfg)
+    : layers(cfg.encoder_layers), encoded(capacity*cfg.d), pcm(capacity*cfg.hop*4) {
+    for (auto &layer : layers) {
+        layer.k_q.reset(capacity*cfg.d);
+        layer.v_q.reset(capacity*cfg.d);
+        layer.k_s.reset(capacity*cfg.heads);
+        layer.v_s.reset(capacity*cfg.heads);
+        // Keep the allocation above the internal-RAM preference threshold.
+        layer.conv_hist.reserve(4097);
+        layer.conv_hist.resize((cfg.kernel-1)*cfg.d);
+    }
+}
+
+bool EncoderStreamCache::matches(const float *samples, int n) const {
+    return pcm_count <= n && !std::memcmp(samples, pcm.data(), pcm_count*sizeof(float));
+}
+
+void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, int left,
+                           EncoderStreamCache *state, FrontendRows *prefix) {
     const auto &cfg = rec.config();
     const int d = cfg.d;
     const int dh = d / cfg.heads;
-    const bool cached = dh == 64 && cfg.rope_base == 10000.f && T <= k151_rotary().len;
+    const int length = T + (state ? state->total_frames : 0);
+    if (state && (chunk <= 0 || state->total_frames % chunk || length > EncoderStreamCache::capacity))
+        throw std::invalid_argument("invalid streaming boundary");
+    const bool cached = dh == 64 && cfg.rope_base == 10000.f && length <= k151_rotary().len;
     HalfRotaryTable extended;
-    if (!cached) extended = HalfRotaryTable(T, dh, cfg.rope_base);
+    if (!cached) extended = HalfRotaryTable(length, dh, cfg.rope_base);
     const HalfRotaryTable &rot = cached ? k151_rotary() : extended;
 
     for (int l = 0; l < cfg.encoder_layers; l++) {
@@ -362,18 +461,39 @@ void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, in
         vTaskDelay(1);
 #endif
         rec.check_cancel();
+#if defined(ASR6_DISTILL_TRACE) && !defined(ESP_PLATFORM)
+        // A training record contains T followed by six block inputs and the normalized output.
+        if ((!l && std::fwrite(&T, sizeof(T), 1, stdout) != 1) ||
+            std::fwrite(x, sizeof(float), T*d, stdout) != size_t(T*d))
+            throw std::runtime_error("failed to write teacher features");
+#endif
         const std::string p = "blocks." + std::to_string(l);
         // The first FF and QKV projection depend only on the current row.
         // After RoPE, equal padding rows need distinct attention contexts.
-        const auto edges = l == 0 ? RepeatedEdges(T,x,d,d) : RepeatedEdges(T);
-        float *active = x + (size_t)edges.first*d;
-        conformer_ff(rec, p + ".ff1", active, active, edges.size(), 0.5f);
-        edges.restore(x,d);
-        conformer_self_attention(rec, p + ".attn", x, x, T, chunk, left, rot, edges);
-        conformer_conv(rec, p + ".conv", x, x, T, nullptr, nullptr);
+        const int skip = l == 0 && prefix ? prefix->count : 0;
+        float *tail = x + size_t(skip)*d;
+        const auto rows = l == 0 ? RepeatedEdges(T-skip,tail,d,d) : RepeatedEdges(T);
+        float *active = tail + size_t(rows.first)*d;
+        if (rows.size()) conformer_ff(rec, p + ".ff1", active, active, rows.size(), 0.5f);
+        rows.restore(tail,d);
+        auto *history = state ? &state->layers[l] : nullptr;
+        conformer_self_attention(rec, p + ".attn", x, x, T, chunk, left, rot, rows, history, skip ? prefix : nullptr);
+        if (skip) {
+            // A provisional tail can still be cancelled during attention.
+            // Release the prefix before allocating the next full QKV matrix.
+            rec.check_cancel();
+            *prefix = {};
+        }
+        conformer_conv(rec, p + ".conv", x, x, T, history ? &history->conv_hist : nullptr,
+                       history ? &history->conv_len : nullptr);
         conformer_ff(rec, p + ".ff2", x, x, T, 0.5f);
     }
+    if (state) state->total_frames = length;
     layer_norm(x, x, T, d, rec.tensor("norm.weight").f32(), rec.tensor("norm.bias").f32(), cfg.norm_eps);
+#if defined(ASR6_DISTILL_TRACE) && !defined(ESP_PLATFORM)
+    if (std::fwrite(x, sizeof(float), T*d, stdout) != size_t(T*d))
+        throw std::runtime_error("failed to write teacher output");
+#endif
 }
 }  // namespace detail
 }  // namespace chibi_asr

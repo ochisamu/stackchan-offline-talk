@@ -15,7 +15,6 @@
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
-#include <unordered_map>
 
 namespace chibi_asr {
 
@@ -135,9 +134,15 @@ void Recognizer::parse_model() {
 
     if (cfg_.subsample_channels != 128 || cfg_.n_mels != 80 || cfg_.d != 256 || cfg_.heads != 4)
         throw std::runtime_error("unsupported K151 model shape");
+    if (hdr->toc_offset > hdr->total_size ||
+        hdr->num_tensors > (hdr->total_size-hdr->toc_offset)/sizeof(TensorRecord))
+        throw std::runtime_error("invalid tensor directory");
     const auto *toc = reinterpret_cast<const TensorRecord *>(buf_.data + hdr->toc_offset);
     for (uint32_t i = 0; i < hdr->num_tensors; i++) {
         const auto &r = toc[i];
+        const auto len=strnlen(r.name,sizeof r.name);
+        if (len==sizeof r.name) throw std::runtime_error("invalid tensor name");
+        const std::string_view name(r.name,len);
         TensorView tv;
         tv.dtype = r.dtype;
         tv.rows = (int)r.rows;
@@ -151,9 +156,24 @@ void Recognizer::parse_model() {
         if (r.dtype == DTYPE_Q4_PACKED &&
             (r.cols_pad == 0 || r.cols_pad > 2432 || r.cols_pad % 32 || r.data_offset % 16))
             throw std::runtime_error("unsupported K151 Q4 row shape");
-        if (r.dtype == DTYPE_Q4_PACKED && std::string(r.name).find(".down.weight") != std::string::npos)
+        if (r.dtype == DTYPE_Q4_PACKED && name.find(".down.weight") != std::string_view::npos)
             tv.row_sum = tv.scale + 2*tv.rows_pad;
-        tensors_.emplace(std::string(r.name), tv);
+        if (name.substr(0,5)=="full.")
+            full_.emplace(name.substr(5), tv);
+        else tensors_.emplace(name, tv);
+    }
+    if (paired_model()) {
+        // distill/share.py interns identical tensors. Reject a pair with different
+        // front ends instead of silently feeding student data to the teacher.
+        for (const auto &entry : tensors_) {
+            if (entry.first.compare(0,10,"subsample.") != 0 &&
+                entry.first.compare(0,6,"fbank.") != 0) continue;
+            const auto &a=entry.second, &b=full_.at(entry.first);
+            if (a.data!=b.data || a.scale!=b.scale || a.dtype!=b.dtype ||
+                a.rows!=b.rows || a.cols!=b.cols || a.group_size!=b.group_size ||
+                a.cols_pad!=b.cols_pad || a.rows_pad!=b.rows_pad)
+                throw std::runtime_error("incompatible ASR front ends");
+        }
     }
 }
 
@@ -219,7 +239,62 @@ std::vector<float> Recognizer::debug_encode(const float *samples, int n_samples,
     return x;
 }
 
-void Recognizer::discard_preview() { preview_.reset(); }
+void Recognizer::discard_preview() {
+    teacher_.reset();
+    preview_.reset();
+    stream_cache_.reset();
+}
+
+// Commit only complete chunks whose last 7-row convolution window is
+// available. No virtual right padding is allowed until the real endpoint.
+void Recognizer::preview_encoder(const float *samples, int n_samples) {
+    if (!chunk_model() || !samples || n_samples <= 0) return;
+    teacher_.reset();
+    const int pad = int(std::lround(cfg_.pad*cfg_.sample_rate));
+    const int chunk = cfg_.stream_chunk;
+    const int available = encoder_frames(n_samples+pad);
+    const int end = available/chunk*chunk;
+    if (end <= 0 || end > EncoderStreamCache::capacity) return;
+    const int64_t start = now_us();
+    auto state = std::move(stream_cache_); // any exception invalidates partial history
+    if (!state) state = std::make_unique<EncoderStreamCache>(cfg_);
+    if (!state->matches(samples,n_samples)) {
+        state->front.count = state->prepared = state->total_frames = state->pcm_count = 0;
+        for (auto &layer : state->layers) layer.kv_len = layer.conv_len = 0;
+    }
+    const int first = state->total_frames;
+    // Between chunks, use an idle capture interval for a whole tile of
+    // the next convolution. Each output depends on only seven mel rows.
+    // Do this at most once per chunk to avoid reloading weights on every wake.
+    int target = end;
+    if (paired_model() && first==end && state->prepared==first && available-end>=8)
+        target = std::min({available, end+16, EncoderStreamCache::capacity});
+    const int start_frame = state->prepared;
+    if (start_frame < target) {
+        const int rows = target*4+3;
+        const int required = (rows-1)*cfg_.hop+cfg_.window-pad;
+        if (required < 0 || required > n_samples || size_t(required) > state->pcm.size()) return;
+        AlignedBuf<float> mel(size_t(rows)*cfg_.n_mels);
+        compute_log_mel(samples,n_samples,pad,cfg_,hann_win_.data(),mel_fb_,
+                        tensor("fbank.mean").f32(),tensor("fbank.std").f32(),mel.data(),start_frame*4,rows);
+        float *out = state->encoded.data()+start_frame*cfg_.d;
+        run_subsample_tiled(*this,mel.data()+start_frame*4*cfg_.n_mels,rows-start_frame*4,out);
+        if (paired_model()) {
+            auto &front=state->front;
+            if (!front.data.data()) front.data.reset(EncoderStreamCache::capacity*cfg_.d);
+            std::memcpy(front.data.data()+size_t(start_frame)*cfg_.d,out,
+                        size_t(target-start_frame)*cfg_.d*sizeof(float));
+            front.count=target;
+        }
+        std::memcpy(state->pcm.data(),samples,required*sizeof(float));
+        state->pcm_count = required;
+        state->prepared = target;
+    }
+    if (first < end)
+        run_conformer_encoder(*this,state->encoded.data()+first*cfg_.d,end-first,chunk,0,state.get());
+    state->elapsed += now_us()-start;
+    stream_cache_ = std::move(state);
+}
 
 void Recognizer::preview(const float *samples, int n_samples) {
     if (!samples || n_samples<=0 || n_samples>2400*(cfg_.sample_rate/1000) ||
@@ -251,13 +326,168 @@ Result Recognizer::recognize_i16(const int16_t *pcm, int n_samples, Timings *tim
     return recognize(f.data(), n_samples, timings, opt);
 }
 
+// The last partial chunk can be omitted only when it is entirely room
+// tone. Require a quiet pre-roll as a reference, keep 160 ms after the last
+// louder frame, and never cut more than 160 ms. The teacher gets all PCM.
+static int fast_samples(const float *x,int n,int extra) {
+    constexpr int frame=320, guard=8;
+    if (!x || n%frame || n<50*frame || extra<1 || extra>4) return n;
+    auto energy=[&](int index) {
+        float sum=0;
+        for (int j=0;j<frame;++j) {
+            float v=x[index*frame+j];
+            sum+=v*v;
+        }
+        return sum;
+    };
+    float floor=0;
+    for (int i=0;i<16;++i) floor+=energy(i);
+    floor/=16;
+    if (floor>frame*.005f*.005f) return n;
+    const float ceiling=std::min(frame*.005f*.005f,3.24f*floor);
+    for (int i=1;i<=guard+2*extra;++i)
+        if (energy(n/frame-i)>ceiling) return n;
+    return n-2*extra*frame;
+}
+
+// The single ASR worker owns both tensor directories. Unwind to the
+// student on cancellation, failed allocation, and successful return.
+struct Recognizer::TeacherScope {
+    Recognizer &rec;
+    int layers;
+    explicit TeacherScope(Recognizer &r) : rec(r), layers(r.cfg_.encoder_layers) {
+        rec.tensors_.swap(rec.full_);
+        rec.cfg_.encoder_layers = 6;
+    }
+    ~TeacherScope() {
+        rec.tensors_.swap(rec.full_);
+        rec.cfg_.encoder_layers = layers;
+    }
+};
+
+void Recognizer::preview_teacher(const float *samples, int n) {
+    if (!paired_model() || !samples || n <= cfg_.sample_rate*5/2) return;
+    stream_cache_.reset();
+    const int pad = int(std::lround(cfg_.pad*cfg_.sample_rate));
+    const int end = std::min(TeacherPrefix::capacity,encoder_frames(n+pad));
+    if (!teacher_) teacher_ = std::make_unique<TeacherPrefix>(cfg_);
+    auto &state = *teacher_;
+    auto &front = state.front;
+    if (!state.matches(samples,n)) state.samples = front.count = 0;
+    if (end <= front.count) return;
+
+    TeacherScope scope(*this);
+    constexpr int tile = 16;
+    // Complete 7-mel windows only. Commit one tile at a time so an
+    // endpoint can interrupt a long catch-up without losing earlier tiles.
+    while (front.count < end) {
+        check_cancel();
+        const int start = front.count, count = std::min(tile,end-start);
+        const int rows = count*4+3;
+        const int offset = start*4*cfg_.hop;
+        const int required = offset + (rows-1)*cfg_.hop + cfg_.window - pad;
+        if (required<=0 || required>n || size_t(required)>state.pcm.size()) return;
+        AlignedBuf<float> mel(size_t(rows)*cfg_.n_mels);
+        const int skip = std::max(0,offset-pad);
+        compute_log_mel(samples+skip,n-skip,pad-offset+skip,cfg_,hann_win_.data(),mel_fb_,
+                        tensor("fbank.mean").f32(),tensor("fbank.std").f32(),mel.data(),0,rows);
+        auto *out = front.data.data()+size_t(start)*cfg_.d;
+        run_subsample_tiled(*this,mel.data(),rows,out);
+        conformer_ff(*this,"blocks.0.ff1",out,out,count,0.5f);
+        preview_attention(*this,front,count);
+        std::memcpy(state.pcm.data()+state.samples,samples+state.samples,
+                    size_t(required-state.samples)*sizeof(float));
+        state.samples = required;
+        front.count += count;
+    }
+}
+
 Result Recognizer::recognize(const float *samples, int n_samples, Timings *timings, const RecognizeOptions &opt) {
+    if (!paired_model() || !opt.streaming_enc)
+        return decode_once(samples,n_samples,timings,opt);
+    if (!chunk_model()) throw std::runtime_error("paired model requires a streaming student");
+    const bool long_turn = n_samples > cfg_.sample_rate*5/2;
+    Timings fast;
+    FrontendRows front;
+    int matched_samples = 0;
+    Result draft;
+    bool verify_tail = false;
+    if (!long_turn) {
+        teacher_.reset();
+        const int pad = int(std::lround(cfg_.pad*cfg_.sample_rate));
+        const int extra = encoder_frames(n_samples+pad)%cfg_.stream_chunk;
+        draft = decode_once(samples,fast_samples(samples,n_samples,extra),&fast,opt,&front);
+        // Accept the fast result only when the geometric mean of the
+        // peak CTC probabilities reaches 90 percent.
+        if (!draft.kana.empty() && !fast.review_keyword && fast.frame_loss <= 0.10536052f) {
+            if (!fast.tail_candidate) {
+                if (timings) *timings = fast;
+                return draft;
+            }
+            verify_tail = true;
+        }
+    } else if (teacher_ && samples && teacher_->matches(samples,n_samples)) {
+        matched_samples = teacher_->samples;
+        front = std::move(teacher_->front);
+    } else if (stream_cache_) {
+        fast.preview_ms = stream_cache_->elapsed / 1000.;
+        if (samples && stream_cache_->matches(samples,n_samples))
+            front=std::move(stream_cache_->front);
+    }
+    discard_preview();
+    TeacherScope scope(*this);
+    RecognizeOptions full_opt = opt;
+    full_opt.streaming_enc = false;
+    Timings slow;
+#ifdef ASR6_TEST_ENCODER
+    if (opt.independent_frontend) front = {};
+#endif
+    Result result;
+    try {
+        result=decode_once(samples,n_samples,&slow,full_opt,&front);
+    } catch (const Cancelled &) {
+        // A pause can start a provisional decode. If speech resumes,
+        // rebuild the PCM guard from the still-borrowed matching input.
+        // Keep the large guard out of memory during full attention.
+        if (matched_samples && front.after_ff1) {
+            auto state = std::make_unique<TeacherPrefix>();
+            state->pcm.reset(TeacherPrefix::capacity*4*cfg_.hop);
+            std::memcpy(state->pcm.data(),samples,size_t(matched_samples)*sizeof(float));
+            state->samples = matched_samples;
+            state->front = std::move(front);
+            teacher_ = std::move(state);
+        }
+        throw;
+    }
+    if (verify_tail) {
+        // Only promote the actual teacher transcript when both models
+        // heard the same prefix and the same extra kana. A weak alternate
+        // must not replace a confident word with an unrelated guess.
+        const auto extension = draft.kana + cfg_.kana_tokens.at(fast.tail_candidate);
+        if (result.kana.compare(0,extension.size(),extension) != 0)
+            result.kana = std::move(draft.kana);
+    }
+    slow.full_context = long_turn ? 1 : 2;
+    slow.preview_ms=fast.preview_ms;
+    slow.frame_loss=fast.frame_loss;
+    slow.encoded_prefix=fast.encoded_prefix;
+    slow.fbank_ms+=fast.fbank_ms;
+    slow.subsample_ms+=fast.subsample_ms;
+    slow.encoder_ms+=fast.encoder_ms;
+    slow.ctc_ms+=fast.ctc_ms;
+    if (timings) *timings=slow;
+    return result;
+}
+
+Result Recognizer::decode_once(const float *samples, int n_samples, Timings *timings, const RecognizeOptions &opt,
+                               FrontendRows *shared) {
     struct CancelScope {
         const std::atomic<bool> *&slot;
         ~CancelScope() { slot = nullptr; }
     } cancel_scope{keep_going_};
     keep_going_ = opt.keep_going;
     auto cache=std::move(preview_);
+    auto stream=std::move(stream_cache_);
     Result res;
     Timings local_t;
     Timings &tm = timings ? *timings : local_t;
@@ -269,25 +499,53 @@ Result Recognizer::recognize(const float *samples, int n_samples, Timings *timin
     while (onset < n_samples && std::abs(samples[onset]) <= 1.f / 32768.f) ++onset;
     if (onset >= n_samples) return res;
 
-    // Keep the training-time context on both sides via virtual padding.
+    // Chunked students use the actual VAD tail and only virtual left padding.
     const int pad_n = (int)std::lround(cfg_.pad * cfg_.sample_rate);
-    const int total_n = n_samples + 2 * pad_n;
+    const int total_n = n_samples + (opt.streaming_enc && chunk_model() ? pad_n : 2 * pad_n);
     const int T_enc = encoder_frames(total_n);
     if (T_enc <= 0) return res;
     res.frames = T_enc;
 
+    int first = 0;
+    if (stream) {
+        tm.preview_ms = stream->elapsed/1000.0;
+        if (opt.streaming_enc && T_enc <= EncoderStreamCache::capacity &&
+            stream->total_frames <= stream->prepared && stream->prepared <= T_enc &&
+            stream->matches(samples,n_samples)) {
+            first = stream->total_frames;
+            tm.encoded_prefix = first;
+        } else stream.reset();
+    }
+    // Student rows are valid through the last *complete* 7-mel window,
+    // even when the teacher includes more PCM or virtual right padding.
+    // Only its front end can resume there: attention needs the entire turn.
+    const bool teacher = shared && !opt.streaming_enc;
+    const int prepared = teacher ? shared->count : (stream ? stream->prepared : 0);
+    if (prepared > T_enc) throw std::runtime_error("invalid ASR feature prefix");
+    if (teacher) tm.shared_frames=prepared;
+    const int ff1_prefix = teacher && shared->after_ff1 ? prepared : 0;
     // 1. Log-Mel
     int64_t t0 = now_us();
     const int T_mel = (total_n - cfg_.window) / cfg_.hop + 1;
-    AlignedBuf<float> mel((size_t)T_mel * cfg_.n_mels);
-    compute_log_mel(samples, n_samples, pad_n, cfg_, hann_win_.data(), mel_fb_,
-                    tensor("fbank.mean").f32(), tensor("fbank.std").f32(), mel.data());
+    AlignedBuf<float> mel;
+    if (prepared < T_enc) {
+        mel.reset((size_t)T_mel * cfg_.n_mels);
+        compute_log_mel(samples, n_samples, pad_n, cfg_, hann_win_.data(), mel_fb_,
+                        tensor("fbank.mean").f32(), tensor("fbank.std").f32(), mel.data(),prepared*4,T_mel);
+    }
     int64_t t1 = now_us();
     tm.fbank_ms = (t1 - t0) / 1000.0;
 
     // 2. Subsample (tiled)
-    AlignedBuf<float> enc_out((size_t)T_enc * cfg_.d);
-    run_subsample_tiled(*this, mel.data(), T_mel, enc_out.data(),cache.get());
+    AlignedBuf<float> enc_out(size_t(T_enc)*cfg_.d);
+    if (prepared) {
+        const float *prefix = teacher ? shared->data.data() : stream->encoded.data();
+        std::memcpy(enc_out.data(),prefix,size_t(prepared)*cfg_.d*sizeof(float));
+    }
+    if (teacher && !ff1_prefix) *shared = {};
+    if (prepared < T_enc)
+        run_subsample_tiled(*this, mel.data()+prepared*4*cfg_.n_mels, T_mel-prepared*4,
+                            enc_out.data()+prepared*cfg_.d,cache.get());
     if (cache) {
         tm.preview_rows=(cache->next-cache->start)*ConvCache::bins;
         tm.reused_rows=cache->reused;
@@ -295,20 +553,35 @@ Result Recognizer::recognize(const float *samples, int n_samples, Timings *timin
         cache.reset();
     }
     mel.reset(0);  // free mel immediately
+    if (shared && !teacher) {
+        if (stream) *shared=std::move(stream->front);
+        if (!shared->data.data()) shared->data.reset(size_t(T_enc)*cfg_.d);
+        if (first < T_enc)
+            std::memcpy(shared->data.data()+size_t(first)*cfg_.d,
+                        enc_out.data()+size_t(first)*cfg_.d,size_t(T_enc-first)*cfg_.d*sizeof(float));
+        shared->count=T_enc;
+    }
     int64_t t2 = now_us();
     tm.subsample_ms = (t2 - t1) / 1000.0;
 
     // 3. Conformer encoder
     int chunk = opt.streaming_enc ? cfg_.stream_chunk : 0;
     int left = opt.streaming_enc ? cfg_.stream_left : 0;
-    run_conformer_encoder(*this, enc_out.data(), T_enc, chunk, left);
+    if (first < T_enc) run_conformer_encoder(*this, enc_out.data()+first*cfg_.d, T_enc-first, chunk, left, stream.get(), ff1_prefix ? shared : nullptr);
+    stream.reset();
     int64_t t3 = now_us();
     tm.encoder_ms = (t3 - t2) / 1000.0;
 
     // 4. K151 kana CTC
     // Only bias short conversational turns. Measure real input before model padding.
     const bool short_clip = n_samples <= 5 * cfg_.sample_rate / 2;  // 2.5 seconds
-    auto kana_toks = run_kana_ctc(*this, enc_out.data(), T_enc, short_clip);
+#ifdef ASR6_TEST_ENCODER
+    // The host smoke test compares both passes if the student defers.
+    extern void check_encoder_output(const float *, size_t);
+    check_encoder_output(enc_out.data(),size_t(T_enc)*cfg_.d);
+#endif
+    auto kana_toks = run_kana_ctc(*this, enc_out.data(), T_enc, short_clip,
+                                  paired_model() && opt.streaming_enc ? &tm : nullptr);
     res.kana = decode_kana(kana_toks);
 
     tm.ctc_ms = (now_us()-t3) / 1000.0;

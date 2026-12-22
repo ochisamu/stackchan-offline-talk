@@ -2,17 +2,31 @@
 // Calling convention: activation, row data, width, row count, output.
 // Each dot product fits ACCX since 1024 * 16000^2 < 2^39.
     .section .iram1,"ax"
+// On K151, repeated dual-core streaming runs gave saturated int8 sums
+// and faults at fused MAC/load instructions. Read the next row only
+// after consuming the current vector. Keep the 16-bit TTS path intact.
+    .macro macLoad kind, x, bank
+#ifdef K151_ENC_PREVIEW
+    .ifc \kind,s8
+        ee.vmulas.s8.accx \x,\bank
+        ee.vld.128.ip \bank,a3,16
+        .exitm
+    .endif
+#endif
+        ee.vmulas.\kind\().accx.ld.ip \bank,a3,16,\x,\bank
+    .endm
+
 // For wide projections, the first four 128-bit vectors stay
 // in registers across output rows. The penultimate and final MACs
 // also load the next row except at the end of the tile.
 // Unroll the middle pairs for 192 inputs and 256 signed halfwords.
 // With repeats=0, a4 counts middle pairs for the hardware loop instead.
     .macro wideBody kind, repeats
-        ee.vmulas.\kind\().accx.ld.ip q4,a3,16,q0,q4
-        ee.vmulas.\kind\().accx.ld.ip q5,a3,16,q1,q5
-        ee.vmulas.\kind\().accx.ld.ip q4,a3,16,q2,q4
+        macLoad \kind, q0, q4
+        macLoad \kind, q1, q5
+        macLoad \kind, q2, q4
         ee.vld.128.ip q6,a8,16
-        ee.vmulas.\kind\().accx.ld.ip q5,a3,16,q3,q5
+        macLoad \kind, q3, q5
         ee.vld.128.ip q7,a8,16
         .if \repeats
         .set .Lpairs\@, \repeats
@@ -21,9 +35,9 @@
         loopnez a4,.Ltail\@
         .endif
         .rept .Lpairs\@
-        ee.vmulas.\kind\().accx.ld.ip q4,a3,16,q6,q4
+        macLoad \kind, q6, q4
         ee.vld.128.ip q6,a8,16
-        ee.vmulas.\kind\().accx.ld.ip q5,a3,16,q7,q5
+        macLoad \kind, q7, q5
         ee.vld.128.ip q7,a8,16
         .endr
 .Ltail\@:
@@ -58,8 +72,8 @@
         mov.n a8,a2
         ee.zero.accx
         wideBody \kind,\repeats
-        ee.vmulas.\kind\().accx.ld.ip q4,a3,16,q6,q4
-        ee.vmulas.\kind\().accx.ld.ip q5,a3,16,q7,q5
+        macLoad \kind, q6, q4
+        macLoad \kind, q7, q5
         finishDot \kind
     .ifeq \repeats
         addi.n a5,a5,-1
@@ -361,9 +375,9 @@ chibi_dot8_tile:
     ee.vld.128.ip q2,a8,16
     ee.vld.128.ip q3,a3,16
     loopnez a4,.L8last
-        ee.vmulas.s8.accx.ld.ip q1,a3,16,q0,q1
+        macLoad s8, q0, q1
         ee.vld.128.ip q0,a8,16
-        ee.vmulas.s8.accx.ld.ip q3,a3,16,q2,q3
+        macLoad s8, q2, q3
         ee.vld.128.ip q2,a8,16
 .L8last:
     ee.vmulas.s8.accx q0,q1
@@ -403,10 +417,10 @@ asr_dot64:
     addi.n a5,a5,-1
     loopnez a5,.Lasr64last
         ee.zero.accx
-        ee.vmulas.s8.accx.ld.ip q4,a3,16,q0,q4
-        ee.vmulas.s8.accx.ld.ip q5,a3,16,q1,q5
-        ee.vmulas.s8.accx.ld.ip q4,a3,16,q2,q4
-        ee.vmulas.s8.accx.ld.ip q5,a3,16,q3,q5
+        macLoad s8, q0, q4
+        macLoad s8, q1, q5
+        macLoad s8, q2, q4
+        macLoad s8, q3, q5
         finishDot s8
 .Lasr64last:
     ee.zero.accx

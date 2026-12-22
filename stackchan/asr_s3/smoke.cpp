@@ -30,6 +30,18 @@ static bool check_silu_rows() {
     return true;
 }
 
+#ifdef ASR6_TEST_ENCODER
+namespace chibi_asr {
+using Outputs = std::vector<std::vector<uint8_t>>;
+static Outputs *capture = nullptr;
+void check_encoder_output(const float *data, size_t n) {
+    if (!capture) return;
+    const auto *bytes = reinterpret_cast<const uint8_t *>(data);
+    capture->emplace_back(bytes, bytes+n*sizeof(float));
+}
+} // namespace chibi_asr
+#endif
+
 int main(int argc,char **argv) {
     if(argc<3) return 1;
     chibi_asr::set_num_threads(2);
@@ -42,6 +54,8 @@ int main(int argc,char **argv) {
     try { rec.recognize(pcm,16000); return 4; }
     catch(const chibi_asr::Cancelled &) {}
     rec.continue_decode=nullptr;
+    chibi_asr::RecognizeOptions opts;
+    opts.streaming_enc = rec.chunk_model();
     const bool verify = std::getenv("ASR6_VERIFY_STREAM") != nullptr;
     const bool profile = std::getenv("ASR6_TIMES") != nullptr;
     for(int i=2;i<argc;i++) {
@@ -51,8 +65,57 @@ int main(int argc,char **argv) {
         in.seekg(0);in.read(reinterpret_cast<char*>(x.data()),x.size()*4);
         chibi_asr::Timings tm;
         chibi_asr::Result expected;
+#ifdef ASR6_TEST_ENCODER
+        chibi_asr::Outputs batch, replay;
+        if (verify && opts.streaming_enc) chibi_asr::capture = &batch;
+#endif
         if (verify) {
-            expected=rec.recognize(x.data(),x.size());
+            auto reference=opts;
+#ifdef ASR6_TEST_ENCODER
+            // Compare with a teacher that recomputes every mel and convolution.
+            reference.independent_frontend=true;
+#endif
+            expected=rec.recognize(x.data(),x.size(),nullptr,reference);
+        }
+#ifdef ASR6_TEST_ENCODER
+        chibi_asr::capture = nullptr;
+#endif
+        if (verify && opts.streaming_enc) {
+            // A changed gain invalidates even an otherwise complete chunk.
+            if (i==2 && x.size()>=16000) {
+                auto changed=x;
+                changed[0]+=.01f;
+                rec.preview_encoder(changed.data(),changed.size());
+                auto fresh=rec.recognize(x.data(),x.size(),&tm,opts);
+                if (tm.encoded_prefix || (tm.shared_frames && tm.full_context==1) || fresh.kana!=expected.kana) return 7;
+            }
+            const int limit = rec.paired_model() ? 40000 : 96000;
+            for (int n=13760;n<int(x.size()) && n<=limit;n+=1280)
+                rec.preview_encoder(x.data(),n);
+            if (rec.paired_model() && x.size()>40000) {
+                // Exercise incremental teacher work, cancellation and exact
+                // rejection of a changed conditioned prefix on the final pass.
+                int checks=0;
+                rec.decode_context=&checks;
+                rec.continue_decode=[](void *p) { return ++*static_cast<int *>(p)<12; };
+                try { rec.preview_teacher(x.data(),40001); }
+                catch (const chibi_asr::Cancelled &) {}
+                rec.continue_decode=nullptr;
+                rec.decode_context=nullptr;
+                for (int n=40001;n<int(x.size());n+=7680) rec.preview_teacher(x.data(),n);
+                auto prefix=x;
+                if (i%2) prefix[0]+=.001f;
+                rec.preview_teacher(prefix.data(),int(prefix.size()));
+                if (!(i%2)) {
+                    // Abort a provisional full pass before attention. The
+                    // caller still owns the exact audio when it resumes.
+                    rec.continue_decode=[](void *) { return false; };
+                    try { rec.recognize(x.data(),x.size(),nullptr,opts); return 11; }
+                    catch (const chibi_asr::Cancelled &) {}
+                    rec.continue_decode=nullptr;
+                }
+            }
+        } else if (verify) {
             // A pause followed by more speech must discard provisional scores.
             // Interrupt after the first whole tile, then vary both gain and DC.
             if (x.size()>=19200) {
@@ -69,13 +132,30 @@ int main(int argc,char **argv) {
                 rec.preview(prefix.data(),n);
             }
         }
-        auto r=rec.recognize(x.data(),x.size(),&tm);
+#ifdef ASR6_TEST_ENCODER
+        if (verify && opts.streaming_enc) chibi_asr::capture = &replay;
+#endif
+        auto r=rec.recognize(x.data(),x.size(),&tm,opts);
+#ifdef ASR6_TEST_ENCODER
+        chibi_asr::capture = nullptr;
+        if (batch!=replay) {
+            std::fprintf(stderr, "Encoder mismatch for %s\n",argv[i]);
+            return 9;
+        }
+#endif
+        if (verify && opts.streaming_enc && tm.full_context==1 && bool(i%2)==bool(tm.shared_frames))
+            return 10;
+        if (verify && opts.streaming_enc && tm.encoded_prefix) {
+            if (tm.encoded_prefix > r.frames || tm.encoded_prefix % rec.config().stream_chunk)
+                return 8;
+        }
         if (verify && (r.kana!=expected.kana || r.frames!=expected.frames ||
                        tm.reused_rows>tm.preview_rows)) {
             std::fprintf(stderr,"Streaming mismatch for %s\n",argv[i]);
             return 6;
         }
         if (profile) {
+            if (rec.paired_model()) std::fprintf(stderr,"ROUTE\t%d\t%.5f\t%s\n",tm.full_context,tm.frame_loss,argv[i]);
             std::fprintf(stderr, "%s\t%d\t%.3f\t%.3f\t%.3f\t%.3f\n",
                          argv[i],r.frames,tm.fbank_ms,tm.subsample_ms,tm.encoder_ms,tm.ctc_ms);
         }

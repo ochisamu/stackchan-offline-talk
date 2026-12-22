@@ -16,7 +16,11 @@ FetchContent_Declare(stackchan_bsp
     URL_HASH SHA256=ff26feeea9a61d224a5f5baa122d6c93005d937475e70fa547445bf96dd6d81a)
 FetchContent_MakeAvailable(stackchan_bsp)
 idf_build_set_property(STACKCHAN_SERVO_SOURCE "${stackchan_bsp_SOURCE_DIR}/src/drivers/FTServo_Arduino/src")
-set(PROJECT_VER "0.4.0-asr6")
+if(K151_STREAM_MODEL)
+    set(PROJECT_VER "0.5.0")
+else()
+    set(PROJECT_VER "0.5.0-asr6")
+endif()
 project(stackchan_offline_voice)
 
 # The nominal 4 MiB app partition also holds a chibi weight region.

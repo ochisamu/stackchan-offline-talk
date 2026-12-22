@@ -1,6 +1,6 @@
 # StackChan のオフライン日本語会話
 
-M5Stack StackChan K151 の内蔵マイクで話し終わりを検出し、Ralomiでかなに変換し、端末内の知識または日本語の小型言語モデルで返答を作ります。chibi-tts の標準話者 mio が本体スピーカーで読み上げます。推論はすべて ESP32-S3 上で動き、USBを外しても電池で使えます。
+M5Stack StackChan K151 の内蔵マイクで話し終わりを検出し、chibi-asr でかなに変換し、端末内の知識または日本語の小型言語モデルで返答を作ります。chibi-tts の標準話者 mio が本体スピーカーで読み上げます。推論はすべて ESP32-S3 上で動き、USBを外しても電池で使えます。
 
 | 待ち受け | 会話の直後 |
 | --- | --- |
@@ -34,15 +34,15 @@ M5Stack StackChan K151 の内蔵マイクで話し終わりを検出し、Ralomi
 - 声が途切れて0.3秒で認識を始め、通常は0.64秒で話し終わりと判断します。同じ発話の途中で長めの間を取ったときは、認識中に限って最長0.88秒まで続きを聞きます。話し始めるまで約4秒待ち、無音なら待ち受けに戻ります。発話は開始検出から最長10秒です。
 - 考えているときは首を少し横に向け、合成中に正面へ戻します。返事を話し始めると一度うなずきます。録音中と待ち受け中はサーボの保持トルクを解除します。
 - 考えている間は視線が上に動き、話すときは合成した音声の強弱で口が動きます。返答の字幕は2行ずつ切り替わり、数秒後に顔だけの待ち受けに戻ります。
-- 読み上げ中は頭を軽くタップすると中断できます。返事のあと、ミント色のLEDが点いている約2.8秒はタップせず次の発話ができます。頭をタップすると続け聞きを終了します。自動で聞き直すのは続けて3回までです。
+- 読み上げ中は頭を軽くタップすると中断できます。返事が終わっても、中断しても、マイクをオフにしたまま待ち受けに戻ります。次に話したいときは、もう一度頭か顔をタップしてください。
 - 待ち受けで顔を長押しすると、音量3段階と速さ2段階を選べます。「完了」で戻ります。設定は再起動後も引き継ぎます。
 - 対話モデルは発話ごとに返答を作ります。長い質問や名前の訂正、込み入った否定文で文脈を外すことがあります。
 
 ## 音声と対話モデル
 
-音声認識では、Ralomiの出力から最大6通りの読み候補を本体内で追跡します。同じ読みになる経路の確率を合わせ、発話の最後に読みを選びます。候補は発話ごとにリセットします。
+話している間に音声認識を進めます。短い発話は蒸留した4層モデルで読み取り、語尾の候補が競ったときなどは6層モデルでもう一度確認します。長い発話には6層モデルを使います。再判定が入ると返事まで少し時間がかかります。[認識モデルの出典](../licenses/chibi-asr-NOTICE.md)
 
-音声認識は Ralomi W16A16、対話は RLCD 版から追加学習した StackChan 用 BPE W8A8 v5（3,074,496 バイト）、音声合成は chibi-tts（mio） を使用します。StackChanの名前、暑さ・寒さや疲れの否定、遊びの誘いについては、よくある言い回しに一致すれば端末内の短い返事を使います。これらは語句の一致による応答です。ほかの入力は知識表と生成モデルが処理します。初期音量は200/255、初期速度は「ゆっくり」です。[v5の名前訂正・評価・再現手順](training/corrections/RESULTS.md)・[v4の学習・評価・再現手順](training/RESULTS.md)・[RLCDでの候補比較](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/JMICRO_TRIAL.md)・[v3の評価](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/SLM_V3.md)
+音声認識は chibi-asr、対話は RLCD 版から追加学習した StackChan 用 BPE W8A8 v5（3,074,496 バイト）、音声合成は chibi-tts（mio） を使用します。StackChanの名前、暑さ・寒さや疲れの否定、遊びの誘いについては、よくある言い回しに一致すれば端末内の短い返事を使います。これらは語句の一致による応答です。ほかの入力は知識表と生成モデルが処理します。初期音量は200/255、初期速度は「ゆっくり」です。[v5の名前訂正・評価・再現手順](training/corrections/RESULTS.md)・[v4の学習・評価・再現手順](training/RESULTS.md)・[RLCDでの候補比較](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/JMICRO_TRIAL.md)・[v3の評価](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/SLM_V3.md)
 
 発話区間の検出には端末内のWebRTC VADを使います。タップ後、マイク起動時のノイズを160ミリ秒除き、続く80ミリ秒の音声を保存してからLEDを点けます。この80ミリ秒で周囲の音量も測ります。画面に案内を描く間も録音を続け、16 kHzの音声を20ミリ秒ずつ判定します。語頭を残して切り出し、すぐに話し始めたときは認識器の前置きに必要な無音をメモリ上で補います。[libfvad](https://github.com/dpirch/libfvad)・[ライセンス](components/fvad/LICENSE)
 
@@ -50,12 +50,15 @@ M5Stack StackChan K151 の内蔵マイクで話し終わりを検出し、Ralomi
 
 ビルド済みZIPを使う場合は、[配布ファームの書き込み手順](FIRMWARE_RELEASE.md)を参照してください。旧版からはモデルも含めて更新してください。
 
-ESP-IDF 5.5.4を有効にし、リポジトリのルートで以下を実行します。初回の構成時にlibfvad v1.0と、サーボ制御に使う[M5Stack公式StackChan-BSP](https://github.com/m5stack/StackChan-BSP/tree/e2f3b02dbe7f28e26a02adc72bef3aa2c545e4a0)を取得し、SHA-256を照合します。生成済みの知識・字幕テーブルは `stackchan/generated/reply_assets.h` に収録しています。Ralomi の取得スクリプトは認識器の特徴抽出コードも用意します。[Ralomiの出典と条件](../licenses/Ralomi-NOTICE.md)
+ESP-IDF 5.5.4を有効にし、リポジトリのルートで以下を実行します。初回の構成時にlibfvad v1.0と、サーボ制御に使う[M5Stack公式StackChan-BSP](https://github.com/m5stack/StackChan-BSP/tree/e2f3b02dbe7f28e26a02adc72bef3aa2c545e4a0)を取得し、SHA-256を照合します。生成済みの知識・字幕テーブルは `stackchan/generated/reply_assets.h` に収録しています。配布版のビルドには、ZIP 内の duo20.bin を指定します。
 
 ```sh
 git submodule update --init
-python3 tools/fetch_ralomi.py
-idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON build
+mkdir -p .cache
+curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.5.0/stackchan-k151-offline-talk-v0.5.0.zip -o .cache/k151.zip
+unzip -o .cache/k151.zip duo20.bin -d .cache
+echo "a497aca3c3dd45753a24de6e4938467c2e13cec428c3743e93afeb7bfeeca012  .cache/duo20.bin" | sha256sum -c - &&
+idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON -DK151_STREAM_MODEL:FILEPATH="$PWD/.cache/duo20.bin" build
 ```
 
 K151用に16 MiBのフラッシュとQuad PSRAMを設定しています。USBポートを実機に照合し、元の構成に戻せるよう16 MiB全体を保存してから書き込みます。アドレスは[StackChan用パーティション表](partitions.csv)に対応します。
@@ -65,9 +68,9 @@ K151用に16 MiBのフラッシュとQuad PSRAMを設定しています。USBポ
 | `0x000000` | `.cache/build/bootloader/bootloader.bin` |
 | `0x008000` | `.cache/build/partition_table/partition-table.bin` |
 | `0x010000` | `.cache/build/stackchan_offline_voice.bin`（このブランチでは最大2 MiB） |
-| `0x410000` | `.cache/ralomi/esp32s3/ralomi_w16a16_stream100.espdl` |
-| 0x210000、0x833000、0x9B0000 | v0.4.0 の配布ZIP内の 210000.bin、833000.bin、9b0000.bin |
-| 0xB10000 | [配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.4.0)の model.bin |
+| `0x410000` | `.cache/duo20.bin` |
+| 0x210000、0x9B0000、0xE10000 | v0.5.0 の配布ZIP内の 210000.bin、9b0000.bin、e10000.bin |
+| 0xB10000 | [配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.5.0)の model.bin |
 
 WindowsではCOMポートに対応するWindows版esptoolを使います。全フラッシュを戻す場合は、保存した同じ個体の16 MiBイメージを `0x0` に書き込みます。バックアップとモデルはローカルに保存します。
 
@@ -81,6 +84,7 @@ WindowsではCOMポートに対応するWindows版esptoolを使います。全�
 | `CHAT` | 実マイクから発話終了を検出して会話を1回 |
 | `ASKSAY きょーわつかれました` | かなの質問に対する返答と読み上げ |
 | `TESTCHAT` | 別途保存した検証音声（配布ZIPには未収録）に発話検出・音声認識を適用し、返答を読み上げ |
+| `TESTFOLLOW` | 旧コマンドとの互換用。`TESTCHAT` と同じく1回で終了し、返事の後もマイクを開かない |
 | `REC` | 指示した時だけ5秒録音し、ヘッダーに続いて320,000バイトのステレオPCM16を送信 |
 | `FRAME` | 現在の液晶フレームを `RGB:320:240` ＋ RGB888 で転送 |
 

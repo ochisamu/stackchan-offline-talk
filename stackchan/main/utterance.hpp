@@ -111,7 +111,14 @@ private:
     int channel = -1;
     std::unique_ptr<Fvad, decltype(&fvad_free)> vad{nullptr, &fvad_free};
     unsigned votes = 0;
-    int seen = 0, onset = 0, first = 0, lastVoice = 0, grace = 0;
+    int seen = 0, onset = 0, first = 0, lastVoice = 0;
+#ifdef K151_ENC_PREVIEW
+    // A first pause can also be mid-sentence. Listen for up to another
+    // 160 ms only while the recognizer is still working on the same tail.
+    int grace = 8;
+#else
+    int grace = 0;
+#endif
     float lastInput = 0, lastOutput = 0;
     float noise = 12.f, level = 0;
 };

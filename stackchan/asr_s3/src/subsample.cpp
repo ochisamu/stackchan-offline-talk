@@ -5,6 +5,7 @@
 #include "encoder.h"
 #include "repeated_edges.h"
 #ifdef ESP_PLATFORM
+extern "C" void asr_gelu(const float *,float *,int,const float *);
 extern "C" void asr_conv1(const float *,const float *,const float *,float *);
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -72,27 +73,30 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
         std::memcpy(bp,c2_b,sizeof(bp));
     }
 
-    // Leave room in PSRAM for captured PCM and the resident dialogue model.
-    constexpr int TILE_E = 8;
+    // Two frames of quantized Conv2 patches fit in about 43 KiB.
+    // Stage 16 projection rows together to amortize weight expansion.
+    constexpr int TILE_E = 2, PROJ_E = 16;
+    static_assert(TILE_E * 9 >= PROJ_E);
+    static_assert(PROJ_E % TILE_E == 0);
     // Four frequency bands of up to five outputs. Keep three rows per
     // worker; at the time boundary save only the last row of each band.
     constexpr int band = 5;
     const int bands = (f2+band-1)/band;
     const int pitch = (2*band+1)*ch;
-    AlignedBuf<float> carry(bands*pitch);
-    AlignedBuf<int8_t> im2col_q(preparing ? 0 : (size_t)TILE_E * f2 * (9 * ch));
+    AlignedBuf<float> carry(bands*pitch,true);
+    AlignedBuf<int8_t> im2col_q(preparing ? 0 : (size_t)TILE_E * f2 * (9 * ch),true);
     AlignedBuf<float>  im2col_s((size_t)TILE_E * f2);
     AlignedBuf<float>  c2_buf(preparing ? 0 : (size_t)TILE_E * f2 * ch);
 
     const int width = f2*ch;
-    AlignedBuf<int8_t> projection_q(preparing ? 0 : (size_t)(2*TILE_E)*width);
-    float projection_s[2*TILE_E];
+    AlignedBuf<int8_t> projection_q(preparing ? 0 : size_t(PROJ_E)*width);
+    float projection_s[PROJ_E];
     int pending=0;
 
     for (int e0 = first; e0 < end; e0 += TILE_E) {
         rec.check_cancel();
 #ifdef ESP_PLATFORM
-        vTaskDelay(1);
+        if ((e0-first)%8 == 0) vTaskDelay(1);
 #endif
         const int ec = std::min(TILE_E, end - e0);
         const int c1_t0 = 2 * e0;
@@ -115,7 +119,7 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
 #ifdef ESP_PLATFORM
                 const float pixels[9]={p0,p1,p2,p3,p4,p5,p6,p7,p8};
                 asr_conv1(pixels,c1_w,c1_b,dst);
-                for (int oc=0;oc<128;++oc) dst[oc]=glut(dst[oc]);
+                asr_gelu(dst,dst,32,glut.tab);
 #else
                 for (int oc = 0; oc < ch; oc++) {
                     const float *w = c1_w + oc * 9;
@@ -211,19 +215,26 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
                     std::memcpy(c2_buf.data()+indices[j]*ch,tmp.data()+j*ch,ch*sizeof(float));
         }
         // Keep GELU results in the worker's local RAM through quantization.
-        // Two compact tiles share one pass over the large output projection.
+        // Accumulate the narrower output rows across tiles.
         parallel_for_chunks(ec,balanced_chunk(ec,4),[&](int a,int b) {
             alignas(16) float row[19*128];
             for (int i=a; i<b; ++i) {
                 const float *src = c2_buf.data() + (size_t)i*width;
+#ifdef ESP_PLATFORM
+                asr_gelu(src,row,width/4,glut.tab);
+#else
                 for (int j=0; j<width; ++j) row[j]=glut(src[j]);
+#endif
                 projection_s[pending+i] = quantize_row_s8(row,width,width,
                     projection_q.data()+(size_t)(pending+i)*width);
             }
         });
         pending += ec;
-        if (pending == 2*TILE_E || e0+ec == end) {
-            matmul_packed(projection_q.data(),projection_s,nullptr,pending,
+        if (pending == PROJ_E || e0+ec == end) {
+            // Conv2 is done with this tile. Reuse its aligned staging
+            // buffer so the two projections never compete for SRAM.
+            std::memcpy(im2col_q.data(),projection_q.data(),size_t(pending)*width);
+            matmul_packed(im2col_q.data(),projection_s,nullptr,pending,
                           out_w,out_b,out+(size_t)(e0+ec-pending)*d,d,
                           rec.staging(),rec.staging_bytes());
             pending=0;

@@ -18,7 +18,8 @@ int main() {
     if(!vad.started())return 3;
     int count=vad.endSample()-vad.firstSample(),pad=vad.padSamples();
     std::vector<float> clip(count+pad);
-    conditionForAsr(x.data()+2*vad.firstSample(),count,clip.data()+pad);
+    const int anchor = asrAnchor(count+pad, pad);
+    conditionForAsr(x.data()+2*vad.firstSample(),count,clip.data()+pad,nullptr,anchor);
     fprintf(stderr,"VAD_END elapsed_ms=%d kept_ms=%d pad_ms=%d\n",vad.analyzedMs(),count/16,pad/16);
     const auto span = asrSpan(clip.data(), int(clip.size()));
     return fwrite(span.data,sizeof(float),span.samples,stdout)!=size_t(span.samples);

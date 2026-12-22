@@ -10,7 +10,7 @@ g++ -std=c++17 -O2 -fsanitize=undefined -fno-sanitize-recover=all test_tile.cpp 
 "$testdir/tiles"
 gcc -I"$fvad/include" -shared -fPIC -O2 "$fvad"/src/{*.c,vad/*.c,signal_processing/*.c} -o "$testdir/libfvad.so"
 g++ -O2 -std=c++17 -I"$fvad/include" prepare_test.cpp -L"$testdir" -Wl,-rpath,'$ORIGIN' -lfvad -o "$testdir/prepare"
-g++ -O3 -ffp-contract=off -Iinclude -std=c++17 smoke.cpp src/*.cpp -pthread -lz -o "$testdir/smoke"
+g++ -O3 -ffp-contract=off -DASR6_TEST_ENCODER -Iinclude -std=c++17 smoke.cpp src/*.cpp -pthread -lz -o "$testdir/smoke"
 if (( $# > 1 )); then
     "$testdir/smoke" "$@"
 fi

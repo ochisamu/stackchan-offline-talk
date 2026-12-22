@@ -56,8 +56,6 @@ uint8_t playbackVolume() {
     return usbPlaybackTest ? std::min(normal, testVolume) : normal;
 }
 bool useChibi = true;
-bool replied = false;
-int followups = 0;
 void showSettings() {
     screen::chibiSelected=useChibi;
     screen::showVoiceSwitch=enableSano;
@@ -233,7 +231,6 @@ void speakSano(const char *reading, const char *display) {
     M5.Speaker.end();
     neck.finish();
     if (!ok) { retry("TTS_OUTPUT", "音声を再生できませんでした"); return; }
-    replied = true;
     if (interrupted) { logText("SPEAKER_STOPPED\n"); screen::caption(""); ready(); return; }
     char metric[80];
     std::snprintf(metric, sizeof(metric), "SPEAKER_DONE:samples=%u rate=%d volume=%u\n", unsigned(total), SAAN_SR, unsigned(playbackVolume()));
@@ -432,7 +429,7 @@ void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int1
     recognize(span.data, span.samples);
 }
 
-void listen(bool follow = false) {
+void listen() {
     wakeForInput();
     // Keep the next request queued while inspecting the completed block. Both
     // requests use distinct storage, kept alive until end() releases the ADC.
@@ -451,7 +448,7 @@ void listen(bool follow = false) {
     vad.calibrate(stereo.get(), blockFrames);
     setListeningLight(true);
     screen::caption("");
-    screen::show(State::Listening, follow ? "続き、聞いてるよ" : "どうぞ話してね");
+    screen::show(State::Listening, "どうぞ話してね");
     head.reset();
     char captureInfo[80];
     std::snprintf(captureInfo, sizeof(captureInfo), "MIC_NOISE:rms=%.1f\n", vad.noiseRms());
@@ -462,12 +459,6 @@ void listen(bool follow = false) {
         if (schedule.begin && !waitForMic(2, 700)) {
             result = Utterance::Result::Error;
             break;
-        }
-        if (follow && head.released(esp_timer_get_time())) {
-            stopMic();
-            logText("FOLLOWUP:cancelled\n");
-            ready();
-            return;
         }
         bool alreadySpeaking = vad.started();
         for (int f = schedule.begin; f < schedule.end && result == Utterance::Result::More; ++f)
@@ -482,16 +473,10 @@ void listen(bool follow = false) {
             screen::show(State::Listening, "聞いてるよ");
         }
         early.advance(vad, stereo.get());
-        if (follow && !vad.started() && vad.analyzedMs() >= 2800) result = Utterance::Result::Silence;
         if (vad.started()) screen::tick(vad.meter());
     }
     turnStart=esp_timer_get_time();
     stopMic();
-    if (follow && result == Utterance::Result::Silence) {
-        logText("FOLLOWUP:idle\n");
-        ready();
-        return;
-    }
     finishUtterance(result, vad, stereo, early);
 }
 
@@ -747,7 +732,6 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
     }
     wakeForInput();
     head.reset();
-    if(!conversation) followups = 0;
     screen::caption(display ? display : text);
     screen::show(State::Rendering, "声をつくっています");
     if(conversation) logDuration("TURN_CAPTION_MS", turnStart);
@@ -896,7 +880,7 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
         M5.Speaker.end();
         if (!ok) { retry("SPEAKER", "再生できませんでした"); return; }
     }
-    if(conversation){neck.finish();replied=!stopped;}
+    if (conversation) neck.finish();
     if (exportAudio && !stopped) {
         char header[64];
         std::snprintf(header, sizeof header, "CHIBI_PCM:%zu\n", samples * sizeof(int16_t));
@@ -919,6 +903,7 @@ void command(const char *s) {
         ~ResetTestVolume() { usbPlaybackTest = false; }
     } resetTestVolume;
     if (!std::strcmp(s, "ID")) {
+        logText("CHAT_MODE:tap\n");
         logText(screen::headAvailable ? "HEAD_TOUCH:SI12T\n" : "HEAD_TOUCH:UNAVAILABLE\n");
         // CoreS3 AXP2101 DLDO1 powers the LCD backlight.
         uint8_t rail = 0;
@@ -989,8 +974,9 @@ void command(const char *s) {
         testPaceMode = PaceTest::Off;
     }
     else if (!std::strcmp(s, "TESTPACE")) testAudio(true);
-    else if (!std::strcmp(s, "TESTCHAT") || !std::strcmp(s, "TESTFULL")) testAudio();
-    else if (!std::strcmp(s, "TESTFOLLOW")) { replied = false; testAudio(); followups = replied ? 1 : 0; }
+    // Keep the legacy test command usable without opening the microphone.
+    else if (!std::strcmp(s, "TESTCHAT") || !std::strcmp(s, "TESTFULL") ||
+             !std::strcmp(s, "TESTFOLLOW")) testAudio();
     else if (!std::strncmp(s, "LMBENCH ", 8)) {
         char answer[512];
         lm_bridge_reply_progress(s+8, answer, sizeof(answer), logText, nullptr);
@@ -1024,6 +1010,9 @@ extern "C" void app_main() {
         waitForPowerOff();
     }
     if (!lm_bridge_preload()) logText("LM:load_on_demand\n");
+#ifdef K151_ENC_PREVIEW
+    if (!asr6_warmup()) logText("ASR6:warmup_failed\n");
+#endif
     if (!chibi::verifyWeights()) {
         logText("CHIBI:bad_weights\n");
         retry("CHIBI", "モデルを確認してね");
@@ -1060,19 +1049,15 @@ extern "C" void app_main() {
             }
             touchArmed = false;
         } else if (!inSettings && touchArmed && touch.wasHold()) {
-            followups = 0;
             showSettings();
             touchArmed = false;
         } else if (!inSettings && faceTap && touch.x >= 246 && touch.y < 42) {
             tryChibi(demoText);
             touchArmed = false;
-        } else if (!inSettings && (faceTap || headTap || followups > 0)) {
-            const bool follow = followups > 0 && !faceTap && !headTap;
-            if (!follow) followups = 3;
-            else --followups;
-            replied = false;
-            listen(follow);
-            if (!replied) followups = 0;
+        } else if (!inSettings && (faceTap || headTap)) {
+            // Consume one gesture per turn. Require a fresh press after
+            // playback, including when a head tap interrupted speech.
+            listen();
             head.reset();
             touchArmed = false;
         } else if (!M5.Touch.getCount()) touchArmed = true;

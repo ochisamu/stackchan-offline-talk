@@ -65,13 +65,24 @@ bool matches(const Path &best, const uint8_t (&tokens)[N], const int8_t (&weight
     return norm > 0.f && dot*scale > threshold*std::sqrt(norm);
 }
 
+// A missing kana (often a short closure) can still have a very confident
+// CTC path. Ask the full encoder for a second opinion, never insert a token.
+template<size_t N>
+bool one_missing(const Path &path, const uint8_t (&word)[N]) {
+    if (path.length != int(N)-1) return false;
+    int i=0;
+    for (uint8_t token : word)
+        if (i<path.length && token==path.ids[i]) ++i;
+    return i==path.length;
+}
+
 bool is_extension(const Path &base, const Path &next, int tok) {
     return next.length == base.length+1 && next.ids[base.length] == tok &&
            !std::memcmp(base.ids,next.ids,base.length);
 }
 } // namespace
 
-std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T, bool short_clip) {
+std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T, bool short_clip, Timings *gate) {
     const auto &hw = rec.tensor("head.weight");
     const int V = hw.rows;
     if (V!=87 || T<=0 || T>max_frames) return {};
@@ -114,6 +125,16 @@ std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T
             }
         }
         const float high=std::max(row[0],row[top[0]]);
+        if (gate) {
+            // Negative log posterior of the best symbol, including blank.
+            // The sum of terms below exp(-16) is bounded by 87*exp(-16).
+            float mass = 0.f;
+            for (int k=0; k<V; ++k) {
+                float delta = row[k]-high;
+                if (delta >= -16.f) mass += expf(delta);
+            }
+            gate->frame_loss += logf(mass)/T;
+        }
         const auto prob=[&](int k){ return expf((row[k]-high)*(1.f/1.9f)); };
         Path *cur=paths[bank],*next=paths[1-bank];
         const float blank=prob(0);
@@ -180,6 +201,22 @@ std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T
             return {std::begin(morning_tokens),std::end(morning_tokens)};
         if (matches(best,name_tokens,name_weights,name_scale,0.48f,speech,span))
             return {std::begin(name_tokens),std::end(name_tokens)};
+    }
+    if (gate) {
+        gate->review_keyword = one_missing(best,morning_tokens) || one_missing(best,name_tokens);
+        // Silence can dominate the mean confidence even when the last
+        // mora is undecided. Keep the strongest one-kana extension for
+        // a check against the full-context model, never append it here.
+        for (int i=1; best.length>=2 && i<active; ++i) {
+            const auto &alt=paths[bank][i];
+            if (alt.score() < .80f*best.score()) break;
+            if (alt.length != best.length+1) continue;
+            const int tok=alt.ids[best.length];
+            if (is_kana(tok) && is_extension(best,alt,tok)) {
+                gate->tail_candidate=tok;
+                break;
+            }
+        }
     }
     return std::vector<int>(best.ids,best.ids+best.length);
 }

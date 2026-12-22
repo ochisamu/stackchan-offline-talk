@@ -11,7 +11,11 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 #include <utility>
 #include <vector>
 
@@ -91,6 +95,12 @@ struct Candidate {
 };
 
 struct Timings {
+    int encoded_prefix = 0;
+    int shared_frames = 0;
+    int full_context = 0; // 1: long turn, 2: uncertain student
+    float frame_loss = 0.f;
+    bool review_keyword = false;
+    int tail_candidate = 0; // competing final kana in the student CTC beam
     int preview_rows = 0, reused_rows = 0;
     double preview_ms = 0.0;
     double fbank_ms = 0.0;
@@ -122,6 +132,9 @@ struct Streamed {
 };
 
 struct RecognizeOptions {
+#ifdef ASR6_TEST_ENCODER
+    bool independent_frontend = false; // full reference for streaming equivalence tests
+#endif
     bool ctc_only = false;       // true: デコーダ省略（FAST モード）
     bool streaming_enc = false;  // true: stream_chunk/stream_left マスク適用
     // When set, recognize throws Cancelled at its next encoder layer or decoder step once this reads false
@@ -139,7 +152,35 @@ struct StreamStateDeleter {
 using StreamPtr = std::unique_ptr<StreamState, StreamStateDeleter>;
 
 namespace detail {
+// The tensor directory is cold during the kernels. Keep internal RAM
+// contiguous for shared activation batches, including when two models
+// are mapped. Names are views into the immutable, owned CHAS image.
+#ifdef ESP_PLATFORM
+template<class T>
+struct DirectoryAllocator {
+    using value_type = T;
+    using is_always_equal = std::true_type;
+    DirectoryAllocator() = default;
+    template<class U> DirectoryAllocator(const DirectoryAllocator<U> &) {}
+    T *allocate(size_t n) {
+        if (n > SIZE_MAX/sizeof(T)) throw std::bad_alloc();
+        auto *p = heap_caps_malloc(n*sizeof(T),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        if (!p) throw std::bad_alloc();
+        return static_cast<T *>(p);
+    }
+    void deallocate(T *p, size_t) noexcept { heap_caps_free(p); }
+    bool operator==(const DirectoryAllocator &) const { return true; }
+    bool operator!=(const DirectoryAllocator &) const { return false; }
+};
+using Directory = std::unordered_map<std::string_view, TensorView, std::hash<std::string_view>,
+    std::equal_to<std::string_view>, DirectoryAllocator<std::pair<const std::string_view,TensorView>>>;
+#else
+using Directory = std::unordered_map<std::string_view, TensorView>;
+#endif
 struct ConvCache;
+struct EncoderStreamCache;
+struct TeacherPrefix;
+struct FrontendRows;
 struct MelFilters {
     struct Band { int first, offset, count; };
     std::vector<Band> bands;
@@ -166,6 +207,11 @@ public:
     // Feed successive prefixes on the same task as recognize().
     void preview(const float *samples, int n_samples);
     void discard_preview();
+    // Paired full-context encoder: only the rows before attention can commit.
+    void preview_teacher(const float *samples, int n_samples);
+    void preview_encoder(const float *samples, int n_samples);
+    bool paired_model() const { return !full_.empty(); }
+    bool chunk_model() const { return cfg_.stream_left == 0 && cfg_.stream_chunk > 0; }
     std::string decode_kana(const std::vector<int> &tokens) const;
     std::string decode_text(const std::vector<int> &tokens) const;
 
@@ -201,9 +247,15 @@ public:
 private:
     const std::atomic<bool> *keep_going_ = nullptr;
     std::unique_ptr<detail::ConvCache> preview_;
+    std::unique_ptr<detail::EncoderStreamCache> stream_cache_;
+    struct TeacherScope;
+    std::unique_ptr<detail::TeacherPrefix> teacher_;
     ModelBuffer buf_;
     Config cfg_;
-    std::unordered_map<std::string, TensorView> tensors_;
+    detail::Directory tensors_;
+    detail::Directory full_;
+    Result decode_once(const float *, int, Timings *, const RecognizeOptions &,
+                       detail::FrontendRows *shared = nullptr);
     std::vector<float> row_sums_storage_;
     int8_t *staging_ = nullptr;
     size_t staging_bytes_ = 0;

@@ -35,8 +35,22 @@ const HalfRotaryTable &k151_rotary() {
     return table;
 }
 
+#ifdef ESP_PLATFORM
+extern "C" void asr_center256(const float *,float *,float *);
+extern "C" void asr_norm256(float *,const float *,const float *,const float *);
+#endif
+
 IRAM_ATTR void layer_norm_vec(const float * __restrict src, float * __restrict dst, int C,
                               const float * __restrict w, const float * __restrict b, float eps) {
+#ifdef ESP_PLATFORM
+    if (C==256 && !((uintptr_t(src)|uintptr_t(dst)|uintptr_t(w)|uintptr_t(b)) & 15)) {
+        float var;
+        asr_center256(src,dst,&var);
+        const float inv_std=1.0f / std::sqrt(var + eps);
+        asr_norm256(dst,w,b,&inv_std);
+        return;
+    }
+#endif
     const float inv_c = 1.0f / (float)C;
     float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
     int i = 0;
@@ -220,20 +234,22 @@ void linear_quant(const float *x, int T, const TensorView &w, const float *bias,
     const int K = w.cols;
     const int K_pad = w.cols_pad;
     const int N = w.rows;
-    AlignedBuf<int8_t> x_q((size_t)T * K_pad);
-    AlignedBuf<float> x_s((size_t)T);
-    AlignedBuf<float> x_m;
-    if (asym) x_m.reset((size_t)T);
-
-    parallel_for_chunks(T, balanced_chunk(T, 16), [&](int t0, int t1) {
-        for (int t = t0; t < t1; t++) {
-            if (asym) x_s[t] = quantize_row_asym_s8(x + (size_t)t * K, K, K_pad, x_q.data() + (size_t)t * K_pad, &x_m[t]);
-            else x_s[t] = quantize_row_s8(x + (size_t)t * K, K, K_pad, x_q.data() + (size_t)t * K_pad);
-        }
-    });
-
-    matmul_packed(x_q.data(), x_s.data(), asym ? x_m.data() : nullptr, T,
-                  w, bias, out, N, staging, staging_bytes, 0, -1, add_to_out, out_scale_mul);
+    const int span=std::min(T,96);
+    AlignedBuf<int8_t> x_q(size_t(span)*K_pad,K_pad==256);
+    AlignedBuf<float> x_s(span), x_m(asym ? span : 0);
+    for (int i=0;i<T;i+=span) {
+        const int n=std::min(span,T-i);
+        parallel_for_chunks(n,balanced_chunk(n,16),[&](int t0,int t1) {
+            for(int t=t0;t<t1;++t) {
+                auto *dst=x_q.data()+size_t(t)*K_pad;
+                const float *src=x+size_t(i+t)*K;
+                x_s[t]=asym ? quantize_row_asym_s8(src,K,K_pad,dst,&x_m[t])
+                            : quantize_row_s8(src,K,K_pad,dst);
+            }
+        });
+        matmul_packed(x_q.data(),x_s.data(),x_m.data(),n,w,bias,out+size_t(i)*N,N,
+                      staging,staging_bytes,0,-1,add_to_out,out_scale_mul);
+    }
 }
 
 void dequant_row_packed(const TensorView &w, int row_id, float *out) {

@@ -16,20 +16,63 @@ struct EncoderLayerCache {
     std::vector<float> conv_hist;
     int conv_len = 0;
 
-    // Attention sliding KV cache (post-RoPE K, V): up to left*chunk frames
-    // Stored per-head: [max_kv, d] fp32 (small: 64*256*4 = 64 KB/layer -> 12*2*64KB = 1.5 MB, or int8 384 KB)
-    std::vector<int8_t> k_q;    // [max_kv, d]
-    std::vector<float>  k_s;    // [max_kv, heads]
-    std::vector<int8_t> v_q;    // [max_kv, d]
-    std::vector<float>  v_s;    // [max_kv, heads]
+    // One slot per encoder frame, in absolute position order.
+    AlignedBuf<int8_t> k_q, v_q;
+    AlignedBuf<float> k_s, v_s;
     int kv_len = 0;
 };
 
-struct EncoderStreamCache {
-    int total_frames = 0;
-    std::vector<EncoderLayerCache> layers;
+// Quantized per-head projections use the same scales as full attention.
+// Only the first block has row-independent inputs on the full-context path.
+struct PrefixAttention {
+    AlignedBuf<int8_t> q, k, v;
+    AlignedBuf<float> qs, ks, vs;
+    void allocate(int n, const Config &cfg) {
+        q.reset(n*cfg.d); k.reset(n*cfg.d); v.reset(n*cfg.d);
+        qs.reset(n*cfg.heads); ks.reset(n*cfg.heads); vs.reset(n*cfg.heads);
+    }
+};
+// For a short recheck these are shared convolution outputs. On a long
+// turn the six-layer encoder has also applied its first FF and QKV.
+struct FrontendRows {
+    PrefixAttention attention;
+    AlignedBuf<float> data;
+    int count = 0;
+    bool after_ff1 = false;
+};
 
-    void init(const Config &cfg);
+// The six-layer model uses bidirectional attention. Cache its first
+// feed-forward residual and projections, before any position mixes with other rows.
+struct TeacherPrefix {
+    static constexpr int capacity = 288;
+    FrontendRows front;
+    AlignedBuf<float> pcm;
+    int samples = 0;
+    TeacherPrefix() = default;
+    explicit TeacherPrefix(const Config &cfg) : pcm(capacity*4*cfg.hop) {
+        front.data.reset(size_t(capacity)*cfg.d);
+        front.after_ff1 = true;
+        front.attention.allocate(capacity,cfg);
+    }
+    bool matches(const float *x, int n) const {
+        return samples <= n && !std::memcmp(pcm.data(),x,size_t(samples)*sizeof(float));
+    }
+};
+
+struct EncoderStreamCache {
+    FrontendRows front;
+    // Bound speculative storage. Longer turns fall back to batch decoding.
+    static constexpr int capacity = 160;
+    // [0,total_frames) is encoded. The remaining prepared rows are
+    // subsampled but have not advanced any attention or convolution state.
+    int total_frames = 0;
+    int prepared = 0;
+    int pcm_count = 0;
+    int64_t elapsed = 0;
+    std::vector<EncoderLayerCache> layers;
+    AlignedBuf<float> encoded, pcm;
+    explicit EncoderStreamCache(const Config &cfg);
+    bool matches(const float *samples, int n) const;
 };
 
 struct ConvCache {
@@ -50,11 +93,13 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
                         ConvCache *cache=nullptr);
 
 // Full or chunk-masked Conformer Encoder: x[T, d] in-place (applies 12 blocks + final norm)
-void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, int left);
+void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, int left,
+                           EncoderStreamCache *state = nullptr, FrontendRows *prefix = nullptr);
+void preview_attention(const Recognizer &rec, FrontendRows &front, int count);
 
 // Blocks shared by the full encoder (encoder.cpp) and the streaming one (encoder_stream.cpp)
 void window_sdpa(const int8_t *q, const float *qs, int nq, const int8_t *k, const float *ks, const int8_t *v,
-                 const float *vs, int nk, int d, int heads, int h0, int h1, float *ctx);
+                 const float *vs, int nk, int d, int heads, int h0, int h1, float *ctx, int8_t *keys);
 void rope_quant_qkv(float *qkv, int T, int d, int heads, int pos0, const HalfRotaryTable &rot,
                     int8_t *q_q, float *q_s, int8_t *k_q, float *k_s, int8_t *v_q, float *v_s);
 void conformer_ff(const Recognizer &rec, const std::string &pref, const float *x, float *out_add, int T,
@@ -62,9 +107,6 @@ void conformer_ff(const Recognizer &rec, const std::string &pref, const float *x
 // hist/hist_len: the streaming conv history, or null for the full encoder's zero left padding
 void conformer_conv(const Recognizer &rec, const std::string &pref, const float *x, float *out_add, int T,
                     std::vector<float> *hist, int *hist_len);
-
-// Incremental single-chunk streaming Conformer Encoder: x_chunk[T_chunk, d] in-place
-void run_conformer_encoder_chunk(const Recognizer &rec, float *x_chunk, int T_chunk, EncoderStreamCache &cache);
 
 }  // namespace detail
 }  // namespace chibi_asr

@@ -1,6 +1,6 @@
 # スタックチャンと話そう
 
-> このブランチは [K151 向け chibi-asr 実験版](stackchan/asr_s3/README.md) です。以下は公開版の説明です。実験版はフラッシュ配置が異なるため、ビルドと書き込みにはリンク先の手順を参照してください。
+**[v0.5.0 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.5.0/stackchan-k151-offline-talk-v0.5.0.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md)
 
 頭にそっと触れて「こんにちは」。スタックチャンがこちらを向いて、日本語で返事をします。M5Stack StackChan K151 の内蔵マイクとスピーカーを使い、聞き取りから返事の生成、読み上げまで ESP32-S3 上で動きます。書き込みが済めば、Wi-Fi・APIキー・PCは不要です。
 
@@ -8,7 +8,13 @@
 
 [▶ 音付き実機デモを再生（12秒）](https://ochisamu.github.io/stackchan-offline-talk/)　「こんにちは」と話しかけると、スタックチャンが「こんにちは。きょうもよろしくね」と返します。
 
-## v0.4.0 で返事が速くなりました
+## v0.5.0 で chibi-asr を導入しました
+
+話している間に音声認識を進めます。短い発話は蒸留した4層モデルで読み取り、語尾の候補が競ったときなどは6層モデルでもう一度確認します。長い発話には6層モデルを使います。再判定が入ると返事まで少し時間がかかります。[蒸留と実機での検証記録](stackchan/asr_s3/distill/)
+
+頭か顔をタップするたびに1往復だけ話します。v0.4.0 から更新する場合は読み上げ用モデルの配置も変わるため、ZIP 内の8ファイルを一緒に書き込んでください。
+
+## 旧版 v0.4.0 の開発記録（Ralomi 使用）
 
 [![スタックチャンの返事。蒸留から1秒切りまでの高速化を動画で見る](media/stackchan-distill-094.jpg)](https://ochisamu.github.io/stackchan-offline-talk/quick.html)
 
@@ -36,19 +42,19 @@ LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部�
 
 ## 実機で使う
 
-1. [K151 用ファーム v0.4.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.4.0/stackchan-k151-offline-talk-v0.4.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
+1. [K151 用ファーム v0.5.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.5.0/stackchan-k151-offline-talk-v0.5.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
 2. K151をUSBで接続して、元のファームをバックアップします。
-3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、8ファイルをまとめて書き込みます。v0.3.0 以前からの更新も同じ手順です。
+3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、8ファイルをまとめて書き込みます。v0.4.0 以前からの更新も同じ手順です。
 4. 頭か画面を軽くタップし、左右のLEDが点いたら話しかけてください。話し終わると自動で聞き取りを終え、表情と首を動かしながら返事を読み上げます。
 
-返事のあとは少しの間、そのまま続けて話せます。待ち受けで顔を長押しすると音量と話速を選べます。操作せずに60秒経つと画面が消え、タップすると目を覚まします。[詳しい操作とUSBコマンド](stackchan/README.md)
+返事が終わると待ち受けに戻ります。続きを話したいときは、もう一度頭か顔をタップしてください。待ち受けで顔を長押しすると音量と話速を選べます。操作せずに60秒経つと画面が消え、タップすると目を覚まします。[詳しい操作とUSBコマンド](stackchan/README.md)
 
 ## 本体の中で動くもの
 
 | 役割 | 実装 |
 | --- | --- |
 | 声の検出 | WebRTC VAD（libfvad）。発話直前の音も保持します。 |
-| 日本語の聞き取り | Ralomi W16A16。複数のかな候補から読みを選びます。 |
+| 日本語の聞き取り | [chibi-asr](stackchan/asr_s3/) のかな認識。4層と6層を使い分けます。 |
 | 返事の生成 | 約291万パラメータの日本語対話モデルv5。操作案内などは端末内の知識表も使います。 |
 | 読み上げ | chibi-tts（mio、蒸留版）と LexiBit-Yomi Fast から蒸留したかな用のモデル。 |
 
@@ -61,11 +67,14 @@ ESP-IDF **5.5.4** の環境で実行してください。初回のビルドに�
 ```sh
 git clone --recurse-submodules https://github.com/ochisamu/stackchan-offline-talk.git
 cd stackchan-offline-talk
-python3 tools/fetch_ralomi.py
-idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON build
+mkdir -p .cache
+curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.5.0/stackchan-k151-offline-talk-v0.5.0.zip -o .cache/k151.zip
+unzip -o .cache/k151.zip duo20.bin -d .cache
+echo "a497aca3c3dd45753a24de6e4938467c2e13cec428c3743e93afeb7bfeeca012  .cache/duo20.bin" | sha256sum -c - &&
+idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON -DK151_STREAM_MODEL:FILEPATH="$PWD/.cache/duo20.bin" build
 ```
 
-本体のコードは [stackchan/main](stackchan/main)、音声認識は [ralomi](ralomi)、対話モデルの追加学習は [stackchan/training](stackchan/training) にあります。
+本体のコードは [stackchan/main](stackchan/main)、音声認識は [asr_s3](stackchan/asr_s3)、対話モデルの追加学習は [stackchan/training](stackchan/training) にあります。
 
 ## ライセンスと音声クレジット
 
@@ -75,7 +84,7 @@ sizumita さんの [LexiBit-Yomi Fast](https://huggingface.co/sizumita/lexibit-y
 
 認識候補の採点に使う統計表は、[Google FLEURS](https://huggingface.co/datasets/google/fleurs) の日本語版を加工したものです。[出典と加工内容（CC BY 4.0）](licenses/FLEURS.md)
 
-オリジナルのソースコードはMIT、同梱するRalomiはApache-2.0、対話モデルv5と内蔵のBPE語彙はCC BY-SA 4.0です。v5の学習には山下紗苗ほかによるRealPersonaChat等を使用しました。ファームに含まれる第三者のライセンス本文と著作権表示は配布ZIPの `licenses/` に収録しています。[コードのライセンス](LICENSE)・[対話モデルの作者・学習元・加工内容](stackchan/training/SLM-LICENSE.md)・[Ralomi](https://huggingface.co/ayousanz/ralomi)
+独自のソースコードは MIT、対話モデル v5 と内蔵の BPE 語彙は CC BY-SA 4.0 です。[chibi-asr の出典と変更点](licenses/chibi-asr-NOTICE.md)もご覧ください。v5の学習には山下紗苗ほかによるRealPersonaChat等を使用しました。ファームに含まれる第三者のライセンス本文と著作権表示は配布ZIPの `licenses/` に収録しています。[コードのライセンス](LICENSE)・[対話モデルの作者・学習元・加工内容](stackchan/training/SLM-LICENSE.md)・[旧版の Ralomi](licenses/Ralomi-NOTICE.md)
 
 [旧版 v0.1.0](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.1.0) の sanoTTS-jp 標準音声には、フリー素材キャラクター「つくよみちゃん」（© Rei Yumesaki）の音声データが使用されています（つくよみちゃんコーパス、CV：夢前黎）。この声を含む会話の録画・録音の公開、および出力音声から作った音声合成ソフトやその出力音声の公開はできません。[音声の利用条件](licenses/VOICE_TERMS.md)・[つくよみちゃんコーパス](https://tyc.rei-yumesaki.net/material/corpus/)
 

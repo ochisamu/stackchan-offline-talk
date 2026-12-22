@@ -2,6 +2,7 @@
 // Pass the prepared testaudio blob (uint32 sample count, followed by mono float32 at 16 kHz).
 #include "../main/utterance.hpp"
 #include "../main/asr_input.hpp"
+#include "../main/asr_edges.hpp"
 #include <cstring>
 #include <array>
 #include <cassert>
@@ -12,6 +13,43 @@ using Frame = std::array<int16_t, Utterance::samples * 2>;
 
 int main(int argc, char **argv) {
     assert(argc == 2);
+
+    // A 3.2 s prefix may still fit the 2.5 s student after trimming.
+    // A further frame must never fit, even with silence at both edges.
+    {
+        constexpr int frame = Utterance::samples;
+        static_assert(AsrSpan::frame == frame);
+        for (int extra : {0, 1}) {
+            std::vector<float> pcm((160 + extra) * frame, 0.f);
+            pcm[80 * frame] = .25f;
+            const auto span = asrSpan(pcm.data(), int(pcm.size()));
+            assert(span.data == pcm.data() + 20 * frame);
+            assert(span.samples == 40000 + extra * frame);
+            assert(int(pcm.size()) - span.samples == AsrSpan::maxTrim);
+            pcm.front() = pcm.back() = .25f;
+            assert(asrSpan(pcm.data(), int(pcm.size())).samples == int(pcm.size()));
+        }
+    }
+#ifdef K151_ENC_PREVIEW
+    // Quiet extensions must keep the conditioned prefix stable, even
+    // when the mean drifts. A louder ending must still change the gain.
+    {
+        constexpr int early = 48000, full = 64000;
+        std::vector<int16_t> stereo(2*full);
+        std::vector<float> prefix(early), extended(full);
+        for (int i=0; i<full; ++i) {
+            int sample = i<early ? 43+(i%2 ? -500 : 500) : 60;
+            stereo[2*i] = stereo[2*i+1] = int16_t(sample);
+        }
+        conditionForAsr(stereo.data(), early, prefix.data());
+        conditionForAsr(stereo.data(), full, extended.data());
+        assert(!std::memcmp(prefix.data(), extended.data(), early*sizeof(float)));
+        for (int i=early; i<full; ++i)
+            stereo[2*i] = stereo[2*i+1] = int16_t(i%2 ? -5000 : 5000);
+        conditionForAsr(stereo.data(), full, extended.data());
+        assert(std::abs(extended[0]) < .2f*std::abs(prefix[0]));
+    }
+#endif
     FILE *file = std::fopen(argv[1], "rb");
     assert(file);
     uint32_t size = 0;
@@ -154,7 +192,14 @@ int main(int argc, char **argv) {
         assert(false);
         return -2;
     };
+#ifdef K151_ENC_PREVIEW
+    const int first = pauseTest(0, 0, -1);
+    assert(pauseTest(0, 65, -1) == first + 8);
+    assert(pauseTest(0, first + 2, -1) == first + 2);
+    assert(pauseTest(0, 65, first + 3) == -1);
+#else
     assert(pauseTest(0, 0, -1) == pauseTest(0, 65, -1));
+#endif
     const int usual = pauseTest(26, 0, -1);
     const int extended = pauseTest(26, 65, -1);
     assert(extended >= usual + 6 && extended <= usual + Utterance::maxGraceFrames);
