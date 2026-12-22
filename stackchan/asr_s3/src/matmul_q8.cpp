@@ -1,3 +1,4 @@
+// Modified for StackChan K151 ESP32-S3. See stackchan/asr_s3/README.md.
 // Author: @nnn112358 (https://github.com/nnn112358)
 // Chibi-ASR for M5Stack CoreP4X (ESP32-P4)
 // SPDX-License-Identifier: Apache-2.0
@@ -18,9 +19,9 @@ IRAM_ATTR float quantize_row_s8(const float * __restrict x, int k, int k_pad, in
     for (; i + 4 <= k; i += 4) {
         float a0 = std::fabs(x[i + 0]), a1 = std::fabs(x[i + 1]);
         float a2 = std::fabs(x[i + 2]), a3 = std::fabs(x[i + 3]);
-        max_abs = std::fmax(max_abs, std::fmax(std::fmax(a0, a1), std::fmax(a2, a3)));
+        max_abs = std::max(max_abs, std::max(std::max(a0, a1), std::max(a2, a3)));
     }
-    for (; i < k; i++) max_abs = std::fmax(max_abs, std::fabs(x[i]));
+    for (; i < k; i++) max_abs = std::max(max_abs, std::fabs(x[i]));
     if (max_abs == 0.0f) {
         std::memset(q, 0, k_pad);
         return 1.0f;
@@ -51,12 +52,12 @@ IRAM_ATTR float quantize_row_asym_s8(const float * __restrict x, int k, int k_pa
     int i = 1;
     for (; i + 4 <= k; i += 4) {
         float x0 = x[i + 0], x1 = x[i + 1], x2 = x[i + 2], x3 = x[i + 3];
-        mn = std::fmin(mn, std::fmin(std::fmin(x0, x1), std::fmin(x2, x3)));
-        mx = std::fmax(mx, std::fmax(std::fmax(x0, x1), std::fmax(x2, x3)));
+        mn = std::min(mn, std::min(std::min(x0, x1), std::min(x2, x3)));
+        mx = std::max(mx, std::max(std::max(x0, x1), std::max(x2, x3)));
     }
     for (; i < k; i++) {
-        mn = std::fmin(mn, x[i]);
-        mx = std::fmax(mx, x[i]);
+        mn = std::min(mn, x[i]);
+        mx = std::max(mx, x[i]);
     }
     float mid = 0.5f * (mn + mx);
     float half = 0.5f * (mx - mn);

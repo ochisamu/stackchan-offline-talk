@@ -34,6 +34,19 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
     const float *out_b = rec.tensor("subsample.out.bias").f32();
     const auto  &glut = gelu_lut();
 
+    // Two 3x3, stride-2 convolutions see precisely 7 consecutive mel rows.
+    // Padding often gives identical edge windows. Reuse one output only
+    // after a byte comparison, preserving every encoder frame and position.
+    auto same_window = [&](int a, int b) {
+        return !std::memcmp(mel + (size_t)a * 4 * n_mels, mel + (size_t)b * 4 * n_mels,
+                            7 * n_mels * sizeof(float));
+    };
+    int first = 0, end = T_enc;
+    while (first+1 < end && same_window(first+1, 0)) ++first;
+    while (end > first+1 && same_window(end-2, T_enc-1)) --end;
+    const bool reuse_first = end > first+1 && same_window(end-1, first);
+    if (reuse_first) --end;
+
     // Leave room in PSRAM for captured PCM and the resident dialogue model.
     constexpr int TILE_E = 8;
     const int max_c1_t = 2 * TILE_E + 1;
@@ -42,12 +55,12 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
     AlignedBuf<float>  im2col_s((size_t)TILE_E * f2);
     AlignedBuf<float>  c2_buf((size_t)TILE_E * f2 * ch);
 
-    for (int e0 = 0; e0 < T_enc; e0 += TILE_E) {
+    for (int e0 = first; e0 < end; e0 += TILE_E) {
         rec.check_cancel();
 #ifdef ESP_PLATFORM
         vTaskDelay(1);
 #endif
-        const int ec = std::min(TILE_E, T_enc - e0);
+        const int ec = std::min(TILE_E, end - e0);
         const int c1_t0 = 2 * e0;
         const int c1_tc = 2 * ec + 1;  // exact frames needed for conv2 [e0..e0+ec)
 
@@ -106,6 +119,11 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
                      rec.staging(), rec.staging_bytes(), false, false, 1.0f);
     }
 
+    for (int i = 0; i < first; ++i)
+        std::memcpy(out + (size_t)i*d, out + (size_t)first*d, d*sizeof(float));
+    const int tail = reuse_first ? first : end-1;
+    for (int i = end; i < T_enc; ++i)
+        std::memcpy(out + (size_t)i*d, out + (size_t)tail*d, d*sizeof(float));
     return T_enc;
 }
 

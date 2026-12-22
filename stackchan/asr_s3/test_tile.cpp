@@ -8,18 +8,19 @@
 
 int main() {
     std::mt19937 rng(531);
-    alignas(16) int8_t x[16*2432],w[16*2432],tile[4096];
-    uint8_t packed[16*2432/2]{};
-    int32_t out[256];
+    alignas(16) int8_t x[80*2432],w[16*2432],tile[4096];
+    alignas(16) uint8_t packed[16*2432/2]{};
+    int32_t out[80*16];
     int checked=0;
     for(int k : {128,256,512,768,1024,1152,2432}) {
+        for(int j=0;j<80*k;j++) x[j]=int(rng()%255)-127;
         for(int j=0;j<16*k;j++) {
-            x[j]=int(rng()%255)-127;
             w[j]=rng()%16;
         }
         for(int j=0;j<16*k;j+=8)
             for(int a=0;a<4;a++) packed[j/2+a]=w[j+a]|(w[j+a+4]<<4);
-        for(int frames=1;frames<=16;frames++) {
+        for(int frames=1;frames<=80;frames++) {
+            if(frames>16 && frames!=21 && frames!=24 && frames!=74 && frames!=80) continue;
             s3_rows(x,packed,k,frames,out,tile);
             for(int t=0;t<frames;t++)for(int c=0;c<16;c++) {
                 int ref=0;

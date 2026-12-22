@@ -3,6 +3,8 @@
 // Chibi-ASR for M5Stack CoreP4X (ESP32-P4)
 // SPDX-License-Identifier: Apache-2.0
 #include "encoder.h"
+#include "s3_tile.h"
+#include <stdexcept>
 #ifdef ESP_PLATFORM
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -108,7 +110,7 @@ void masked_attention(float *qkv, int T, int d, int heads, int chunk, int left, 
     parallel_pair([&]() { run(0, heads / 2); }, [&]() { run(heads / 2, heads); });
 }
 
-// Self-attention with Half-split RoPE, optional chunk/left mask, and PIE int8 SDPA
+// Self-attention with Half-split RoPE, optional chunk/left mask, and S3 int8 SDPA
 void conformer_self_attention(const Recognizer &rec, const std::string &pref,
                               const float *x, float *out_add, int T,
                               int chunk, int left, const HalfRotaryTable &rot) {
@@ -116,9 +118,7 @@ void conformer_self_attention(const Recognizer &rec, const std::string &pref,
     const int d = cfg.d;
     const int heads = cfg.heads;
     const int dh = d / heads;  // 64
-    const int dh_chunks = dh / 16;  // 4
     const float inv_sqrt_d = 1.0f / std::sqrt((float)dh);
-    const bool use_pie = pie_is_enabled();
 
     AlignedBuf<int8_t> ln_q((size_t)T * d);
     AlignedBuf<float>  ln_s((size_t)T);
@@ -138,126 +138,72 @@ void conformer_self_attention(const Recognizer &rec, const std::string &pref,
                      out_add, rec.staging(), rec.staging_bytes(), false, true, 1.0f);
         return;
     }
-    const int T_pad = align16(T);
-    const int T_blocks = T_pad / 16;
-
-    // Pack & run SDPA per head (parallelized across heads: 2 heads per core)
-    auto run_heads = [&](int h0, int h1) {
-        const auto &elut = exp_neg_lut();
-        const float *etab = elut.tab;
-        const float *rc = rot.cos_tab.data();
-        const float *rs = rot.sin_tab.data();
-        const int half = rot.half;
-
-        AlignedBuf<int8_t> q_q((size_t)T * dh);
-        AlignedBuf<float>  q_s((size_t)T);
-        AlignedBuf<int8_t> k_pack((size_t)T_blocks * dh * 16);
-        AlignedBuf<float>  k_s((size_t)T_pad);
-        AlignedBuf<int8_t> v_pack((size_t)dh_chunks * T_pad * 16);
-        AlignedBuf<float>  v_s((size_t)T_pad);
-        AlignedBuf<float>  scores((size_t)T_pad);
-        AlignedBuf<int32_t> acc_k((size_t)4 * T_pad);
-        AlignedBuf<int8_t>  p_q((size_t)4 * T_pad);
-        alignas(16) int32_t acc_v[4 * 64];
-        alignas(16) float tmp_f[64];
-        alignas(16) int8_t tmp_q[64];
-
-        for (int h = h0; h < h1; h++) {
-            const int h_off = h * dh;
-            std::memset(k_pack.data(), 0, k_pack.size());
-            std::memset(k_s.data(), 0, k_s.size() * sizeof(float));
-            std::memset(v_pack.data(), 0, v_pack.size());
-            std::memset(v_s.data(), 0, v_s.size() * sizeof(float));
-
-            // Quantize Q (with RoPE), K (with RoPE, 16-col packed), V (transposed 16-col packed)
-            // Note: For masked attention, V is weighted by non-negative p_q (unsigned 0..127 -> symmetric s8 works directly!)
-            for (int t = 0; t < T; t++) {
-                const float *qkv_t = qkv.data() + (size_t)t * 3 * d;
-                // Q
-                std::memcpy(tmp_f, qkv_t + h_off, (size_t)dh * sizeof(float));
-                apply_half_rope(tmp_f, half, rc + (size_t)t * half, rs + (size_t)t * half);
-                q_s[t] = quantize_row_s8(tmp_f, dh, dh, q_q.data() + (size_t)t * dh);
-
-                // K
-                std::memcpy(tmp_f, qkv_t + d + h_off, (size_t)dh * sizeof(float));
-                apply_half_rope(tmp_f, half, rc + (size_t)t * half, rs + (size_t)t * half);
-                k_s[t] = quantize_row_s8(tmp_f, dh, dh, tmp_q);
-                int kb = t >> 4, ko = t & 15;
-                int8_t *dst_k = k_pack.data() + (size_t)kb * dh * 16 + ko;
-                for (int i = 0; i < dh; i++) dst_k[i * 16] = tmp_q[i];
-
-                // V
-                std::memcpy(tmp_f, qkv_t + 2 * d + h_off, (size_t)dh * sizeof(float));
-                v_s[t] = quantize_row_s8(tmp_f, dh, dh, tmp_q);
-                for (int db = 0; db < dh_chunks; db++) {
-                    std::memcpy(v_pack.data() + (size_t)db * T_pad * 16 + (size_t)t * 16, tmp_q + db * 16, 16);
-                }
+    // S3 dot8 reduces contiguous rows. Keep one row per key and one
+    // per value channel. Only the latter needs zero extension to 32 bytes.
+    // Allocate both workspaces on the caller so allocation failures unwind
+    // on that task, never inside the persistent second-core worker.
+    constexpr int max_t = 320;
+    if (dh != 64 || T > max_t) throw std::invalid_argument("K151 attention shape");
+    const int stride = (T + 31) & ~31;
+    const size_t kv_bytes = (size_t)(T + stride) * dh;
+    AlignedBuf<int8_t> kv0(kv_bytes, true), kv1(kv_bytes, true);
+    auto run_heads = [&](int h0, int h1, int8_t *keys) {
+        const float *etab = exp_neg_lut().tab;
+        int8_t *values = keys + T * dh;
+        alignas(16) float ks[max_t], vs[max_t], scores[max_t], tmp[64];
+        alignas(16) int32_t dots[max_t], ctx_q[64];
+        alignas(16) int8_t input[64], weights[max_t]{};
+        std::memset(values, 0, (size_t)stride * dh);
+        for (int h = h0; h < h1; ++h) {
+            const float *head = qkv.data() + h*dh;
+            auto rotate = [&](const float *src, int t, int8_t *dst) {
+                std::memcpy(tmp,src,dh*sizeof(float));
+                apply_half_rope(tmp,rot.half,rot.cos_tab.data()+t*rot.half,
+                                rot.sin_tab.data()+t*rot.half);
+                return quantize_row_s8(tmp,dh,dh,dst);
+            };
+            for (int t = 0; t < T; ++t) {
+                const float *row = head + t*3*d;
+                ks[t] = rotate(row+d,t,keys+t*dh);
+                vs[t] = quantize_row_s8(row+2*d,dh,dh,input);
+                for (int i=0; i<dh; ++i) values[i*stride+t]=input[i];
             }
-
-            // Process queries in batches of 4
-            for (int q0 = 0; q0 < T; q0 += 4) {
-                const int q_cnt = std::min(4, T - q0);
-                const int8_t *qq_b = q_q.data() + (size_t)q0 * dh;
-                if (use_pie) pie_gemm_s8_16_blk_mf(qq_b, k_pack.data(), dh_chunks, T_blocks, q_cnt, acc_k.data());
-                else gemm_s8_16_blk_mf_c(qq_b, k_pack.data(), dh_chunks, T_blocks, q_cnt, acc_k.data());
-
-                float pw_s[4];
-                for (int qi = 0; qi < q_cnt; qi++) {
-                    const int t = q0 + qi;
-                    const int k_lo = 0, k_hi = T;
-                    const int32_t *ak = acc_k.data() + (size_t)qi * T_pad;
-                    const float qs_sc = q_s[t] * inv_sqrt_d;
-                    float max_sc = -1e30f;
-                    for (int k = k_lo; k < k_hi; k++) {
-                        float sc = (float)ak[k] * (qs_sc * k_s[k]);
-                        scores[k] = sc;
-                        if (sc > max_sc) max_sc = sc;
-                    }
-                    float sum_e = 0.0f, max_pw = 0.0f;
-                    for (int k = k_lo; k < k_hi; k++) {
-                        float dx = scores[k] - max_sc;
-                        float e = (dx <= ExpNegLut::XMIN) ? 0.0f : etab[(int)((dx - ExpNegLut::XMIN) * ExpNegLut::INV_STEP + 0.5f)];
-                        sum_e += e;
-                        float pw = e * v_s[k];
-                        scores[k] = pw;
-                        if (pw > max_pw) max_pw = pw;
-                    }
-                    int8_t *pq = p_q.data() + (size_t)qi * T_pad;
-                    std::memset(pq, 0, (size_t)T_pad);
-                    if (max_pw <= 0.0f || sum_e <= 0.0f) {
-                        pw_s[qi] = 0.0f;
-                    } else {
-                        // Use positive int8 [0..127] directly so masked entries stay exact 0 with no v_col_sum offset!
-                        float inv_pw = 127.0f / max_pw;
-                        for (int k = k_lo; k < k_hi; k++) {
-                            int qv = (int)(scores[k] * inv_pw + 0.5f);
-                            pq[k] = (int8_t)(qv > 127 ? 127 : qv);
-                        }
-                        pw_s[qi] = max_pw / (127.0f * sum_e);
-                    }
+            for (int t = 0; t < T; ++t) {
+                const float qs = rotate(head+t*3*d,t,input) * inv_sqrt_d;
+                chibi_dot8_tile(input,keys,dh,T,dots);
+                float mx = -1e30f;
+                for (int k=0; k<T; ++k) {
+                    float sc = (float)dots[k] * (qs * ks[k]);
+                    scores[k] = sc;
+                    if (sc > mx) mx = sc;
                 }
-
-                if (use_pie) pie_gemm_s8_16_blk_mf(p_q.data(), v_pack.data(), T_blocks, dh_chunks, q_cnt, acc_v);
-                else gemm_s8_16_blk_mf_c(p_q.data(), v_pack.data(), T_blocks, dh_chunks, q_cnt, acc_v);
-
-                for (int qi = 0; qi < q_cnt; qi++) {
-                    const float sc = pw_s[qi];
-                    const int32_t *av = acc_v + (size_t)qi * dh;
-                    float *dst = ctx.data() + (size_t)(q0 + qi) * d + h_off;
-                    for (int i = 0; i < dh; i += 4) {
-                        dst[i + 0] = (float)av[i + 0] * sc;
-                        dst[i + 1] = (float)av[i + 1] * sc;
-                        dst[i + 2] = (float)av[i + 2] * sc;
-                        dst[i + 3] = (float)av[i + 3] * sc;
-                    }
+                float sum = 0.f, peak = 0.f;
+                for (int k=0; k<T; ++k) {
+                    float dx = scores[k]-mx;
+                    float e = dx <= ExpNegLut::XMIN ? 0.f :
+                        etab[(int)((dx-ExpNegLut::XMIN)*ExpNegLut::INV_STEP + .5f)];
+                    sum += e;
+                    scores[k] = e*vs[k];
+                    if (scores[k] > peak) peak = scores[k];
                 }
+                float *dst = ctx.data() + t*d + h*dh;
+                if (peak <= 0.f || sum <= 0.f) {
+                    std::fill_n(dst,dh,0.f);
+                    continue;
+                }
+                float inv = 127.f/peak;
+                for (int k=0; k<T; ++k)
+                    weights[k] = (int8_t)std::min(127,(int)(scores[k]*inv+.5f));
+                const float scale = peak/(127.f*sum);
+                chibi_dot8_tile(weights,values,stride,dh,ctx_q);
+                for (int i=0; i<dh; ++i) dst[i] = (float)ctx_q[i]*scale;
             }
         }
     };
-
-    int half_h = heads / 2;
-    parallel_pair([&]() { run_heads(0, half_h); },
-                  [&]() { run_heads(half_h, heads); });
+    parallel_pair([&]() { run_heads(0, heads/2, kv0.data()); },
+                  [&]() { run_heads(heads/2, heads, kv1.data()); });
+    kv0.reset(0);
+    kv1.reset(0);
 
     linear_quant(ctx.data(), T, rec.tensor(pref + ".out.weight"), rec.tensor(pref + ".out.bias").f32(),
                  out_add, rec.staging(), rec.staging_bytes(), false, true, 1.0f);

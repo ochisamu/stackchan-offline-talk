@@ -1,6 +1,7 @@
 #include "chibi_asr/chibi_asr.h"
 #include "chibi_asr/kernels.h"
 #include <cstdio>
+#include <cstdlib>
 #include "reading.h"
 #include <fstream>
 #include <vector>
@@ -15,12 +16,18 @@ int main(int argc,char **argv) {
     try { rec.recognize(pcm,16000); return 4; }
     catch(const chibi_asr::Cancelled &) {}
     rec.continue_decode=nullptr;
+    const bool profile = std::getenv("ASR6_TIMES") != nullptr;
     for(int i=2;i<argc;i++) {
         std::ifstream in(argv[i],std::ios::binary|std::ios::ate);
         if(!in || in.tellg()<=0 || in.tellg()>16000*4*12 || in.tellg()%4) return 2;
         std::vector<float> x(in.tellg()/4);
         in.seekg(0);in.read(reinterpret_cast<char*>(x.data()),x.size()*4);
-        auto r=rec.recognize(x.data(),x.size());
+        chibi_asr::Timings tm;
+        auto r=rec.recognize(x.data(),x.size(),&tm);
+        if (profile) {
+            std::fprintf(stderr, "%s\t%d\t%.3f\t%.3f\t%.3f\t%.3f\n",
+                         argv[i],r.frames,tm.fbank_ms,tm.subsample_ms,tm.encoder_ms,tm.ctc_ms);
+        }
         char text[1024]{};
         bool ok=to_hiragana(r.kana,text,sizeof text);
         printf("%s\t%s\n",argv[i],ok?text:"");

@@ -16,18 +16,21 @@ static void chibi_dot8_tile(const int8_t *x,const int8_t *w,int k,int rows,int32
     }
 }
 #endif
-static void s3_rows(const int8_t *x,const uint8_t *w,int stride,int frames,int32_t *out,int8_t *tile) {
+static inline void s3_rows(const int8_t *x,const uint8_t *w,int stride,int frames,int32_t *out,int8_t *tile) {
     for(int start=0;start<stride;start+=256) {
         const int k=std::min(256,stride-start);
         for(int o=0;o<16;o++) {
-            const uint8_t *src=w+(o*stride+start)/2;
-            int8_t *dst=tile+o*k;
-            for(int j=0;j<k;j+=8) {
-                uint32_t word;
-                std::memcpy(&word,src+j/2,4);
-                const uint32_t lo=word & 0x0f0f0f0fu,hi=(word>>4) & 0x0f0f0f0fu;
-                std::memcpy(dst+j,&lo,4);
-                std::memcpy(dst+j+4,&hi,4);
+            // The ASR6 TOC, strides, subtiles and scratch buffers are
+            // all at least word aligned. In the ESP-IDF build the
+            // former 4-byte copies each emitted a call on Xtensa.
+            using Word [[gnu::may_alias]] = uint32_t;
+            const auto *src=reinterpret_cast<const Word *>(w+(o*stride+start)/2);
+            auto *dst=reinterpret_cast<Word *>(tile+o*k);
+            #pragma GCC unroll 4
+            for(int j=0;j<k/8;++j) {
+                const uint32_t word=src[j];
+                dst[2*j]=word & 0x0f0f0f0fu;
+                dst[2*j+1]=(word>>4) & 0x0f0f0f0fu;
             }
         }
         for(int t=0;t<frames;t++) {

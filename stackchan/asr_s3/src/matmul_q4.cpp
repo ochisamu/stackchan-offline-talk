@@ -6,11 +6,16 @@
 #include "chibi_asr/model_format.h"
 #include "matmul_internal.h"
 #include "s3_tile.h"
+#include "nn_ops.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <array>
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 
 namespace chibi_asr {
 
@@ -37,6 +42,23 @@ IRAM_ATTR void compute_xsum_groups(const int8_t * __restrict x_q, int T, int K_p
 
 IRAM_ATTR void compute_xsum_rows(const int8_t * __restrict x_q, const float * __restrict x_scale,
                                  int T, int K_pad, float * __restrict xm_eff) {
+    // The offset correction is the exact dot product with a row of
+    // signed ones. Reuse the S3 kernel (32-byte multiples, aligned rows).
+    alignas(16) static constexpr auto ones = [] {
+        std::array<int8_t,2432> row{};
+        for (auto &v : row) v=1;
+        return row;
+    }();
+    if (K_pad > 0 && !(K_pad % 32) && K_pad <= int(ones.size()) &&
+        !(reinterpret_cast<uintptr_t>(x_q) & 15)) {
+        alignas(16) int32_t sum[80];
+        for (int at=0; at<T; at+=80) {
+            int n=std::min(80,T-at);
+            chibi_dot8_tile(ones.data(),x_q+(size_t)at*K_pad,K_pad,n,sum);
+            for (int i=0; i<n; ++i) xm_eff[at+i]=x_scale[at+i]*(float)sum[i];
+        }
+        return;
+    }
     for (int t = 0; t < T; t++) {
         const int8_t *xr = x_q + (size_t)t * K_pad;
         int32_t s = 0;
@@ -106,8 +128,8 @@ IRAM_ATTR void q4_row_dequant_silu_minmax_16(const int32_t * __restrict ap, cons
         v2 = (v2 <= SiluLut::XMIN) ? 0.0f : (v2 >= SiluLut::XMAX ? v2 : stab[(int)((v2 - SiluLut::XMIN) * SiluLut::INV_STEP + 0.5f)]);
         v3 = (v3 <= SiluLut::XMIN) ? 0.0f : (v3 >= SiluLut::XMAX ? v3 : stab[(int)((v3 - SiluLut::XMIN) * SiluLut::INV_STEP + 0.5f)]);
         dst[o + 0] = v0; dst[o + 1] = v1; dst[o + 2] = v2; dst[o + 3] = v3;
-        mn = std::fmin(mn, std::fmin(std::fmin(v0, v1), std::fmin(v2, v3)));
-        mx = std::fmax(mx, std::fmax(std::fmax(v0, v1), std::fmax(v2, v3)));
+        mn = std::min(mn, std::min(std::min(v0, v1), std::min(v2, v3)));
+        mx = std::max(mx, std::max(std::max(v0, v1), std::max(v2, v3)));
     }
 }
 
@@ -122,6 +144,49 @@ void dispatch_small_t_or_frames(int T, int n_blocks, Fn &&run_range) {
         parallel_for_chunks(T, balanced_chunk(T, 16), [&](int t0, int t1) {
             run_range(t0, t1 - t0, 0, n_blocks);
         });
+    }
+}
+
+// K151: both cores read the same activation rows but expand disjoint
+// weight blocks. Bound the SRAM reservation and keep a small fallback
+// for a fragmented heap. Never put a large activation matrix on stack.
+constexpr int max_batch = 80;
+template <typename Compute, typename Finish>
+void shared_batches(const int8_t *x, int T, int K, int blocks, Compute compute, Finish finish,
+                    int capacity = max_batch) {
+    if (T <= 0) return;
+    int budget = 40*1024;
+#ifdef ESP_PLATFORM
+    // Keep headroom for capture, display and interrupt-time allocations.
+    const int free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    budget = std::min(budget, std::max(0,free-24*1024));
+#endif
+    std::unique_ptr<void, decltype(&free_aligned)> buf(nullptr,free_aligned);
+    // If SRAM cannot stage a useful batch, keep a bounded read-only
+    // PSRAM window (<=16 KiB for this model) shared through the S3 cache.
+    // A tiny buffer would force repeated expansion of every weight row.
+    int batch = std::min({T,capacity,32,std::max(1,16384/K)});
+    for (int cap : {40*1024,24*1024,12*1024,4*1024}) {
+        const int rows = std::min({T,capacity,std::min(cap,budget)/K});
+        if (rows < batch) break;
+        buf.reset(alloc_internal_only((size_t)rows*K));
+        if (buf) {
+            batch=rows;
+            break;
+        }
+        budget=std::min(budget,rows*K-1);
+    }
+    for (int at = 0; at < T; at += batch) {
+        int cnt = std::min(batch, T-at);
+        const int8_t *src = x + (size_t)at*K;
+        if (buf) {
+            std::memcpy(buf.get(),src,(size_t)cnt*K);
+            src = static_cast<const int8_t *>(buf.get());
+        }
+        const int mid = blocks/2;
+        parallel_pair([&]() { compute(src,at,cnt,0,mid,0); },
+                      [&]() { compute(src,at,cnt,mid,blocks,1); });
+        finish(at,cnt);
     }
 }
 
@@ -197,22 +262,9 @@ void matmul_q4_row_packed(const int8_t *x_q, const float *x_scale, const float *
     compute_xsum_rows(x_q, x_scale, T, K_pad, xm_eff_buf.data());
     const float *xm_eff = xm_eff_buf.data();
 
-    dispatch_small_t_or_frames(T, n_blocks, [&](int t0, int cnt, int b0, int b1) {
-        alignas(16) int8_t xq_batch[4096];
+    auto project = [&](const int8_t *xq_src, int t0, int cnt, int b0, int b1, int) {
         alignas(16) int8_t w_s8[4096];
-        alignas(16) int32_t acc_mf[16 * 16];
-        // Reuse the same input across all output blocks on this core. A large
-        // projection can still run directly from PSRAM if internal RAM is tight.
-        const size_t bytes = (size_t)cnt * K_pad;
-        std::unique_ptr<void, decltype(&free_aligned)> extra(
-            bytes > sizeof(xq_batch) ? alloc_internal_only(bytes) : nullptr, free_aligned);
-        auto *buf = bytes <= sizeof(xq_batch) ? xq_batch : static_cast<int8_t *>(extra.get());
-        const int8_t *xq_src = x_q + (size_t)t0 * K_pad;
-        if (buf) {
-            std::memcpy(buf, xq_src, bytes);
-            xq_src = buf;
-        }
-
+        alignas(16) int32_t acc_mf[max_batch * 16];
         for (int bi = b0; bi < b1; bi++) {
             const int o0 = bi * 16;
             const int sub_n = std::min(16, N - o0);
@@ -268,7 +320,9 @@ void matmul_q4_row_packed(const int8_t *x_q, const float *x_scale, const float *
                 }
             }
         }
-    });
+    };
+    shared_batches(x_q, T, K_pad, n_blocks, project, [](int,int) {});
+
 }
 
 void matmul_q4_row_fused_act_quant(const int8_t *x_q, const float *x_scale, const float *x_mid, int T, int K_pad,
@@ -280,110 +334,52 @@ void matmul_q4_row_fused_act_quant(const int8_t *x_q, const float *x_scale, cons
     const bool use_pie = pie_is_enabled();
     const bool use_asym = (x_mid != nullptr && w_row_sum != nullptr);
 
-    // Conformer & Decoder FF up (K=256, N=1024, ACT_SILU): 2 タイル融合 SRAM パス
+    // Each half of the projection now handles the full batch. Keep
+    // the original dequantization order, SiLU table and row extrema.
     if (act == ACT_SILU && !use_asym && N == 1024 && K_pad == 256) {
-        constexpr int HALF_N = 512;
-        constexpr int HALF_BLK = HALF_N / 16;
         const float *stab = silu_lut().tab;
-        SmallBuf<float, 512> xm_eff_buf((size_t)T);
-        compute_xsum_rows(x_q, x_scale, T, K_pad, xm_eff_buf.data());
-        const float *xm_eff = xm_eff_buf.data();
-
-        float *tmp_half = static_cast<float *>(alloc_aligned((size_t)T * HALF_N * sizeof(float), false));
-        float *mn_all = static_cast<float *>(alloc_aligned((size_t)T * sizeof(float), false));
-        float *mx_all = static_cast<float *>(alloc_aligned((size_t)T * sizeof(float), false));
-
-        // Few rows (the decoder's beams) give one row chunk, which would leave the second core idle: the output
-        // blocks are split between the cores instead. Each element is computed the same way either way.
-        const bool split_blocks = T <= 4 && get_num_threads() > 1;
-
-        // Pass 1: columns [0, 512) -> tmp_half, with each row's running min / max
-        auto pass1 = [&](int t0, int cnt, int b0, int b1, float *mn_loc, float *mx_loc) {
-            alignas(16) int8_t xq_batch[16 * 256];
-            alignas(16) int8_t w_s8[4096];
-            alignas(16) int32_t acc_mf[16 * 16];
-            for (int ti = 0; ti < cnt; ti++) { mn_loc[ti] = 1e30f; mx_loc[ti] = -1e30f; }
-            std::memcpy(xq_batch, x_q + (size_t)t0 * K_pad, (size_t)cnt * K_pad);
-            for (int bi = b0; bi < b1; bi++) {
-                const int o0 = bi * 16;
-                q4_row_gemm_block(xq_batch, w_pack + (size_t)bi * blk_bytes, K_pad, cnt, use_pie, acc_mf, w_s8);
-                const float *bp_p = bias ? (bias + o0) : nullptr;
-                for (int ti = 0; ti < cnt; ti++) {
-                    const int t = t0 + ti;
-                    q4_row_dequant_silu_minmax_16(acc_mf + (size_t)ti * 16, w_scale + o0, w_min + o0, bp_p,
-                                                  x_scale[t], xm_eff[t], stab, tmp_half + (size_t)t * HALF_N + o0,
-                                                  mn_loc[ti], mx_loc[ti]);
-                }
+        SmallBuf<float, 512> sums(T);
+        compute_xsum_rows(x_q, x_scale, T, K_pad, sums.data());
+        // Offset each row by an extra cache line to avoid a 4096-byte pitch.
+        constexpr int pitch = 1024 + 16;
+        int capacity = std::min(T,max_batch);
+        AlignedBuf<float> tmp;
+        for (;;) {
+            try {
+                tmp.reset((size_t)capacity*pitch);
+                if (!tmp.data()) throw std::bad_alloc();
+                break;
+            } catch (const std::bad_alloc &) {
+                if (capacity <= 8) throw;
+                capacity /= 2;
             }
-        };
-        // Pass 2: columns [512, 1024) -> work_hi rows (stride HALF_N), min / max carried on from pass 1
-        auto pass2 = [&](int t0, int cnt, int b0, int b1, float *work_hi, float *mn_loc, float *mx_loc) {
-            alignas(16) int8_t xq_batch[4 * 256];
-            alignas(16) int8_t w_s8[4096];
-            alignas(16) int32_t acc_mf[4 * 16];
-            std::memcpy(xq_batch, x_q + (size_t)t0 * K_pad, (size_t)cnt * K_pad);
-            for (int bi = b0; bi < b1; bi++) {
-                const int o0 = bi * 16;
-                const int go = HALF_N + o0;
-                q4_row_gemm_block(xq_batch, w_pack + (size_t)(HALF_BLK + bi) * blk_bytes, K_pad, cnt, use_pie, acc_mf, w_s8);
-                const float *bp_p = bias ? (bias + go) : nullptr;
-                for (int ti = 0; ti < cnt; ti++) {
-                    const int t = t0 + ti;
-                    q4_row_dequant_silu_minmax_16(acc_mf + (size_t)ti * 16, w_scale + go, w_min + go, bp_p,
-                                                  x_scale[t], xm_eff[t], stab, work_hi + (size_t)ti * HALF_N + o0,
-                                                  mn_loc[ti], mx_loc[ti]);
-                }
-            }
-        };
-        auto finalize = [&](int t0, int cnt, const float *work_hi, const float *mn_loc, const float *mx_loc) {
-            alignas(16) int8_t oq_sram[1024];
-            for (int ti = 0; ti < cnt; ti++) {
-                const int t = t0 + ti;
-                finalize_asym_quant_split_row(tmp_half + (size_t)t * HALF_N, work_hi + (size_t)ti * HALF_N, HALF_N,
-                                              mn_loc[ti], mx_loc[ti], oq_sram,
-                                              out_q + (size_t)t * N, out_scale[t], out_mid[t]);
-            }
-        };
-
-        if (split_blocks) {
-            float mn_a[4], mx_a[4], mn_b[4], mx_b[4], mn[4], mx[4];
-            const int mid = HALF_BLK / 2;
-            parallel_pair([&]() { pass1(0, T, 0, mid, mn_a, mx_a); },
-                          [&]() { pass1(0, T, mid, HALF_BLK, mn_b, mx_b); });
-            for (int ti = 0; ti < T; ti++) {
-                mn[ti] = std::fmin(mn_a[ti], mn_b[ti]);
-                mx[ti] = std::fmax(mx_a[ti], mx_b[ti]);
-                mn_a[ti] = mn_b[ti] = mn[ti];
-                mx_a[ti] = mx_b[ti] = mx[ti];
-            }
-            float *work_hi = static_cast<float *>(alloc_aligned((size_t)4 * HALF_N * sizeof(float), true));
-            parallel_pair([&]() { pass2(0, T, 0, mid, work_hi, mn_a, mx_a); },
-                          [&]() { pass2(0, T, mid, HALF_BLK, work_hi, mn_b, mx_b); });
-            for (int ti = 0; ti < T; ti++) {
-                mn[ti] = std::fmin(mn_a[ti], mn_b[ti]);
-                mx[ti] = std::fmax(mx_a[ti], mx_b[ti]);
-            }
-            finalize(0, T, work_hi, mn, mx);
-            free_aligned(work_hi);
-        } else {
-            parallel_for_chunks(T, balanced_chunk(T, 16), [&](int t0, int t1) {
-                float mn_loc[16], mx_loc[16];
-                pass1(t0, t1 - t0, 0, HALF_BLK, mn_loc, mx_loc);
-                for (int ti = 0; ti < t1 - t0; ti++) { mn_all[t0 + ti] = mn_loc[ti]; mx_all[t0 + ti] = mx_loc[ti]; }
-            });
-            parallel_for_chunks(T, balanced_chunk(T, 4), [&](int t0, int t1) {
-                const int cnt = t1 - t0;
-                alignas(16) float work_hi[4 * HALF_N];
-                float mn_loc[4], mx_loc[4];
-                for (int ti = 0; ti < cnt; ti++) { mn_loc[ti] = mn_all[t0 + ti]; mx_loc[ti] = mx_all[t0 + ti]; }
-                pass2(t0, cnt, 0, HALF_BLK, work_hi, mn_loc, mx_loc);
-                finalize(t0, cnt, work_hi, mn_loc, mx_loc);
-            });
         }
-
-        free_aligned(mx_all);
-        free_aligned(mn_all);
-        free_aligned(tmp_half);
+        float lo[2][max_batch], hi[2][max_batch];
+        auto project = [&](const int8_t *src, int at, int cnt, int b0, int b1, int side) {
+            alignas(16) int8_t tile[4096];
+            alignas(16) int32_t acc[max_batch * 16];
+            std::fill_n(lo[side],cnt,1e30f);
+            std::fill_n(hi[side],cnt,-1e30f);
+            for (int bi=b0; bi<b1; ++bi) {
+                const int col=bi*16;
+                q4_row_gemm_block(src,w_pack+(size_t)bi*blk_bytes,K_pad,cnt,use_pie,acc,tile);
+                for (int i=0; i<cnt; ++i)
+                    q4_row_dequant_silu_minmax_16(acc+16*i,w_scale+col,w_min+col,bias?bias+col:nullptr,
+                        x_scale[at+i],sums.data()[at+i],stab,tmp.data()+i*pitch+col,lo[side][i],hi[side][i]);
+            }
+        };
+        auto finish = [&](int at, int cnt) {
+            parallel_for_chunks(cnt,balanced_chunk(cnt,16),[&](int first,int end) {
+                alignas(16) int8_t row[1024];
+                for (int i=first; i<end; ++i) {
+                    float *p=tmp.data()+i*pitch;
+                    finalize_asym_quant_split_row(p,p+512,512,
+                        std::min(lo[0][i],lo[1][i]),std::max(hi[0][i],hi[1][i]),
+                        row,out_q+(size_t)(at+i)*N,out_scale[at+i],out_mid[at+i]);
+                }
+            });
+        };
+        shared_batches(x_q,T,K_pad,N/16,project,finish,capacity);
         return;
     }
 

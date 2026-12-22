@@ -105,11 +105,19 @@ void linear_f32(const float *x, int T, const TensorView &w, const float *bias, f
     const int N = w.rows, K = w.cols;
     const float *wf = w.f32();
     parallel_for_chunks(T, balanced_chunk(T, 8), [&](int t0, int t1) {
-        for (int t = t0; t < t1; t++) {
-            const float *xp = x + (size_t)t * K;
-            float *yp = out + (size_t)t * N;
-            for (int n = 0; n < N; n++) {
-                const float *wp = wf + (size_t)n * K;
+        // Stream the 87 x 256 kana head once per group of frames.
+        // Keep the four accumulators and their addition order unchanged.
+        alignas(16) float input[8*256];
+        const float *rows = x + (size_t)t0*K;
+        if (K <= 256) {
+            std::memcpy(input, rows, (size_t)(t1-t0)*K*sizeof(float));
+            rows = input;
+        }
+        for (int n = 0; n < N; ++n) {
+            const float *wp = wf + (size_t)n*K;
+            for (int t = t0; t < t1; ++t) {
+                const float *xp = rows + (size_t)(t-t0)*K;
+                float *yp = out + (size_t)t*N;
                 float s0 = bias ? bias[n] : 0.0f;
                 float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
                 int k = 0;
