@@ -396,10 +396,14 @@ void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int1
         ready();
         return;
     }
-    // React as soon as capture stops, before conditioning the clip.
+    // The ASR worker on this core runs at priority 5. Let the one-time
+    // transition to the thinking face run before its next projection.
+    const auto priority = uxTaskPriorityGet(nullptr);
+    if (priority < 6) vTaskPrioritySet(nullptr, 6);
     screen::caption("");
     screen::show(State::Recognizing, "聞きとっています");
     logDuration("VAD_TO_FACE_MS", turnStart);
+    if (priority < 6) vTaskPrioritySet(nullptr, priority);
 
     int count = vad.endSample() - vad.firstSample();
     char metric[120];
