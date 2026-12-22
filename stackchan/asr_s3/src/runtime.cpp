@@ -70,7 +70,10 @@ void *alloc_aligned(size_t bytes, bool prefer_internal) {
         p = heap_caps_aligned_alloc(32, sz, kFastInternal);
     }
     if (!p) {
-        p = heap_caps_aligned_alloc(32, sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        // A 16-channel FP32 output block occupies a whole S3 cache line.
+        // Avoid two partial lines when dual-core projections write PSRAM.
+        p = heap_caps_aligned_alloc(64, sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!p) p = heap_caps_aligned_alloc(32, sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
     mem_sample_peak();
     if (!p) throw std::bad_alloc();

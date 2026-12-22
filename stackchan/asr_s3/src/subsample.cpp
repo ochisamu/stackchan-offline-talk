@@ -5,6 +5,7 @@
 #include "encoder.h"
 #include "repeated_edges.h"
 #ifdef ESP_PLATFORM
+extern "C" void asr_conv1(const float *,const float *,const float *,float *);
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #endif
@@ -31,7 +32,13 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
     const float *c1_b = rec.tensor("subsample.conv1.bias").f32();
     // Both cores reuse the same 5 KiB of filters for every mel patch.
     AlignedBuf<float> filters(10*ch, true);
+#ifdef ESP_PLATFORM
+    for(int i=0;i<ch;i+=4)
+        for(int j=0;j<9;++j)
+            for(int k=0;k<4;++k) filters[i*9+j*4+k]=c1_w[(i+k)*9+j];
+#else
     std::memcpy(filters.data(),c1_w,9*ch*sizeof(float));
+#endif
     std::memcpy(filters.data()+9*ch,c1_b,ch*sizeof(float));
     c1_w = filters.data();
     c1_b = c1_w+9*ch;
@@ -84,6 +91,11 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
                 const float p3 = r1[mf], p4 = r1[mf + 1], p5 = r1[mf + 2];
                 const float p6 = r2[mf], p7 = r2[mf + 1], p8 = r2[mf + 2];
                 float *dst = row + fi*ch;
+#ifdef ESP_PLATFORM
+                const float pixels[9]={p0,p1,p2,p3,p4,p5,p6,p7,p8};
+                asr_conv1(pixels,c1_w,c1_b,dst);
+                for (int oc=0;oc<128;++oc) dst[oc]=glut(dst[oc]);
+#else
                 for (int oc = 0; oc < ch; oc++) {
                     const float *w = c1_w + oc * 9;
                     float v = c1_b[oc]
@@ -92,6 +104,7 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
                         + p6 * w[6] + p7 * w[7] + p8 * w[8];
                     dst[oc] = glut(v);
                 }
+#endif
             }
         };
         AlignedBuf<float> ring(2*3*pitch,true);

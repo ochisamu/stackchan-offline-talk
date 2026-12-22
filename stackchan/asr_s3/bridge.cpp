@@ -79,6 +79,19 @@ bool mapModel() {
         spi_flash_munmap(handle);
         return false;
     }
+    // Check all nibble combinations and the exact lane order once.
+    // Leave the scalar expansion enabled if the on-chip test fails.
+    alignas(16) uint8_t packed[256], expanded[512];
+    for (int i=0; i<256; ++i) packed[i]=uint8_t(i);
+    asr_unpack(packed,expanded,16,nibble_mask);
+    vector_unpack=true;
+    for (int i=0; i<256; ++i) {
+        const int base=(i/4)*8+(i%4);
+        if (expanded[base]!=(i&15) || expanded[base+4]!=(i>>4)) {
+            vector_unpack=false;
+            break;
+        }
+    }
     selectDot(64,asr_dot64,s3_dot64);
     selectDot(256,asr_dot256,s3_dot256);
     payload = p;

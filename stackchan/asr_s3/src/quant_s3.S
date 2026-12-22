@@ -42,3 +42,53 @@
     .endm
     quantize asr_quant_sym,0
     quantize asr_quant_asym,1
+
+// Expand 16 bytes into 32 unsigned nibble values. Interleave the low
+// and high halves in 32-bit groups to match the K151 row layout.
+// a2 packed weights, a3 destination, a4 vector count, a5 nibble mask.
+    .align 4
+    .global asr_unpack
+    .type asr_unpack,@function
+asr_unpack:
+    entry a1,16
+    movi a6,4
+    wsr.sar a6
+    ee.vld.128.ip q7,a5,0
+    loopnez a4,.LunpackEnd
+        ee.vld.128.ip q0,a2,16
+        ee.andq q1,q0,q7
+        ee.vsr.32 q2,q0
+        ee.andq q2,q2,q7
+        ee.vzip.32 q1,q2
+        ee.vst.128.ip q1,a3,16
+        ee.vst.128.ip q2,a3,16
+.LunpackEnd:
+    retw.n
+// Four output channels of a 3x3 filter at once. Inputs are 9 mel
+// samples, weights are packed as [32,9,4]. Separate mul and add.
+    .align 4
+    .global asr_conv1
+    .type asr_conv1,@function
+asr_conv1:
+    entry a1,16
+    movi a6,32
+.Lfilter:
+    ee.ldf.128.ip f3,f2,f1,f0,a4,16
+    .irp offset,0,4,8,12,16,20,24,28,32
+        lsi f8,a2,\offset
+        ee.ldf.128.ip f7,f6,f5,f4,a3,16
+        mul.s f4,f4,f8
+        mul.s f5,f5,f8
+        mul.s f6,f6,f8
+        mul.s f7,f7,f8
+        add.s f0,f0,f4
+        add.s f1,f1,f5
+        add.s f2,f2,f6
+        add.s f3,f3,f7
+    .endr
+    ee.stf.128.ip f3,f2,f1,f0,a5,16
+    addi.n a6,a6,-1
+    beqz a6,.Lfilterend
+    j .Lfilter
+.Lfilterend:
+    retw.n

@@ -50,13 +50,21 @@ void rfft512_power(const float *in, int len, float *power_out) {
     const auto &p = fft512_plan();
     alignas(16) float re[512];
     alignas(16) float im[512];
-    for (int i = 0; i < 512; i++) {
-        int j = p.bitrev[i];
-        re[i] = (j < len) ? in[j] : 0.0f;
-        im[i] = 0.0f;
+    // Fold the two real-input butterfly stages into bit-reversal.
+    // Keep the plan's actual cos(-pi/2), including its tiny residual.
+    for (int i=0; i<512; i+=4) {
+        const int j=p.bitrev[i];
+        const float a=j<len ? in[j] : 0.f;
+        const float b=j+256<len ? in[j+256] : 0.f;
+        const float c=j+128<len ? in[j+128] : 0.f;
+        const float d=j+384<len ? in[j+384] : 0.f;
+        const float x=a+b, y=a-b, z=c+d;
+        const float tr=(c-d)*p.tw_re[2], ti=(c-d)*p.tw_im[2];
+        re[i]=x+z; re[i+1]=y+tr; re[i+2]=x-z; re[i+3]=y-tr;
+        im[i]=im[i+2]=0.f; im[i+1]=ti; im[i+3]=-ti;
     }
-    int tw_off = 0;
-    for (int half = 1; half < 512; half <<= 1) {
+    int tw_off = 3;
+    for (int half = 4; half < 512; half <<= 1) {
         int step = half << 1;
         const float *wr = p.tw_re + tw_off;
         const float *wi = p.tw_im + tw_off;
@@ -83,6 +91,8 @@ void rfft512_power(const float *in, int len, float *power_out) {
 
 void build_hann_window(int window, std::vector<float> &out) {
     out.resize(window);
+    // Construct the shared plan during model open, before the two workers.
+    (void)fft512_plan();
     // Matches torch.hann_window(window, periodic=True)
     for (int i = 0; i < window; i++) {
         out[i] = (float)(0.5 - 0.5 * std::cos(2.0 * PI * (double)i / (double)window));

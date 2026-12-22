@@ -4,6 +4,9 @@
 #include <cstdint>
 #ifdef ESP_PLATFORM
 extern "C" void chibi_dot8_tile(const int8_t *,const int8_t *,int,int,int32_t *);
+extern "C" void asr_unpack(const void *,void *,int,const void *);
+alignas(16) inline constexpr uint32_t nibble_mask[4]={0x0f0f0f0f,0x0f0f0f0f,0x0f0f0f0f,0x0f0f0f0f};
+inline bool vector_unpack=false;
 extern "C" void asr_dot64(const int8_t *,const int8_t *,int,int,int32_t *);
 extern "C" void asr_dot256(const int8_t *,const int8_t *,int,int,int32_t *);
 using AsrDot = decltype(&chibi_dot8_tile);
@@ -38,6 +41,11 @@ static inline void s3_full_rows(const int8_t *__restrict x,const uint8_t *__rest
     const auto dot = chibi_dot8_tile;
 #endif
     for (int o=0; o<16; o+=rows) {
+#ifdef ESP_PLATFORM
+        if (vector_unpack && words%4==0 && !(reinterpret_cast<uintptr_t>(src)&15))
+            asr_unpack(src,dst,words/4,nibble_mask);
+        else
+#endif
         #pragma GCC unroll 4
         for (int j=0; j<words; ++j) {
             const uint32_t word=src[j];
