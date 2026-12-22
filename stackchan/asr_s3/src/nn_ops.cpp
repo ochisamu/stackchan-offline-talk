@@ -28,6 +28,13 @@ HalfRotaryTable::HalfRotaryTable(int max_len, int dh, float base, int start)
     }
 }
 
+const HalfRotaryTable &k151_rotary() {
+    // Keep only model constants between turns. Two arrays of 20 KiB
+    // each use PSRAM with the K151 allocator's 16 KiB threshold.
+    static const HalfRotaryTable table(160,64,10000.0f);
+    return table;
+}
+
 IRAM_ATTR void layer_norm_vec(const float * __restrict src, float * __restrict dst, int C,
                               const float * __restrict w, const float * __restrict b, float eps) {
     const float inv_c = 1.0f / (float)C;

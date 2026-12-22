@@ -45,6 +45,8 @@ Recognizer::Recognizer(ModelBuffer &&model_buf, size_t staging_bytes, bool low_m
     chibi_asr::set_low_memory(low_memory);
     parse_model();
     init_fbank_tables();
+    // During live capture the ASR worker opens before endpoint detection.
+    if (cfg_.d == 64*cfg_.heads && cfg_.rope_base == 10000.f) (void)k151_rotary();
     if (!low_mem_ && full_staging_bytes_ > 0) {
         staging_ = static_cast<int8_t *>(alloc_internal_only(full_staging_bytes_));
         staging_bytes_ = staging_ ? full_staging_bytes_ : 0;
@@ -131,6 +133,8 @@ void Recognizer::parse_model() {
 
     parse_config(reinterpret_cast<const char *>(buf_.data + hdr->config_offset), hdr->config_size);
 
+    if (cfg_.subsample_channels != 128 || cfg_.n_mels != 80 || cfg_.d != 256 || cfg_.heads != 4)
+        throw std::runtime_error("unsupported K151 model shape");
     const auto *toc = reinterpret_cast<const TensorRecord *>(buf_.data + hdr->toc_offset);
     for (uint32_t i = 0; i < hdr->num_tensors; i++) {
         const auto &r = toc[i];
@@ -144,6 +148,9 @@ void Recognizer::parse_model() {
         tv.data = buf_.data + r.data_offset;
         tv.scale = r.scale_offset ? reinterpret_cast<const float *>(buf_.data + r.scale_offset) : nullptr;
 
+        if (r.dtype == DTYPE_Q4_PACKED &&
+            (r.cols_pad == 0 || r.cols_pad > 2432 || r.cols_pad % 32 || r.data_offset % 16))
+            throw std::runtime_error("unsupported K151 Q4 row shape");
         if (r.dtype == DTYPE_Q4_PACKED && std::string(r.name).find(".down.weight") != std::string::npos)
             tv.row_sum = tv.scale + 2*tv.rows_pad;
         tensors_.emplace(std::string(r.name), tv);
@@ -193,7 +200,7 @@ std::vector<float> Recognizer::debug_log_mel(const float *samples, int n_samples
     if (out_T) *out_T = T_mel;
     if (T_mel <= 0) return {};
     std::vector<float> mel((size_t)T_mel * cfg_.n_mels);
-    compute_log_mel(samples, n_samples, 0, cfg_, hann_win_.data(), mel_fb_.data(),
+    compute_log_mel(samples, n_samples, 0, cfg_, hann_win_.data(), mel_fb_,
                     tensor("fbank.mean").f32(), tensor("fbank.std").f32(), mel.data());
     return mel;
 }
@@ -204,7 +211,7 @@ std::vector<float> Recognizer::debug_encode(const float *samples, int n_samples,
     if (T_enc <= 0) return {};
     int T_mel = (n_samples - cfg_.window) / cfg_.hop + 1;
     AlignedBuf<float> mel((size_t)T_mel * cfg_.n_mels);
-    compute_log_mel(samples, n_samples, 0, cfg_, hann_win_.data(), mel_fb_.data(),
+    compute_log_mel(samples, n_samples, 0, cfg_, hann_win_.data(), mel_fb_,
                     tensor("fbank.mean").f32(), tensor("fbank.std").f32(), mel.data());
     std::vector<float> x((size_t)T_enc * cfg_.d);
     run_subsample_tiled(*this, mel.data(), T_mel, x.data());
@@ -247,7 +254,7 @@ Result Recognizer::recognize(const float *samples, int n_samples, Timings *timin
     int64_t t0 = now_us();
     const int T_mel = (total_n - cfg_.window) / cfg_.hop + 1;
     AlignedBuf<float> mel((size_t)T_mel * cfg_.n_mels);
-    compute_log_mel(samples, n_samples, pad_n, cfg_, hann_win_.data(), mel_fb_.data(),
+    compute_log_mel(samples, n_samples, pad_n, cfg_, hann_win_.data(), mel_fb_,
                     tensor("fbank.mean").f32(), tensor("fbank.std").f32(), mel.data());
     int64_t t1 = now_us();
     tm.fbank_ms = (t1 - t0) / 1000.0;

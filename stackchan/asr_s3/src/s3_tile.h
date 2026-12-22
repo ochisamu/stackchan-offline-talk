@@ -1,12 +1,13 @@
-// K151: translate the S3 row-packed Q4_1 blocks into 16 rows of up to 256
-// signed bytes, sharing each tile across frames. The raw nibbles are 0..15;
-// the caller applies the row minimum and scale after the integer reduction.
 #pragma once
 #include <algorithm>
 #include <cstring>
 #include <cstdint>
 #ifdef ESP_PLATFORM
 extern "C" void chibi_dot8_tile(const int8_t *,const int8_t *,int,int,int32_t *);
+extern "C" void asr_dot64(const int8_t *,const int8_t *,int,int,int32_t *);
+extern "C" void asr_dot256(const int8_t *,const int8_t *,int,int,int32_t *);
+using AsrDot = decltype(&chibi_dot8_tile);
+inline AsrDot s3_dot64 = chibi_dot8_tile, s3_dot256 = chibi_dot8_tile;
 #else
 static void chibi_dot8_tile(const int8_t *x,const int8_t *w,int k,int rows,int32_t *out) {
     for(int r=0;r<rows;++r) {
@@ -16,28 +17,45 @@ static void chibi_dot8_tile(const int8_t *x,const int8_t *w,int k,int rows,int32
     }
 }
 #endif
+// ASR6 has 256, 1024, 1152 and 2432 input columns. Fit at least two
+// complete weight rows in local SRAM, even for the widest projection.
+constexpr int s3_tile_bytes = 2 * 2432;
+template<int Width>
+static inline void s3_full_rows(const int8_t *__restrict x,const uint8_t *__restrict w,
+                                int stride,int frames,int32_t *__restrict out,int8_t *__restrict tile) {
+    if constexpr (Width != 0) stride=Width;
+    // Split along outputs, not the reduction axis. Each accumulator can
+    // stay in ACCX until all columns are consumed. At most 2432*128*15
+    // fits int32. Rows start on 16-byte boundaries in the S3 model.
+    const int rows = stride<=256 ? 16 : stride<=512 ? 8 : stride<=1152 ? 4 : 2;
+    using Word [[gnu::may_alias]] = uint32_t;
+    const Word *src = reinterpret_cast<const Word *>(w);
+    Word *dst = reinterpret_cast<Word *>(tile);
+    const int words = rows * stride / 8;
+#ifdef ESP_PLATFORM
+    const auto dot = stride == 256 ? s3_dot256 : chibi_dot8_tile;
+#else
+    const auto dot = chibi_dot8_tile;
+#endif
+    for (int o=0; o<16; o+=rows) {
+        #pragma GCC unroll 4
+        for (int j=0; j<words; ++j) {
+            const uint32_t word=src[j];
+            dst[2*j]=word & 0x0f0f0f0fu;
+            dst[2*j+1]=(word>>4) & 0x0f0f0f0fu;
+        }
+        src += words;
+        for (int t=0; t<frames; ++t)
+            dot(x+stride*t,tile,stride,rows,out+16*t+o);
+    }
+}
 static inline void s3_rows(const int8_t *x,const uint8_t *w,int stride,int frames,int32_t *out,int8_t *tile) {
-    for(int start=0;start<stride;start+=256) {
-        const int k=std::min(256,stride-start);
-        for(int o=0;o<16;o++) {
-            // The ASR6 TOC, strides, subtiles and scratch buffers are
-            // all at least word aligned. In the ESP-IDF build the
-            // former 4-byte copies each emitted a call on Xtensa.
-            using Word [[gnu::may_alias]] = uint32_t;
-            const auto *src=reinterpret_cast<const Word *>(w+(o*stride+start)/2);
-            auto *dst=reinterpret_cast<Word *>(tile+o*k);
-            #pragma GCC unroll 4
-            for(int j=0;j<k/8;++j) {
-                const uint32_t word=src[j];
-                dst[2*j]=word & 0x0f0f0f0fu;
-                dst[2*j+1]=(word>>4) & 0x0f0f0f0fu;
-            }
-        }
-        for(int t=0;t<frames;t++) {
-            alignas(16) int32_t tmp[16];
-            auto *dst=out+16*t;
-            chibi_dot8_tile(x+stride*t+start,tile,k,16,start?tmp:dst);
-            if(start) for(int i=0;i<16;i++) dst[i]+=tmp[i];
-        }
+    // Use fixed bounds for the hot projection shapes only.
+    switch (stride) {
+        case 256: return s3_full_rows<256>(x,w,stride,frames,out,tile);
+        case 1024: return s3_full_rows<1024>(x,w,stride,frames,out,tile);
+        case 1152: return s3_full_rows<1152>(x,w,stride,frames,out,tile);
+        case 2432: return s3_full_rows<2432>(x,w,stride,frames,out,tile);
+        default: return s3_full_rows<0>(x,w,stride,frames,out,tile);
     }
 }

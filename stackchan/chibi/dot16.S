@@ -375,6 +375,49 @@ chibi_dot8_tile:
     bnez a5,.L8row
     retw.n
 
+#ifdef K151_CHIBI_ASR
+// ASR-only specializations of chibi_dot8_tile. The 256-wide projection
+// has 16 signed vector MACs per row: four held, five pairs, two final.
+    .align 4
+    .global asr_dot256
+    .type asr_dot256,@function
+asr_dot256:
+    entry a1,16
+    movi.n a7,0
+    dotWide s8, 5
+
+// Each attention query fits entirely in q0..q3. The two weight loads
+// at the end of a non-final row start the next one.
+    .align 4
+    .global asr_dot64
+    .type asr_dot64,@function
+asr_dot64:
+    entry a1,16
+    movi.n a7,0
+    ee.vld.128.ip q0,a2,16
+    ee.vld.128.ip q1,a2,16
+    ee.vld.128.ip q2,a2,16
+    ee.vld.128.ip q3,a2,16
+    ee.vld.128.ip q4,a3,16
+    ee.vld.128.ip q5,a3,16
+    addi.n a5,a5,-1
+    loopnez a5,.Lasr64last
+        ee.zero.accx
+        ee.vmulas.s8.accx.ld.ip q4,a3,16,q0,q4
+        ee.vmulas.s8.accx.ld.ip q5,a3,16,q1,q5
+        ee.vmulas.s8.accx.ld.ip q4,a3,16,q2,q4
+        ee.vmulas.s8.accx.ld.ip q5,a3,16,q3,q5
+        finishDot s8
+.Lasr64last:
+    ee.zero.accx
+    ee.vmulas.s8.accx.ld.ip q4,a3,16,q0,q4
+    ee.vmulas.s8.accx.ld.ip q5,a3,16,q1,q5
+    ee.vmulas.s8.accx q2,q4
+    ee.vmulas.s8.accx q3,q5
+    finishDot s8
+    retw.n
+#endif
+
 // Accumulate one depthwise tap across 192 channels. The caller retains
 // the original tap order and supplies 16-byte aligned buffers.
     .align 4

@@ -11,11 +11,11 @@ namespace chibi_asr {
 namespace detail {
 
 void build_hann_window(int window, std::vector<float> &out);
-void build_mel_filters(const Config &cfg, std::vector<float> &out);  // [n_fft/2+1, n_mels]
+void build_mel_filters(const Config &cfg, MelFilters &out);
 
 // Compute normalized log-mel spectrogram: samples[n_samples] -> out[T_mel, n_mels]
 int compute_log_mel(const float *samples, int n_samples, int pad, const Config &cfg,
-                    const float *hann_win, const float *mel_fb,
+                    const float *hann_win, const MelFilters &mel_fb,
                     const float *mean, const float *std_dev,
                     float *out);
 

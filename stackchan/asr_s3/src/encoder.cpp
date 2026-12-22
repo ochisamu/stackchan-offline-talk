@@ -3,6 +3,7 @@
 // Chibi-ASR for M5Stack CoreP4X (ESP32-P4)
 // SPDX-License-Identifier: Apache-2.0
 #include "encoder.h"
+#include "repeated_edges.h"
 #include "s3_tile.h"
 #include <stdexcept>
 #ifdef ESP_PLATFORM
@@ -113,24 +114,26 @@ void masked_attention(float *qkv, int T, int d, int heads, int chunk, int left, 
 // Self-attention with Half-split RoPE, optional chunk/left mask, and S3 int8 SDPA
 void conformer_self_attention(const Recognizer &rec, const std::string &pref,
                               const float *x, float *out_add, int T,
-                              int chunk, int left, const HalfRotaryTable &rot) {
+                              int chunk, int left, const HalfRotaryTable &rot,
+                              const RepeatedEdges &edges) {
     const auto &cfg = rec.config();
     const int d = cfg.d;
     const int heads = cfg.heads;
     const int dh = d / heads;  // 64
     const float inv_sqrt_d = 1.0f / std::sqrt((float)dh);
 
-    AlignedBuf<int8_t> ln_q((size_t)T * d);
-    AlignedBuf<float>  ln_s((size_t)T);
-    layer_norm_quant_sym(x, T, d, rec.tensor(pref + ".norm.weight").f32(),
+    AlignedBuf<int8_t> ln_q((size_t)edges.size() * d);
+    AlignedBuf<float>  ln_s(edges.size());
+    layer_norm_quant_sym(x + (size_t)edges.first*d, edges.size(), d, rec.tensor(pref + ".norm.weight").f32(),
                          rec.tensor(pref + ".norm.bias").f32(), cfg.norm_eps,
                          ln_q.data(), ln_s.data());
 
     AlignedBuf<float> qkv((size_t)T * 3 * d);
-    matmul_packed(ln_q.data(), ln_s.data(), nullptr, T,
+    matmul_packed(ln_q.data(), ln_s.data(), nullptr, edges.size(),
                   rec.tensor(pref + ".qkv.weight"), rec.tensor(pref + ".qkv.bias").f32(),
-                  qkv.data(), 3 * d, rec.staging(), rec.staging_bytes());
+                  qkv.data() + (size_t)edges.first*3*d, 3 * d, rec.staging(), rec.staging_bytes());
 
+    edges.restore(qkv.data(), 3*d);
     AlignedBuf<float> ctx((size_t)T * d);
     if (chunk > 0) {
         masked_attention(qkv.data(), T, d, heads, chunk, left, rot, ctx.data());
@@ -147,6 +150,11 @@ void conformer_self_attention(const Recognizer &rec, const std::string &pref,
     const int stride = (T + 31) & ~31;
     const size_t kv_bytes = (size_t)(T + stride) * dh;
     AlignedBuf<int8_t> kv0(kv_bytes, true), kv1(kv_bytes, true);
+#ifdef ESP_PLATFORM
+    const auto score_dot = s3_dot64;
+#else
+    const auto score_dot = chibi_dot8_tile;
+#endif
     auto run_heads = [&](int h0, int h1, int8_t *keys) {
         const float *etab = exp_neg_lut().tab;
         int8_t *values = keys + T * dh;
@@ -170,7 +178,7 @@ void conformer_self_attention(const Recognizer &rec, const std::string &pref,
             }
             for (int t = 0; t < T; ++t) {
                 const float qs = rotate(head+t*3*d,t,input) * inv_sqrt_d;
-                chibi_dot8_tile(input,keys,dh,T,dots);
+                score_dot(input,keys,dh,T,dots);
                 float mx = -1e30f;
                 for (int k=0; k<T; ++k) {
                     float sc = (float)dots[k] * (qs * ks[k]);
@@ -344,7 +352,10 @@ void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, in
     const auto &cfg = rec.config();
     const int d = cfg.d;
     const int dh = d / cfg.heads;
-    HalfRotaryTable rot(T, dh, cfg.rope_base);
+    const bool cached = dh == 64 && cfg.rope_base == 10000.f && T <= k151_rotary().len;
+    HalfRotaryTable extended;
+    if (!cached) extended = HalfRotaryTable(T, dh, cfg.rope_base);
+    const HalfRotaryTable &rot = cached ? k151_rotary() : extended;
 
     for (int l = 0; l < cfg.encoder_layers; l++) {
 #ifdef ESP_PLATFORM
@@ -352,8 +363,13 @@ void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, in
 #endif
         rec.check_cancel();
         const std::string p = "blocks." + std::to_string(l);
-        conformer_ff(rec, p + ".ff1", x, x, T, 0.5f);
-        conformer_self_attention(rec, p + ".attn", x, x, T, chunk, left, rot);
+        // The first FF and QKV projection depend only on the current row.
+        // After RoPE, equal padding rows need distinct attention contexts.
+        const auto edges = l == 0 ? RepeatedEdges(T,x,d,d) : RepeatedEdges(T);
+        float *active = x + (size_t)edges.first*d;
+        conformer_ff(rec, p + ".ff1", active, active, edges.size(), 0.5f);
+        edges.restore(x,d);
+        conformer_self_attention(rec, p + ".attn", x, x, T, chunk, left, rot, edges);
         conformer_conv(rec, p + ".conv", x, x, T, nullptr, nullptr);
         conformer_ff(rec, p + ".ff2", x, x, T, 0.5f);
     }

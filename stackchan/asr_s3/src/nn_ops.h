@@ -65,6 +65,9 @@ struct HalfRotaryTable {
     HalfRotaryTable(int max_len, int dh, float base, int start = 0);
 };
 
+// The supported K151 network has 64 channels per head, base 10000.
+const HalfRotaryTable &k151_rotary();
+
 IRAM_ATTR inline void apply_half_rope(float * __restrict v, int half,
                                       const float * __restrict cs, const float * __restrict sn) {
     for (int i = 0; i < half; i++) {

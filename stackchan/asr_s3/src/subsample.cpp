@@ -3,6 +3,7 @@
 // Chibi-ASR for M5Stack CoreP4X (ESP32-P4)
 // SPDX-License-Identifier: Apache-2.0
 #include "encoder.h"
+#include "repeated_edges.h"
 #ifdef ESP_PLATFORM
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -37,15 +38,8 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
     // Two 3x3, stride-2 convolutions see precisely 7 consecutive mel rows.
     // Padding often gives identical edge windows. Reuse one output only
     // after a byte comparison, preserving every encoder frame and position.
-    auto same_window = [&](int a, int b) {
-        return !std::memcmp(mel + (size_t)a * 4 * n_mels, mel + (size_t)b * 4 * n_mels,
-                            7 * n_mels * sizeof(float));
-    };
-    int first = 0, end = T_enc;
-    while (first+1 < end && same_window(first+1, 0)) ++first;
-    while (end > first+1 && same_window(end-2, T_enc-1)) --end;
-    const bool reuse_first = end > first+1 && same_window(end-1, first);
-    if (reuse_first) --end;
+    const RepeatedEdges edges(T_enc, mel, 4*n_mels, 7*n_mels);
+    const int first = edges.first, end = edges.end;
 
     // Leave room in PSRAM for captured PCM and the resident dialogue model.
     constexpr int TILE_E = 8;
@@ -54,6 +48,13 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
     AlignedBuf<int8_t> im2col_q((size_t)TILE_E * f2 * (9 * ch));
     AlignedBuf<float>  im2col_s((size_t)TILE_E * f2);
     AlignedBuf<float>  c2_buf((size_t)TILE_E * f2 * ch);
+
+    float *c1_rows[2*TILE_E+1];
+    for (int i=0; i<max_c1_t; ++i) c1_rows[i] = c1_buf.data() + (size_t)i*f1*ch;
+    const int width = f2*ch;
+    AlignedBuf<int8_t> projection_q((size_t)(2*TILE_E)*width);
+    float projection_s[2*TILE_E];
+    int pending=0;
 
     for (int e0 = first; e0 < end; e0 += TILE_E) {
         rec.check_cancel();
@@ -65,8 +66,13 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
         const int c1_tc = 2 * ec + 1;  // exact frames needed for conv2 [e0..e0+ec)
 
         // 1. Conv1 (1 -> 128, 3x3 stride 2) + GELU -> c1_buf[c1_tc, f1, 128]
-        parallel_for_chunks(c1_tc, balanced_chunk(c1_tc, 4), [&](int a, int b) {
-            for (int ti = a; ti < b; ti++) {
+        // Neighboring tiles overlap by exactly one conv1 row. Retain
+        // it by swapping row pointers, without copying 39*128 floats.
+        const int skip = e0 == first ? 0 : 1;
+        if (skip) std::swap(c1_rows[0],c1_rows[2*TILE_E]);
+        const int fresh = c1_tc - skip;
+        parallel_for_chunks(fresh, balanced_chunk(fresh, 4), [&](int a, int b) {
+            for (int ti = a+skip; ti < b+skip; ti++) {
                 const int m0 = (c1_t0 + ti) * 2;
                 const float *r0 = mel + (size_t)(m0 + 0) * n_mels;
                 const float *r1 = mel + (size_t)(m0 + 1) * n_mels;
@@ -76,7 +82,7 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
                     const float p0 = r0[mf], p1 = r0[mf + 1], p2 = r0[mf + 2];
                     const float p3 = r1[mf], p4 = r1[mf + 1], p5 = r1[mf + 2];
                     const float p6 = r2[mf], p7 = r2[mf + 1], p8 = r2[mf + 2];
-                    float *dst = c1_buf.data() + ((size_t)ti * f1 + fi) * ch;
+                    float *dst = c1_rows[ti] + fi*ch;
                     for (int oc = 0; oc < ch; oc++) {
                         const float *w = c1_w + oc * 9;
                         float v = c1_b[oc]
@@ -98,7 +104,7 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
                 for (int fi = 0; fi < f2; fi++) {
                     float *p = patch;
                     for (int dy = 0; dy < 3; dy++) {
-                        const float *c1_row = c1_buf.data() + ((size_t)(ei * 2 + dy) * f1 + fi * 2) * ch;
+                        const float *c1_row = c1_rows[ei*2+dy] + fi*2*ch;
                         std::memcpy(p, c1_row, (size_t)(3 * ch) * sizeof(float));
                         p += 3 * ch;
                     }
@@ -111,19 +117,27 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
         // 3. Conv2 GEMM -> c2_buf[ec, f2, 128] + GELU
         matmul_packed(im2col_q.data(), im2col_s.data(), nullptr, rows_c2,
                       c2_w, c2_b, c2_buf.data(), ch, rec.staging(), rec.staging_bytes());
-        const size_t n_c2 = (size_t)rows_c2 * ch;
-        for (size_t i = 0; i < n_c2; i++) c2_buf[i] = glut(c2_buf[i]);
-
-        // 4. Out projection [ec, f2*ch=2432] -> out[e0..e0+ec, 256] (weight already transposed to f-major!)
-        linear_quant(c2_buf.data(), ec, out_w, out_b, out + (size_t)e0 * d,
-                     rec.staging(), rec.staging_bytes(), false, false, 1.0f);
+        // Keep GELU results in the worker's local RAM through quantization.
+        // Two compact tiles share one pass over the large output projection.
+        parallel_for_chunks(ec,balanced_chunk(ec,4),[&](int a,int b) {
+            alignas(16) float row[19*128];
+            for (int i=a; i<b; ++i) {
+                const float *src = c2_buf.data() + (size_t)i*width;
+                for (int j=0; j<width; ++j) row[j]=glut(src[j]);
+                projection_s[pending+i] = quantize_row_s8(row,width,width,
+                    projection_q.data()+(size_t)(pending+i)*width);
+            }
+        });
+        pending += ec;
+        if (pending == 2*TILE_E || e0+ec == end) {
+            matmul_packed(projection_q.data(),projection_s,nullptr,pending,
+                          out_w,out_b,out+(size_t)(e0+ec-pending)*d,d,
+                          rec.staging(),rec.staging_bytes());
+            pending=0;
+        }
     }
 
-    for (int i = 0; i < first; ++i)
-        std::memcpy(out + (size_t)i*d, out + (size_t)first*d, d*sizeof(float));
-    const int tail = reuse_first ? first : end-1;
-    for (int i = end; i < T_enc; ++i)
-        std::memcpy(out + (size_t)i*d, out + (size_t)tail*d, d*sizeof(float));
+    edges.restore(out, d);
     return T_enc;
 }
 

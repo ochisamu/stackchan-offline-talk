@@ -89,10 +89,12 @@ void build_hann_window(int window, std::vector<float> &out) {
     }
 }
 
-void build_mel_filters(const Config &cfg, std::vector<float> &out) {
+void build_mel_filters(const Config &cfg, MelFilters &out) {
     const int n_bins = cfg.n_fft / 2 + 1;
     const int n_mels = cfg.n_mels;
-    out.assign((size_t)n_bins * n_mels, 0.0f);
+    out.bands.resize(n_mels);
+    out.coefficients.clear();
+    out.coefficients.reserve(2*n_bins);
 
     auto hz_to_mel = [](double f) { return 2595.0 * std::log10(1.0 + f / 700.0); };
     auto mel_to_hz = [](double m) { return 700.0 * (std::pow(10.0, m / 2595.0) - 1.0); };
@@ -104,41 +106,36 @@ void build_mel_filters(const Config &cfg, std::vector<float> &out) {
         pts[i] = mel_to_hz(m_min + (m_max - m_min) * (double)i / (double)(n_mels + 1));
     }
 
-    // Store as [n_mels, n_bins] for contiguous dot product per mel bin
-    // Wait: let's store [n_mels, n_bins] + sparse [lo_bin, hi_bin] would be even faster,
-    // here [n_mels, n_bins] is only 80*257*4 = 82 KB!
-    for (int m = 0; m < n_mels; m++) {
-        double lo = pts[m], mid = pts[m + 1], hi = pts[m + 2];
-        float *row = out.data() + (size_t)m * n_bins;
-        for (int k = 0; k < n_bins; k++) {
-            double f = ((double)cfg.sample_rate * 0.5) * (double)k / (double)(n_bins - 1);
-            double w = std::min((f - lo) / (mid - lo), (hi - f) / (hi - mid));
-            row[k] = (float)std::max(0.0, w);
+    // A frequency bin contributes to at most two triangular filters.
+    // Keep the original double-precision coefficient formula and bin order.
+    std::vector<double> freq(n_bins);
+    for (int k=0; k<n_bins; ++k)
+        freq[k]=((double)cfg.sample_rate*0.5)*(double)k/(double)(n_bins-1);
+    int first=0;
+    for (int m=0; m<n_mels; ++m) {
+        const double lo=pts[m], mid=pts[m+1], hi=pts[m+2];
+        while (first<n_bins && freq[first]<=lo) ++first;
+        auto &band=out.bands[m];
+        band={first, int(out.coefficients.size()), 0};
+        for (int k=first; k<n_bins && freq[k]<hi; ++k) {
+            const double f=freq[k];
+            out.coefficients.push_back((float)std::min((f-lo)/(mid-lo),(hi-f)/(hi-mid)));
+            ++band.count;
         }
     }
 }
 
 int compute_log_mel(const float *samples, int n_samples, int pad, const Config &cfg,
-                    const float *hann_win, const float *mel_fb,
+                    const float *hann_win, const MelFilters &mel_fb,
                     const float *mean, const float *std_dev,
                     float *out) {
     const int padded = n_samples + 2 * pad;
     if (padded < cfg.window) return 0;
     const int T = (padded - cfg.window) / cfg.hop + 1;
-    const int n_bins = cfg.n_fft / 2 + 1;
     const int n_mels = cfg.n_mels;
     const float log_floor = cfg.log_floor;
-
-    // Precompute sparse non-zero range per mel filter (huge speedup: ~10 bins instead of 257!)
-    int bin_lo[128], bin_hi[128];
     float inv_std[128];
     for (int m = 0; m < n_mels; m++) {
-        const float *fb = mel_fb + (size_t)m * n_bins;
-        int lo = 0, hi = n_bins - 1;
-        while (lo < n_bins && fb[lo] == 0.0f) lo++;
-        while (hi > lo && fb[hi] == 0.0f) hi--;
-        bin_lo[m] = lo;
-        bin_hi[m] = hi;
         inv_std[m] = 1.0f / std_dev[m];
     }
 
@@ -164,10 +161,10 @@ int compute_log_mel(const float *samples, int n_samples, int pad, const Config &
             std::fill(windowed + last, windowed + cfg.window, 0.f);
             rfft512_power(windowed, cfg.window, power);
             for (int m = 0; m < n_mels; m++) {
-                const float *fb = mel_fb + (size_t)m * n_bins;
+                const auto &band = mel_fb.bands[m];
+                const float *fb = mel_fb.coefficients.data()+band.offset;
                 float acc = 0.0f;
-                int lo = bin_lo[m], hi = bin_hi[m];
-                for (int k = lo; k <= hi; k++) acc += power[k] * fb[k];
+                for (int k=0; k<band.count; ++k) acc += power[band.first+k]*fb[k];
                 dst[m] = (fast_logf(acc + log_floor) - mean[m]) * inv_std[m];
             }
         }

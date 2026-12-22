@@ -263,7 +263,7 @@ void matmul_q4_row_packed(const int8_t *x_q, const float *x_scale, const float *
     const float *xm_eff = xm_eff_buf.data();
 
     auto project = [&](const int8_t *xq_src, int t0, int cnt, int b0, int b1, int) {
-        alignas(16) int8_t w_s8[4096];
+        alignas(16) int8_t w_s8[s3_tile_bytes];
         alignas(16) int32_t acc_mf[max_batch * 16];
         for (int bi = b0; bi < b1; bi++) {
             const int o0 = bi * 16;
@@ -356,7 +356,7 @@ void matmul_q4_row_fused_act_quant(const int8_t *x_q, const float *x_scale, cons
         }
         float lo[2][max_batch], hi[2][max_batch];
         auto project = [&](const int8_t *src, int at, int cnt, int b0, int b1, int side) {
-            alignas(16) int8_t tile[4096];
+            alignas(16) int8_t tile[s3_tile_bytes];
             alignas(16) int32_t acc[max_batch * 16];
             std::fill_n(lo[side],cnt,1e30f);
             std::fill_n(hi[side],cnt,-1e30f);

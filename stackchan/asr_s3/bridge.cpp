@@ -1,6 +1,8 @@
 // K151 experimental adapter. The only input path is local 16 kHz mono PCM.
 #include "ralomi_bridge.h"
 #include "reading.h"
+#include "src/s3_tile.h"
+#include <climits>
 #include "chibi_asr/chibi_asr.h"
 #include "chibi_asr/kernels.h"
 #include "esp_rom_crc.h"
@@ -17,6 +19,52 @@ using namespace chibi_asr;
 std::unique_ptr<Recognizer> active;
 const uint8_t *payload;
 constexpr size_t bytes = 5518544;
+// Run once, before starting either ASR worker. Only adopt a fixed-width
+// kernel after checking signed arithmetic and timing it on this chip.
+static void selectDot(int width, AsrDot candidate, AsrDot &selected) {
+    alignas(16) int8_t input[256], weights[4096];
+    alignas(16) int32_t expected[64], actual[65];
+    const int rows = sizeof(weights) / width;
+    uint32_t seed = 0x4621u;
+    auto sample = [&]() {
+        seed = 1664525u*seed + 1013904223u;
+        return int8_t(int(seed>>24)-128);
+    };
+    for (int i=0; i<width; ++i) input[i]=sample();
+    for (int r=0; r<rows; ++r) {
+        int sum=0;
+        for (int i=0; i<width; ++i) {
+            int8_t w=sample();
+            weights[r*width+i]=w;
+            sum+=input[i]*w;
+        }
+        expected[r]=sum;
+    }
+    bool ok=true;
+    for (int n : {1,rows-1,rows}) {
+        std::fill_n(actual,rows+1,0x12345678);
+        candidate(input,weights,width,n,actual);
+        if (actual[n]!=0x12345678 || std::memcmp(actual,expected,n*sizeof(int32_t))) ok=false;
+    }
+    auto measure = [&](AsrDot fn) {
+        const auto start = esp_timer_get_time();
+        for (int i=0; i<32; ++i) fn(input,weights,width,rows,actual);
+        return int(esp_timer_get_time()-start);
+    };
+    int old_us=INT_MAX, new_us=INT_MAX;
+    if (ok) {
+        for (int i=0; i<3; ++i) {
+            old_us=std::min(old_us,measure(chibi_dot8_tile));
+            new_us=std::min(new_us,measure(candidate));
+        }
+        if (new_us<old_us) selected=candidate;
+    }
+    char line[128];
+    std::snprintf(line,sizeof line,"ASR6_DOT: k=%d exact=%d ref_us=%d fixed_us=%d enabled=%d\n",
+                  width,int(ok),ok?old_us:-1,ok?new_us:-1,int(selected==candidate));
+    usb_serial_jtag_write_bytes(line,std::strlen(line),0);
+}
+
 bool mapModel() {
     static spi_flash_mmap_handle_t handle;
     if (payload) return true;
@@ -31,6 +79,8 @@ bool mapModel() {
         spi_flash_munmap(handle);
         return false;
     }
+    selectDot(64,asr_dot64,s3_dot64);
+    selectDot(256,asr_dot256,s3_dot256);
     payload = p;
     return true;
 }

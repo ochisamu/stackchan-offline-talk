@@ -1,5 +1,6 @@
 // Independent oracle for the S3 row layout. Run on a little-endian host.
 #include "src/s3_tile.h"
+#include "src/repeated_edges.h"
 #include "reading.h"
 #include "../main/asr_edges.hpp"
 #include <cassert>
@@ -8,7 +9,7 @@
 
 int main() {
     std::mt19937 rng(531);
-    alignas(16) int8_t x[80*2432],w[16*2432],tile[4096];
+    alignas(16) int8_t x[80*2432],w[16*2432],tile[s3_tile_bytes];
     alignas(16) uint8_t packed[16*2432/2]{};
     int32_t out[80*16];
     int checked=0;
@@ -28,6 +29,21 @@ int main() {
                 assert(ref==out[16*t+c]);
                 checked++;
             }
+        }
+    }
+    // Exhaustively cover equal, unequal and overlapping runs of edge rows.
+    for (int n=1; n<=10; ++n) {
+        for (int mask=0; mask<(1<<n); ++mask) {
+            float data[10]{}, copy[20]{};
+            for (int i=0; i<n; ++i) data[i]=float((mask>>i)&1);
+            const chibi_asr::detail::RepeatedEdges span(n,data,1,1);
+            assert(span.size()>=1 && span.end<=n);
+            for (int i=span.first; i<span.end; ++i) {
+                copy[2*i]=data[i]+3; copy[2*i+1]=data[i]+7;
+            }
+            span.restore(copy,2);
+            for (int i=0; i<n; ++i)
+                assert(copy[2*i]==data[i]+3 && copy[2*i+1]==data[i]+7);
         }
     }
     float audio[60*320]{};

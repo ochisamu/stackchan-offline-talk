@@ -136,6 +136,14 @@ struct StreamStateDeleter {
 };
 using StreamPtr = std::unique_ptr<StreamState, StreamStateDeleter>;
 
+namespace detail {
+struct MelFilters {
+    struct Band { int first, offset, count; };
+    std::vector<Band> bands;
+    std::vector<float> coefficients;
+};
+}
+
 class Recognizer {
 public:
     explicit Recognizer(ModelBuffer &&model_buf, size_t staging_bytes = 64 * 1024, bool low_memory = false);
@@ -197,7 +205,7 @@ private:
 
     // Fbank 前計算テーブル
     std::vector<float> hann_win_;
-    std::vector<float> mel_fb_;  // [257, 80]
+    detail::MelFilters mel_fb_;
 
     void parse_model();
     void parse_config(const char *data, size_t len);
