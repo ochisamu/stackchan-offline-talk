@@ -111,10 +111,10 @@ void linear_f32(const float *x, int T, const TensorView &w, const float *bias, f
                 int8_t * /*staging*/, size_t /*staging_bytes*/) {
     const int N = w.rows, K = w.cols;
     const float *wf = w.f32();
-    parallel_for_chunks(T, balanced_chunk(T, 8), [&](int t0, int t1) {
+    parallel_for_chunks(T, balanced_chunk(T, 13), [&](int t0, int t1) {
         // Stream the 87 x 256 kana head once per group of frames.
         // Keep the four accumulators and their addition order unchanged.
-        alignas(16) float input[8*256];
+        alignas(16) float input[13*256];
         const float *rows = x + (size_t)t0*K;
         if (K <= 256) {
             std::memcpy(input, rows, (size_t)(t1-t0)*K*sizeof(float));

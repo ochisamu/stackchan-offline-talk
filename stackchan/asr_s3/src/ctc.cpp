@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 
 namespace chibi_asr::detail {
 namespace {
@@ -34,6 +36,35 @@ bool known_triple(int a, int b, int tok) {
                               uint16_t((b << 8) | tok));
 }
 
+#include "keywords.inc"
+
+// Each classifier sees all four quarters of the utterance. Use a single
+// 256-float row on the stack, shared across time bins. The decoder still
+// decides the first kana and handles all low-confidence or longer phrases.
+template<size_t N, size_t K>
+bool matches(const Path &best, const uint8_t (&tokens)[N], const int8_t (&weights)[K],
+             float scale, float threshold, const float *enc, int frames) {
+    static_assert(K == 4*256);
+    if (!best.length || best.ids[0] != tokens[0] || best.length > N+1) return false;
+    // Do not turn a longer, already recognized phrase into its prefix.
+    if (best.length >= N && !std::memcmp(best.ids, tokens, N)) return false;
+    float dot = 0.f, norm = 0.f;
+    alignas(16) float row[256];
+    for (int bin=0; bin<4; ++bin) {
+        int begin = (frames*bin+3)/4, end = (frames*(bin+1)+3)/4;
+        std::memcpy(row, enc+256*begin, sizeof(row));
+        for (int t=begin+1; t<end; ++t)
+            for (int i=0; i<256; ++i) row[i] += enc[256*t+i];
+        const float inv = 1.f/(end-begin);
+        for (int i=0; i<256; ++i) {
+            float v = row[i]*inv;
+            norm += v*v;
+            dot += v*weights[256*bin+i];
+        }
+    }
+    return norm > 0.f && dot*scale > threshold*std::sqrt(norm);
+}
+
 bool is_extension(const Path &base, const Path &next, int tok) {
     return next.length == base.length+1 && next.ids[base.length] == tok &&
            !std::memcmp(base.ids,next.ids,base.length);
@@ -46,6 +77,14 @@ std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T
     if (V!=87 || T<=0 || T>max_frames) return {};
     AlignedBuf<float> logits((size_t)T*V);
     linear_f32(enc_out,T,hw,rec.tensor("head.bias").f32(),logits.data(),rec.staging(),rec.staging_bytes());
+#if defined(ASR6_TRAIN_TRACE) && !defined(ESP_PLATFORM)
+    // Optional host export for tools/train_asr6_keywords.py.
+    static FILE *trace=std::fopen("asr6-traces.bin","wb");
+    if (!trace || std::fwrite(&T,sizeof(T),1,trace)!=1 ||
+        std::fwrite(logits.data(),sizeof(float),T*V,trace)!=size_t(T*V) ||
+        std::fwrite(enc_out,sizeof(float),T*256,trace)!=size_t(T*256)) std::abort();
+#endif
+    int first=T, end=0;
     Path paths[2][beam]{};
     int active=1, bank=0;
     paths[0][0].blank=1.f;
@@ -54,12 +93,25 @@ std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T
         row[0]-=.25f;
         int top[choices]{};
         for (int k=1;k<V;k++) {
+            if (top[choices-1] && row[k]<=row[top[choices-1]]) continue;
             int j=choices;
             while(j && (!top[j-1] || row[k]>row[top[j-1]])) {
                 if(j<choices) top[j]=top[j-1];
                 --j;
             }
             if(j<choices) top[j]=k;
+        }
+        if (short_clip) {
+            // Find the first and last acoustic frames near a kana peak.
+            // Blank was lowered by 0.25 above. Ignore both punctuation IDs.
+            for (int j=0; j<choices; ++j) {
+                if (!is_kana(top[j])) continue;
+                if (row[top[j]] >= row[0]-5.f) {
+                    first=std::min(first,t);
+                    end=t+1;
+                }
+                break;
+            }
         }
         const float high=std::max(row[0],row[top[0]]);
         const auto prob=[&](int k){ return expf((row[k]-high)*(1.f/1.9f)); };
@@ -121,6 +173,14 @@ std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T
         bank=1-bank;
     }
     auto &best=paths[bank][0];
+    const int span=end-first;
+    if (span>=6 && span<=32 && rec.config().d==256) {
+        const float *speech=enc_out+first*256;
+        if (matches(best,morning_tokens,morning_weights,morning_scale,0.38f,speech,span))
+            return {std::begin(morning_tokens),std::end(morning_tokens)};
+        if (matches(best,name_tokens,name_weights,name_scale,0.48f,speech,span))
+            return {std::begin(name_tokens),std::end(name_tokens)};
+    }
     return std::vector<int>(best.ids,best.ids+best.length);
 }
 } // namespace chibi_asr::detail
