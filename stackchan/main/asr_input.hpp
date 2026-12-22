@@ -27,6 +27,11 @@ struct AsrFrame {
 
 // Mix the two CoreS3 microphones before applying one gain to the whole turn.
 // Fall back to the stronger channel if destructive interference cancels the mix.
+// Match the separately rounded products in the ASR6 host reference.
+// Fusing the DC blocker into madd.s can change later quantization bins.
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
 inline void conditionForAsr(const int16_t *stereo, int count, float *audio, const AsrFrame *frames = nullptr) {
     // The mic samples are integers. Sum L, R and L+R exactly and apply
     // the mixer's 1/2 gain after reduction, avoiding software FP64 per sample.
