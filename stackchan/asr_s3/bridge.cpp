@@ -1,6 +1,7 @@
 // K151 experimental adapter. The only input path is local 16 kHz mono PCM.
 #include "ralomi_bridge.h"
 #include "reading.h"
+#include "asr6_preview.h"
 #include "src/s3_tile.h"
 #include <climits>
 #include "chibi_asr/chibi_asr.h"
@@ -110,6 +111,19 @@ bool ralomi_open() {
         return true;
     } catch (...) { return false; }
 }
+void asr6_preview(const float *pcm, int samples, bool (*keep)(void *), void *ctx) {
+    if (!active || !pcm || samples<=0 || !keep || !keep(ctx)) return;
+    // Leave room for the recording and the unmodified final pass.
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<1536*1024) return;
+    active->continue_decode=keep;
+    active->decode_context=ctx;
+    try { active->preview(pcm,samples); }
+    catch (const Cancelled &) { /* Final audio is ready. Keep completed tiles. */ }
+    catch (...) { active->discard_preview(); }
+    active->continue_decode=nullptr;
+    active->decode_context=nullptr;
+}
+
 void ralomi_close() { active.reset(); }
 bool ralomi_decode_open(const float *pcm, int samples, char *out, size_t cap,
                         bool (*keep)(void *), void *ctx) {
@@ -120,15 +134,23 @@ bool ralomi_decode_open(const float *pcm, int samples, char *out, size_t cap,
         Timings t;
         active->continue_decode=keep;
         active->decode_context=ctx;
+        // Release speculative buffers first if a long turn has consumed the
+        // memory needed for the full mel matrix and the subsampling scratch.
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<1280*1024)
+            active->discard_preview();
         mem_reset_peak();
         auto start = esp_timer_get_time();
         auto result = active->recognize(pcm, samples, &t);
         const int64_t elapsed = esp_timer_get_time() - start;
-        char metric[200];
+        const int64_t total=elapsed+int64_t(t.preview_ms*1000.0+.5);
+        char metric[220];
+        std::snprintf(metric,sizeof metric,"STREAM: hits=%d rows=%d preview_ms=%.0f final_ms=%lld final_rtf=%.3f\n",
+                      t.reused_rows,t.preview_rows,t.preview_ms,elapsed/1000,double(elapsed)*.016/samples);
+        usb_serial_jtag_write_bytes(metric,std::strlen(metric),0);
         std::snprintf(metric,sizeof metric,
             "ASR6: mel=%.0f sub=%.0f enc=%.0f ctc=%.0f total_ms=%lld input_ms=%d rtf=%.3f min_psram=%u min_internal=%u\n",
-            t.fbank_ms,t.subsample_ms,t.encoder_ms,t.ctc_ms,elapsed/1000,samples/16,
-            double(elapsed)*.016/samples,(unsigned)mem_min_free_psram(),(unsigned)mem_min_free_internal());
+            t.fbank_ms,t.subsample_ms,t.encoder_ms,t.ctc_ms,total/1000,samples/16,
+            double(total)*.016/samples,(unsigned)mem_min_free_psram(),(unsigned)mem_min_free_internal());
         usb_serial_jtag_write_bytes(metric,std::strlen(metric),0);
         if(keep && !keep(ctx)) return false;
         return to_hiragana(result.kana,out,cap);

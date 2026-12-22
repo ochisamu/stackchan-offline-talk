@@ -91,6 +91,8 @@ struct Candidate {
 };
 
 struct Timings {
+    int preview_rows = 0, reused_rows = 0;
+    double preview_ms = 0.0;
     double fbank_ms = 0.0;
     double subsample_ms = 0.0;
     double encoder_ms = 0.0;
@@ -99,7 +101,7 @@ struct Timings {
     double rescore_ms = 0.0;
 
     double total_ms() const {
-        return fbank_ms + subsample_ms + encoder_ms + ctc_ms + decoder_ms + rescore_ms;
+        return preview_ms + fbank_ms + subsample_ms + encoder_ms + ctc_ms + decoder_ms + rescore_ms;
     }
 };
 
@@ -137,6 +139,7 @@ struct StreamStateDeleter {
 using StreamPtr = std::unique_ptr<StreamState, StreamStateDeleter>;
 
 namespace detail {
+struct ConvCache;
 struct MelFilters {
     struct Band { int first, offset, count; };
     std::vector<Band> bands;
@@ -160,6 +163,9 @@ public:
     bool is_low_memory() const { return low_mem_; }
 
     int encoder_frames(int n_samples) const;
+    // Feed successive prefixes on the same task as recognize().
+    void preview(const float *samples, int n_samples);
+    void discard_preview();
     std::string decode_kana(const std::vector<int> &tokens) const;
     std::string decode_text(const std::vector<int> &tokens) const;
 
@@ -194,6 +200,7 @@ public:
 
 private:
     const std::atomic<bool> *keep_going_ = nullptr;
+    std::unique_ptr<detail::ConvCache> preview_;
     ModelBuffer buf_;
     Config cfg_;
     std::unordered_map<std::string, TensorView> tensors_;

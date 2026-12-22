@@ -16,7 +16,7 @@ extern "C" void asr_conv1(const float *,const float *,const float *,float *);
 namespace chibi_asr {
 namespace detail {
 
-int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, float *out) {
+int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, float *out, ConvCache *cache) {
     const auto &cfg = rec.config();
     const int t1 = (T_mel >= 3) ? ((T_mel - 3) / 2 + 1) : 0;
     const int T_enc = (t1 >= 3) ? ((t1 - 3) / 2 + 1) : 0;
@@ -51,8 +51,26 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
     // Two 3x3, stride-2 convolutions see precisely 7 consecutive mel rows.
     // Padding often gives identical edge windows. Reuse one output only
     // after a byte comparison, preserving every encoder frame and position.
-    const RepeatedEdges edges(T_enc, mel, 4*n_mels, 7*n_mels);
-    const int first = edges.first, end = edges.end;
+    const bool preparing = !out;
+    // A continued preview initializes only the newly available mel windows.
+    const auto edges=preparing && cache && cache->next>=0 ? RepeatedEdges(T_enc)
+                    : RepeatedEdges(T_enc,mel,4*n_mels,7*n_mels);
+    int first=edges.first, end=edges.end;
+    if (c2_w.dtype!=DTYPE_Q4_PACKED || c2_w.group_size!=ConvCache::width ||
+        c2_w.cols_pad!=ConvCache::width || c2_w.rows_pad!=ConvCache::channels) cache=nullptr;
+    if (preparing) {
+        if (!cache) return 0;
+        if (cache->start<0) cache->next=cache->start=first;
+        first=cache->next;
+        end=std::min(end,cache->start+ConvCache::frames);
+        if (first>=end) return 0;
+    }
+    alignas(16) float ws[128],wm[128],bp[128];
+    if (cache && !preparing) {
+        std::memcpy(ws,c2_w.scale,sizeof(ws));
+        std::memcpy(wm,c2_w.scale+c2_w.rows_pad,sizeof(wm));
+        std::memcpy(bp,c2_b,sizeof(bp));
+    }
 
     // Leave room in PSRAM for captured PCM and the resident dialogue model.
     constexpr int TILE_E = 8;
@@ -62,12 +80,12 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
     const int bands = (f2+band-1)/band;
     const int pitch = (2*band+1)*ch;
     AlignedBuf<float> carry(bands*pitch);
-    AlignedBuf<int8_t> im2col_q((size_t)TILE_E * f2 * (9 * ch));
+    AlignedBuf<int8_t> im2col_q(preparing ? 0 : (size_t)TILE_E * f2 * (9 * ch));
     AlignedBuf<float>  im2col_s((size_t)TILE_E * f2);
-    AlignedBuf<float>  c2_buf((size_t)TILE_E * f2 * ch);
+    AlignedBuf<float>  c2_buf(preparing ? 0 : (size_t)TILE_E * f2 * ch);
 
     const int width = f2*ch;
-    AlignedBuf<int8_t> projection_q((size_t)(2*TILE_E)*width);
+    AlignedBuf<int8_t> projection_q(preparing ? 0 : (size_t)(2*TILE_E)*width);
     float projection_s[2*TILE_E];
     int pending=0;
 
@@ -80,6 +98,9 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
         const int c1_t0 = 2 * e0;
         const int rows_c2 = ec * f2;
         const int k_c2 = 9*ch;
+        const int offset=cache ? (e0-cache->start)*f2 : 0;
+        const int cached=cache && !preparing ? (cache->next-e0)*f2 : 0;
+        bool hit[TILE_E*19]{};
         auto fill = [&](float *row, int ti, int start, int count) {
             const int m0 = (c1_t0 + ti) * 2;
             const float *r0 = mel + (size_t)(m0 + 0) * n_mels;
@@ -131,7 +152,25 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
                         }
                         const int r=ei*f2+start+j;
                         im2col_s[r]=quantize_row_s8(patch,k_c2,k_c2,local);
-                        std::memcpy(im2col_q.data()+(size_t)r*k_c2,local,k_c2);
+                        const int idx=offset+r;
+                        if (preparing) {
+                            int32_t sum=0;
+                            for (int k=0;k<k_c2;++k) sum+=local[k];
+                            cache->sums[idx]=sum;
+                            std::memcpy(cache->patches.data()+idx*k_c2,local,k_c2);
+                        } else if (cache && idx>=0 && r<cached &&
+                                   !std::memcmp(cache->patches.data()+idx*k_c2,local,k_c2)) {
+                            // Quantized inputs match, but the floating scale can
+                            // still differ. Follow matmul_q4_row_packed exactly.
+                            const int32_t *acc=cache->dots.data()+idx*ch;
+                            const float xs=im2col_s[r], xe=xs*float(cache->sums[idx]);
+                            float *dst=c2_buf.data()+r*ch;
+                            for (int k=0;k<128;++k)
+                                dst[k]=float(acc[k])*(xs*ws[k])+xe*wm[k]+bp[k];
+                            hit[r]=true;
+                        } else {
+                            std::memcpy(im2col_q.data()+(size_t)r*k_c2,local,k_c2);
+                        }
                     }
                     std::swap(top,bottom);
                 }
@@ -141,9 +180,36 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
         parallel_pair([&]{run(0);},[&]{run(1);});
         // Release internal RAM before staging the input rows for Conv2.
         ring.reset(0);
-        // Conv2 GEMM -> c2_buf[ec, f2, 128] + GELU
-        matmul_packed(im2col_q.data(), im2col_s.data(), nullptr, rows_c2,
-                      c2_w, c2_b, c2_buf.data(), ch, rec.staging(), rec.staging_bytes());
+        if (preparing) {
+            rec.check_cancel();
+            preview_conv2(cache->patches.data()+offset*k_c2,rows_c2,c2_w.u8(),
+                          cache->dots.data()+offset*ch);
+            cache->next=e0+ec;
+            continue;
+        }
+        // Pack only misses. A shorter input, a changed gain, or a
+        // changed leading trim can never authorize stale convolution data.
+        int missing=0;
+        int indices[TILE_E*19];
+        for (int r=0;r<rows_c2;++r) {
+            if (hit[r]) continue;
+            if (missing!=r) {
+                std::memcpy(im2col_q.data()+missing*k_c2,im2col_q.data()+r*k_c2,k_c2);
+                im2col_s[missing]=im2col_s[r];
+            }
+            indices[missing++]=r;
+        }
+        if (cache) cache->reused+=rows_c2-missing;
+        if (missing) {
+            const bool partial=missing<rows_c2;
+            AlignedBuf<float> tmp(partial ? missing*ch : 0);
+            matmul_packed(im2col_q.data(), im2col_s.data(), nullptr, missing,
+                          c2_w, c2_b, partial ? tmp.data() : c2_buf.data(), ch,
+                          rec.staging(), rec.staging_bytes());
+            if (partial)
+                for (int j=0;j<missing;++j)
+                    std::memcpy(c2_buf.data()+indices[j]*ch,tmp.data()+j*ch,ch*sizeof(float));
+        }
         // Keep GELU results in the worker's local RAM through quantization.
         // Two compact tiles share one pass over the large output projection.
         parallel_for_chunks(ec,balanced_chunk(ec,4),[&](int a,int b) {
@@ -164,7 +230,7 @@ int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, floa
         }
     }
 
-    edges.restore(out, d);
+    if (out) edges.restore(out, d);
     return T_enc;
 }
 

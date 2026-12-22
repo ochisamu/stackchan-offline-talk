@@ -42,6 +42,7 @@ int main(int argc,char **argv) {
     try { rec.recognize(pcm,16000); return 4; }
     catch(const chibi_asr::Cancelled &) {}
     rec.continue_decode=nullptr;
+    const bool verify = std::getenv("ASR6_VERIFY_STREAM") != nullptr;
     const bool profile = std::getenv("ASR6_TIMES") != nullptr;
     for(int i=2;i<argc;i++) {
         std::ifstream in(argv[i],std::ios::binary|std::ios::ate);
@@ -49,7 +50,31 @@ int main(int argc,char **argv) {
         std::vector<float> x(in.tellg()/4);
         in.seekg(0);in.read(reinterpret_cast<char*>(x.data()),x.size()*4);
         chibi_asr::Timings tm;
+        chibi_asr::Result expected;
+        if (verify) {
+            expected=rec.recognize(x.data(),x.size());
+            // A pause followed by more speech must discard provisional scores.
+            // Interrupt after the first whole tile, then vary both gain and DC.
+            if (x.size()>=19200) {
+                int checks=0;
+                rec.decode_context=&checks;
+                rec.continue_decode=[](void *arg) { return ++*static_cast<int *>(arg)<3; };
+                try { rec.preview(x.data(),19200); } catch(const chibi_asr::Cancelled &) {}
+                rec.continue_decode=nullptr;
+                rec.decode_context=nullptr;
+            }
+            for (int n=19200;n<int(x.size()) && n<=38400;n+=5120) {
+                std::vector<float> prefix(x.begin(),x.begin()+n);
+                if (n==19200) for (float &v:prefix) v=v*1.27f+.00001f;
+                rec.preview(prefix.data(),n);
+            }
+        }
         auto r=rec.recognize(x.data(),x.size(),&tm);
+        if (verify && (r.kana!=expected.kana || r.frames!=expected.frames ||
+                       tm.reused_rows>tm.preview_rows)) {
+            std::fprintf(stderr,"Streaming mismatch for %s\n",argv[i]);
+            return 6;
+        }
         if (profile) {
             std::fprintf(stderr, "%s\t%d\t%.3f\t%.3f\t%.3f\t%.3f\n",
                          argv[i],r.frames,tm.fbank_ms,tm.subsample_ms,tm.encoder_ms,tm.ctc_ms);

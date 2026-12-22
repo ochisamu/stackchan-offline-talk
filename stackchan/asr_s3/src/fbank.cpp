@@ -138,7 +138,7 @@ void build_mel_filters(const Config &cfg, MelFilters &out) {
 int compute_log_mel(const float *samples, int n_samples, int pad, const Config &cfg,
                     const float *hann_win, const MelFilters &mel_fb,
                     const float *mean, const float *std_dev,
-                    float *out) {
+                    float *out, int first_frame, int end_frame) {
     const int padded = n_samples + 2 * pad;
     if (padded < cfg.window) return 0;
     const int T = (padded - cfg.window) / cfg.hop + 1;
@@ -154,7 +154,12 @@ int compute_log_mel(const float *samples, int n_samples, int pad, const Config &
     float floor_frame[128];
     for (int m = 0; m < n_mels; ++m)
         floor_frame[m] = (fast_logf(log_floor) - mean[m]) * inv_std[m];
-    parallel_for_chunks(T, balanced_chunk(T, 32), [&](int t0, int t1) {
+    if (first_frame<0) return 0;
+    const int count=(end_frame<0 ? T : std::min(T,end_frame))-first_frame;
+    if (count<=0) return 0;
+    parallel_for_chunks(count, balanced_chunk(count, 16), [&](int t0, int t1) {
+        t0+=first_frame;
+        t1+=first_frame;
         alignas(16) float windowed[512];
         alignas(16) float power[260];
         for (int t = t0; t < t1; t++) {

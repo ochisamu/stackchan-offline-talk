@@ -17,7 +17,7 @@ void build_mel_filters(const Config &cfg, MelFilters &out);
 int compute_log_mel(const float *samples, int n_samples, int pad, const Config &cfg,
                     const float *hann_win, const MelFilters &mel_fb,
                     const float *mean, const float *std_dev,
-                    float *out);
+                    float *out, int first_frame=0, int end_frame=-1);
 
 }  // namespace detail
 }  // namespace chibi_asr

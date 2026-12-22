@@ -32,8 +32,22 @@ struct EncoderStreamCache {
     void init(const Config &cfg);
 };
 
-// Tiled Subsample: mel[T_mel, n_mels] -> out[T_enc, d], returns T_enc
-int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, float *out);
+struct ConvCache {
+    // Only complete Conv2 input patches and their unscaled integer dots.
+    // Data lives for one utterance. Measurements and the final gain are
+    // never taken from a speculative prefix.
+    static constexpr int frames=48, bins=19, width=1152, channels=128;
+    AlignedBuf<int8_t> patches{frames*bins*width};
+    AlignedBuf<int32_t> dots{frames*bins*channels};
+    AlignedBuf<int32_t> sums{frames*bins};
+    int start=-1, next=-1, reused=0;
+    int64_t elapsed=0;
+    bool full() const { return start>=0 && next-start>=frames; }
+};
+void preview_conv2(const int8_t *x, int rows, const uint8_t *w, int32_t *dots);
+// When out is null, only populate the cache up to the last full window.
+int run_subsample_tiled(const Recognizer &rec, const float *mel, int T_mel, float *out,
+                        ConvCache *cache=nullptr);
 
 // Full or chunk-masked Conformer Encoder: x[T, d] in-place (applies 12 blocks + final norm)
 void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, int left);

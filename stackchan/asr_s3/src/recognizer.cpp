@@ -219,6 +219,31 @@ std::vector<float> Recognizer::debug_encode(const float *samples, int n_samples,
     return x;
 }
 
+void Recognizer::discard_preview() { preview_.reset(); }
+
+void Recognizer::preview(const float *samples, int n_samples) {
+    if (!samples || n_samples<=0 || n_samples>2400*(cfg_.sample_rate/1000) ||
+        (preview_ && preview_->full())) return;
+    const int pad=int(std::lround(cfg_.pad*cfg_.sample_rate));
+    const int64_t started=now_us();
+    if (!preview_) preview_=std::make_unique<ConvCache>();
+    // No right padding yet. Only publish whole 7-mel-row windows.
+    const int total=n_samples+pad;
+    if (total<cfg_.window) return;
+    const int frames=(total-cfg_.window)/cfg_.hop+1;
+    struct Account {
+        ConvCache &state;
+        int64_t begin;
+        ~Account() { state.elapsed+=now_us()-begin; }
+    } account{*preview_,started};
+    const int first=std::max(0,preview_->next*4);
+    if (frames<first+7) return;
+    AlignedBuf<float> mel((size_t)frames*cfg_.n_mels);
+    compute_log_mel(samples,n_samples,pad,cfg_,hann_win_.data(),mel_fb_,
+                    tensor("fbank.mean").f32(),tensor("fbank.std").f32(),mel.data(),first,frames);
+    run_subsample_tiled(*this,mel.data(),frames,nullptr,preview_.get());
+}
+
 Result Recognizer::recognize_i16(const int16_t *pcm, int n_samples, Timings *timings, const RecognizeOptions &opt) {
     AlignedBuf<float> f((size_t)std::max(1, n_samples));
     constexpr float INV_32768 = 1.0f / 32768.0f;
@@ -232,6 +257,7 @@ Result Recognizer::recognize(const float *samples, int n_samples, Timings *timin
         ~CancelScope() { slot = nullptr; }
     } cancel_scope{keep_going_};
     keep_going_ = opt.keep_going;
+    auto cache=std::move(preview_);
     Result res;
     Timings local_t;
     Timings &tm = timings ? *timings : local_t;
@@ -261,7 +287,13 @@ Result Recognizer::recognize(const float *samples, int n_samples, Timings *timin
 
     // 2. Subsample (tiled)
     AlignedBuf<float> enc_out((size_t)T_enc * cfg_.d);
-    run_subsample_tiled(*this, mel.data(), T_mel, enc_out.data());
+    run_subsample_tiled(*this, mel.data(), T_mel, enc_out.data(),cache.get());
+    if (cache) {
+        tm.preview_rows=(cache->next-cache->start)*ConvCache::bins;
+        tm.reused_rows=cache->reused;
+        tm.preview_ms=cache->elapsed/1000.0;
+        cache.reset();
+    }
     mel.reset(0);  // free mel immediately
     int64_t t2 = now_us();
     tm.subsample_ms = (t2 - t1) / 1000.0;

@@ -6,7 +6,7 @@
 #include "chibi_asr/model_format.h"
 #include "matmul_internal.h"
 #include "s3_tile.h"
-#include "nn_ops.h"
+#include "encoder.h"
 
 #include <algorithm>
 #include <cmath>
@@ -194,6 +194,22 @@ void shared_batches(const int8_t *x, int T, int K, int blocks, Compute compute, 
 }
 
 }  // namespace
+
+// Reuse the same packed S3 kernel as the final Conv2 projection, before
+// multiplying by input scales. The final scales depend on the entire turn.
+void detail::preview_conv2(const int8_t *x, int rows, const uint8_t *w, int32_t *dots) {
+    constexpr int k=1152, channels=128;
+    auto run=[&](const int8_t *src,int at,int cnt,int b0,int b1,int) {
+        alignas(16) int8_t tile[s3_tile_bytes];
+        alignas(16) int32_t acc[max_batch*16];
+        for(int bi=b0;bi<b1;++bi) {
+            s3_rows(src,w+bi*k*8,k,cnt,acc,tile);
+            for(int i=0;i<cnt;++i)
+                std::memcpy(dots+(at+i)*channels+bi*16,acc+i*16,16*sizeof(int32_t));
+        }
+    };
+    shared_batches(x,rows,k,channels/16,run,[](int,int){});
+}
 
 void matmul_q4_packed(const int8_t *x_q, const float *x_scale, const float *x_mid, int T, int K_pad, int group_size,
                       const uint8_t *w_pack, const uint16_t *w_sm_f16, const float *w_row_sum, const float *bias,

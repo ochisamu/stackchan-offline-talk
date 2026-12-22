@@ -1,5 +1,6 @@
 #pragma once
 #include "asr_input.hpp"
+#include "asr6_preview.h"
 #include "asr_edges.hpp"
 #include "utterance.hpp"
 #include "ralomi_bridge.h"
@@ -23,6 +24,9 @@ class EarlyAsr {
     std::atomic<int> measured{0};
     std::atomic<int> requested{0}, completed{0};
     std::atomic<bool> finishing{false};
+    // Prefix work is coalesced. The audio buffer and frame statistics
+    // below a published sample count are immutable until join().
+    std::atomic<int> previewCount{0};
     int decoding = 0; // Only the worker writes this until join().
     char result[1024]{};
     bool ok = false;
@@ -30,6 +34,7 @@ class EarlyAsr {
     static void run(void *arg) {
         auto &self = *static_cast<EarlyAsr *>(arg);
         const bool opened = ralomi_open();
+        int lastPreview=0;
         for (;;) {
             xSemaphoreTake(self.wake, portMAX_DELAY);
             // Read the final flag first: a concurrent finish() either
@@ -42,19 +47,32 @@ class EarlyAsr {
                 self.completed.store(n);
             }
             if (final) break;
+            const int prefix=self.previewCount.load();
+            if (opened && !n && prefix>lastPreview && !self.requested.load()) {
+                lastPreview=prefix;
+                self.decode(prefix,true);
+            }
         }
         ralomi_close();
         xSemaphoreGive(self.done);
         vTaskDelete(nullptr);
     }
 
-    bool decode(int count) {
+    bool decode(int count, bool preview=false) {
         const int size = count + pad;
         auto audio = static_cast<float *>(heap_caps_malloc(size * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!audio) return false;
         std::fill_n(audio, pad, 0.f);
         conditionForAsr(clip, count, audio + pad, measured.load() >= count ? frames : nullptr);
         const auto span = asrSpan(audio, size);
+        if (preview) {
+            asr6_preview(span.data,span.samples,[](void *context) {
+                auto &self=*static_cast<EarlyAsr *>(context);
+                return !self.requested.load() && !self.finishing.load();
+            },this);
+            free(audio);
+            return true;
+        }
         const bool success = requested.load() == count &&
             ralomi_decode_open(span.data, span.samples, result, sizeof(result), [](void *context) {
                 auto &self = *static_cast<EarlyAsr *>(context);
@@ -117,6 +135,14 @@ public:
         }
         int n = vad.tailReady() ? count : 0;
         if (requested.exchange(n) != n && n) xSemaphoreGive(wake);
+        // Include preroll. Eight new encoder frames take 320 ms. Bound
+        // work even on long turns, and let the final request preempt it.
+        constexpr int samplesPerMs=Utterance::rate/1000;
+        if (!n && count+pad>=1200*samplesPerMs && count+pad<=2400*samplesPerMs &&
+            count-previewCount.load()>=320*samplesPerMs) {
+            previewCount.store(count);
+            xSemaphoreGive(wake);
+        }
     }
 
     bool decodingTail() const {
