@@ -274,7 +274,9 @@ Result Recognizer::recognize(const float *samples, int n_samples, Timings *timin
     tm.encoder_ms = (t3 - t2) / 1000.0;
 
     // 4. K151 kana CTC
-    auto kana_toks = run_kana_ctc(*this, enc_out.data(), T_enc);
+    // Only bias short conversational turns. Measure real input before model padding.
+    const bool short_clip = n_samples <= 5 * cfg_.sample_rate / 2;  // 2.5 seconds
+    auto kana_toks = run_kana_ctc(*this, enc_out.data(), T_enc, short_clip);
     res.kana = decode_kana(kana_toks);
 
     tm.ctc_ms = (now_us()-t3) / 1000.0;

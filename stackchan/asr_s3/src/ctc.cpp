@@ -12,6 +12,9 @@
 namespace chibi_asr::detail {
 namespace {
 constexpr int beam = 5, choices = 5, max_frames = 320;
+#include "kana_prior.inc"
+static_assert(std::size(kana_offsets) == 88 && kana_offsets[87] == std::size(kana_keys));
+
 struct Path {
     uint8_t ids[max_frames];
     int length;
@@ -23,13 +26,21 @@ struct Candidate {
     float blank, voiced;
     float score() const { return blank + voiced; }
 };
+// Model IDs 1 and 86 are boundary and question markers, not kana.
+bool is_kana(int id) { return id > 1 && id < 86; }
+
+bool known_triple(int a, int b, int tok) {
+    return std::binary_search(kana_keys + kana_offsets[a], kana_keys + kana_offsets[a+1],
+                              uint16_t((b << 8) | tok));
+}
+
 bool is_extension(const Path &base, const Path &next, int tok) {
     return next.length == base.length+1 && next.ids[base.length] == tok &&
            !std::memcmp(base.ids,next.ids,base.length);
 }
 } // namespace
 
-std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T) {
+std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T, bool short_clip) {
     const auto &hw = rec.tensor("head.weight");
     const int V = hw.rows;
     if (V!=87 || T<=0 || T>max_frames) return {};
@@ -69,11 +80,22 @@ std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T
         }
         for(int i=0;i<active;i++) {
             auto &p=cur[i];
+            int a=0, b=0;
+            if (short_clip) {
+                for (int k=p.length-1; k>=0; --k) {
+                    const int id=p.ids[k];
+                    if (!is_kana(id)) continue;
+                    if (b) { a=id; break; }
+                    b=id;
+                }
+            }
             int last=p.length ? p.ids[p.length-1] : 0;
             for(int j=0;j<choices && pr[j]>.00005f;j++) {
                 const int tok=top[j];
                 float mass=(last==tok ? p.blank : p.score()) * pr[j];
                 if(mass<=0) continue;
+                // Apply exp(0.25) only on new kana, never on CTC stays or blanks.
+                if (short_clip && is_kana(tok) && known_triple(a,b,tok)) mass*=1.2840254f;
                 // Distinct extensions can only collide with an existing prefix.
                 int k=0;
                 while(k<active && !is_extension(p,cur[k],tok)) ++k;

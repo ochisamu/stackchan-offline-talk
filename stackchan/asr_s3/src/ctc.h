@@ -4,5 +4,5 @@
 #include "chibi_asr/chibi_asr.h"
 
 namespace chibi_asr::detail {
-std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T);
+std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T, bool short_clip);
 }
