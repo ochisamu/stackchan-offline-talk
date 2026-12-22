@@ -142,7 +142,22 @@ IRAM_ATTR inline void dequant_asym_add_n(const int32_t * __restrict acc, const f
     }
 }
 
+#ifdef ESP_PLATFORM
+extern "C" uint32_t chibi_abs_peak(const float *, int, uint32_t);
+extern "C" void asr_quant_asym(const float *, int8_t *, int, const float *);
+extern "C" void asr_quant_sym(const float *, int8_t *, int, const float *);
+#endif
+
 IRAM_ATTR inline void quantize_minmax_row_s8(const float * __restrict work, int N, float mn, float inv, int8_t * __restrict oq) {
+#ifdef ESP_PLATFORM
+    // inv comes from the extrema of this row. Before truncation all
+    // values are in [0.5,254.5] up to FP32 rounding, safely inside [0,255).
+    if (!(reinterpret_cast<uintptr_t>(work) & 15) && !(N & 3) && N > 0) {
+        const float params[] = {mn, inv, 0.5f};
+        asr_quant_asym(work, oq, N/4, params);
+        return;
+    }
+#endif
     for (int i = 0; i < N; i += 4) {
         int q0 = (int)((work[i + 0] - mn) * inv + 0.5f) - 127;
         int q1 = (int)((work[i + 1] - mn) * inv + 0.5f) - 127;

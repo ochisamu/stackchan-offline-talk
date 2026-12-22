@@ -14,6 +14,22 @@ namespace chibi_asr {
 using namespace detail;
 
 IRAM_ATTR float quantize_row_s8(const float * __restrict x, int k, int k_pad, int8_t * __restrict q) {
+#ifdef ESP_PLATFORM
+    if (k > 0 && !(k & 7) && k == k_pad && !(reinterpret_cast<uintptr_t>(x) & 15)) {
+        const uint32_t peak = chibi_abs_peak(x,k/8,0);
+        float max_abs;
+        std::memcpy(&max_abs,&peak,sizeof(peak));
+        if (!peak) {
+            std::memset(q,0,k);
+            return 1.0f;
+        }
+        const float params[] = {0.f,127.f/max_abs,127.5f};
+        if (std::isfinite(params[1])) {
+            asr_quant_sym(x,q,k/4,params);
+            return max_abs/127.f;
+        }
+    }
+#endif
     float max_abs = 0.0f;
     int i = 0;
     for (; i + 4 <= k; i += 4) {

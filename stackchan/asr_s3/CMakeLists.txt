@@ -1,4 +1,4 @@
-idf_component_register(SRCS "bridge.cpp" "src/recognizer.cpp" "src/runtime.cpp"
+idf_component_register(SRCS "bridge.cpp" "src/quant_s3.S" "src/recognizer.cpp" "src/runtime.cpp"
   "src/kernels_ref.cpp" "src/nn_ops.cpp" "src/ctc.cpp" "src/encoder.cpp"
   "src/subsample.cpp" "src/fbank.cpp" "src/matmul_q4.cpp" "src/matmul_q8.cpp"
   "src/model_loader.cpp"

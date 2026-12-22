@@ -114,22 +114,25 @@ IRAM_ATTR void q4_row_gemm_block(const int8_t * __restrict x_q_t0, const uint8_t
     s3_rows(x_q_t0, w_blk, K_pad, cnt, acc_out, w_s8_scratch);
 }
 
-IRAM_ATTR void q4_row_dequant_silu_minmax_16(const int32_t * __restrict ap, const float * __restrict ws_p,
-                                             const float * __restrict wm_p, const float * __restrict bp_p,
-                                             float xs, float xme, const float * __restrict stab,
-                                             float * __restrict dst, float &mn, float &mx) {
-    for (int o = 0; o < 16; o += 4) {
-        float v0 = (float)ap[o + 0] * (xs * ws_p[o + 0]) + xme * wm_p[o + 0] + (bp_p ? bp_p[o + 0] : 0.0f);
-        float v1 = (float)ap[o + 1] * (xs * ws_p[o + 1]) + xme * wm_p[o + 1] + (bp_p ? bp_p[o + 1] : 0.0f);
-        float v2 = (float)ap[o + 2] * (xs * ws_p[o + 2]) + xme * wm_p[o + 2] + (bp_p ? bp_p[o + 2] : 0.0f);
-        float v3 = (float)ap[o + 3] * (xs * ws_p[o + 3]) + xme * wm_p[o + 3] + (bp_p ? bp_p[o + 3] : 0.0f);
-        v0 = (v0 <= SiluLut::XMIN) ? 0.0f : (v0 >= SiluLut::XMAX ? v0 : stab[(int)((v0 - SiluLut::XMIN) * SiluLut::INV_STEP + 0.5f)]);
-        v1 = (v1 <= SiluLut::XMIN) ? 0.0f : (v1 >= SiluLut::XMAX ? v1 : stab[(int)((v1 - SiluLut::XMIN) * SiluLut::INV_STEP + 0.5f)]);
-        v2 = (v2 <= SiluLut::XMIN) ? 0.0f : (v2 >= SiluLut::XMAX ? v2 : stab[(int)((v2 - SiluLut::XMIN) * SiluLut::INV_STEP + 0.5f)]);
-        v3 = (v3 <= SiluLut::XMIN) ? 0.0f : (v3 >= SiluLut::XMAX ? v3 : stab[(int)((v3 - SiluLut::XMIN) * SiluLut::INV_STEP + 0.5f)]);
-        dst[o + 0] = v0; dst[o + 1] = v1; dst[o + 2] = v2; dst[o + 3] = v3;
-        mn = std::min(mn, std::min(std::min(v0, v1), std::min(v2, v3)));
-        mx = std::max(mx, std::max(std::max(v0, v1), std::max(v2, v3)));
+// The fused SiLU uses nearest-neighbor lookup. Store the table index
+// exactly and spill only values in the positive, unbounded linear tail.
+constexpr int zero_code = SiluLut::N+1, spill_code = zero_code+1;
+IRAM_ATTR void q4_row_dequant_silu_minmax_16(const int32_t *ap, const float *ws, const float *wm,
+                                             const float *bp, float xs, float xme, const float *stab,
+                                             uint16_t *dst, float *spill, float &mn, float &mx) {
+    for (int j=0; j<16; ++j) {
+        float v = (float)ap[j] * (xs * ws[j]) + xme * wm[j] + bp[j];
+        if (v >= SiluLut::XMAX) {
+            dst[j]=spill_code;
+            spill[j]=v;
+        } else {
+            int idx = v <= SiluLut::XMIN ? zero_code :
+                int((v-SiluLut::XMIN)*SiluLut::INV_STEP+0.5f);
+            dst[j]=idx;
+            v=stab[idx];
+        }
+        mn=std::min(mn,v);
+        mx=std::max(mx,v);
     }
 }
 
@@ -155,18 +158,18 @@ template <typename Compute, typename Finish>
 void shared_batches(const int8_t *x, int T, int K, int blocks, Compute compute, Finish finish,
                     int capacity = max_batch) {
     if (T <= 0) return;
-    int budget = 40*1024;
+    int budget = 80*1024;
 #ifdef ESP_PLATFORM
     // Keep headroom for capture, display and interrupt-time allocations.
     const int free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    budget = std::min(budget, std::max(0,free-24*1024));
+    budget = std::min(budget, std::max(0,free-32*1024));
 #endif
     std::unique_ptr<void, decltype(&free_aligned)> buf(nullptr,free_aligned);
     // If SRAM cannot stage a useful batch, keep a bounded read-only
     // PSRAM window (<=16 KiB for this model) shared through the S3 cache.
     // A tiny buffer would force repeated expansion of every weight row.
     int batch = std::min({T,capacity,32,std::max(1,16384/K)});
-    for (int cap : {40*1024,24*1024,12*1024,4*1024}) {
+    for (int cap : {80*1024,64*1024,58*1024,48*1024,44*1024,40*1024,24*1024,12*1024,4*1024}) {
         const int rows = std::min({T,capacity,std::min(cap,budget)/K});
         if (rows < batch) break;
         buf.reset(alloc_internal_only((size_t)rows*K));
@@ -337,16 +340,24 @@ void matmul_q4_row_fused_act_quant(const int8_t *x_q, const float *x_scale, cons
     // Each half of the projection now handles the full batch. Keep
     // the original dequantization order, SiLU table and row extrema.
     if (act == ACT_SILU && !use_asym && N == 1024 && K_pad == 256) {
-        const float *stab = silu_lut().tab;
+        const auto &lut = silu_lut();
+        AlignedBuf<float> lut_buf(SiluLut::N+2,true);
+        std::memcpy(lut_buf.data(),lut.tab,sizeof(lut.tab));
+        lut_buf[zero_code]=0.f;
+        const float *stab = lut_buf.data();
         SmallBuf<float, 512> sums(T);
         compute_xsum_rows(x_q, x_scale, T, K_pad, sums.data());
-        // Offset each row by an extra cache line to avoid a 4096-byte pitch.
-        constexpr int pitch = 1024 + 16;
+        // Pad each 2048-byte row by one cache line to avoid cache set conflicts.
+        constexpr int pitch = 1024 + 32;
         int capacity = std::min(T,max_batch);
-        AlignedBuf<float> tmp;
+        AlignedBuf<uint16_t> tmp;
+        // Space for the worst case, but only access entries tagged spill_code.
+        AlignedBuf<float> spill;
         for (;;) {
             try {
-                tmp.reset((size_t)capacity*pitch);
+                tmp.reset((size_t)capacity*pitch+32);
+                spill.reset((size_t)capacity*1024);
+                if (!spill.data()) throw std::bad_alloc();
                 if (!tmp.data()) throw std::bad_alloc();
                 break;
             } catch (const std::bad_alloc &) {
@@ -354,6 +365,8 @@ void matmul_q4_row_fused_act_quant(const int8_t *x_q, const float *x_scale, cons
                 capacity /= 2;
             }
         }
+        // alloc_aligned guarantees 32 bytes. Start the first row on a full line.
+        uint16_t *base = tmp.data() + ((reinterpret_cast<uintptr_t>(tmp.data()) & 63) ? 16 : 0);
         float lo[2][max_batch], hi[2][max_batch];
         auto project = [&](const int8_t *src, int at, int cnt, int b0, int b1, int side) {
             alignas(16) int8_t tile[s3_tile_bytes];
@@ -363,16 +376,25 @@ void matmul_q4_row_fused_act_quant(const int8_t *x_q, const float *x_scale, cons
             for (int bi=b0; bi<b1; ++bi) {
                 const int col=bi*16;
                 q4_row_gemm_block(src,w_pack+(size_t)bi*blk_bytes,K_pad,cnt,use_pie,acc,tile);
+                alignas(16) float ws[16],wm[16],bp[16]{};
+                std::memcpy(ws,w_scale+col,sizeof(ws));
+                std::memcpy(wm,w_min+col,sizeof(wm));
+                if (bias) std::memcpy(bp,bias+col,sizeof(bp));
                 for (int i=0; i<cnt; ++i)
-                    q4_row_dequant_silu_minmax_16(acc+16*i,w_scale+col,w_min+col,bias?bias+col:nullptr,
-                        x_scale[at+i],sums.data()[at+i],stab,tmp.data()+i*pitch+col,lo[side][i],hi[side][i]);
+                    q4_row_dequant_silu_minmax_16(acc+16*i,ws,wm,bp,
+                        x_scale[at+i],sums.data()[at+i],stab,base+i*pitch+col,spill.data()+1024*i+col,lo[side][i],hi[side][i]);
             }
         };
         auto finish = [&](int at, int cnt) {
             parallel_for_chunks(cnt,balanced_chunk(cnt,16),[&](int first,int end) {
                 alignas(16) int8_t row[1024];
                 for (int i=first; i<end; ++i) {
-                    float *p=tmp.data()+i*pitch;
+                    alignas(16) float p[1024];
+                    const uint16_t *codes=base+i*pitch;
+                    for(int j=0;j<1024;++j) {
+                        const int idx=codes[j];
+                        p[j]=idx==spill_code ? spill[1024*i+j] : stab[idx];
+                    }
                     finalize_asym_quant_split_row(p,p+512,512,
                         std::min(lo[0][i],lo[1][i]),std::max(hi[0][i],hi[1][i]),
                         row,out_q+(size_t)(at+i)*N,out_scale[at+i],out_mid[at+i]);
