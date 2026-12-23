@@ -412,7 +412,9 @@ void matmul_q4_row_fused_act_quant(const int8_t *x_q, const float *x_scale, cons
         AlignedBuf<float> spill;
         for (;;) {
             try {
-                tmp.reset((size_t)capacity*pitch+32);
+                // A small batch can keep the SiLU indices in SRAM
+                // through the second pass that computes the row scale.
+                tmp.reset((size_t)capacity*pitch+32,capacity<=26);
                 spill.reset((size_t)capacity*1024);
                 if (!spill.data()) throw std::bad_alloc();
                 if (!tmp.data()) throw std::bad_alloc();

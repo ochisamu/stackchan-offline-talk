@@ -2,10 +2,7 @@
 #include "reply_assets.h"
 #include <string.h>
 
-/* Bounded UTF-8 byte copy; only removes complete known punctuation sequences.
- * This is deliberately NOT substring or approximate matching: e.g. "1+2"
- * must never retrieve the answer for "1+1". Unknown questions go to the LM.
- */
+/* Strip punctuation for caption lookup only. */
 static int normalized(const char *s,char *out,size_t capacity) {
     size_t n=0;
     if(!s||!out||!capacity)return 0;
@@ -18,23 +15,6 @@ static int normalized(const char *s,char *out,size_t capacity) {
         out[n++]=*s++;
     }
     out[n]=0;return n>0;
-}
-int reply_knowledge_lookup(const char *question,reply_fact *out) {
-    char query[256],candidate[256];
-    if(!out)return 0;
-    memset(out,0,sizeof(*out));
-    if(!normalized(question,query,sizeof(query)))return 0;
-    const char *q=query;
-    const char *prefixes[]={"ねえ","あのね","ちょっときいて"};
-    for(size_t i=0;i<sizeof(prefixes)/sizeof(*prefixes);i++)
-        if(!strncmp(q,prefixes[i],strlen(prefixes[i]))){q+=strlen(prefixes[i]);break;}
-    for(size_t i=0;i<sizeof(reply_knowledge)/sizeof(*reply_knowledge);i++) {
-        const kb_row *r=&reply_knowledge[i];
-        if(normalized(r->query,candidate,sizeof(candidate))&&!strcmp(q,candidate)) {
-            out->id=r->id;out->reading=r->reading;out->display=r->display;return 1;
-        }
-    }
-    return 0;
 }
 const char *reply_display_text(const char *reading) {
     char clean[256];

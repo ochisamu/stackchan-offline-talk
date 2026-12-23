@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -13,8 +14,15 @@ enum class State { Ready, Listening, Recognizing, Thinking, Rendering, Speaking,
 static M5Canvas canvas(&M5.Display);
 static State state = State::Ready;
 static std::string status;
-static std::vector<std::string> lines;
+static std::vector<std::string> lines, heard;
+static int secondsLeft = 0;
+static bool reviewing = false;
+constexpr int faceY = 96, subtitleY = 174, pageMs = 3500;
 static int64_t entered = 0, painted = 0;
+// One clock across reply generation, synthesis and playback. Never wait
+// for the display before submitting audio to the speaker.
+constexpr int64_t heardPageUs = 2400000;
+static int64_t heardFrom = 0, heardUntil = 0;
 static constexpr int64_t idleTimeoutUs = 60LL * 1000000;
 static int64_t lastActivity = 0;
 static bool sleeping = false;
@@ -30,13 +38,28 @@ inline bool init() {
 }
 
 inline void caption(const char *text) {
+    // Reuse the already wrapped transcription after the reply. Keep only
+    // this turn in RAM. Nothing is written to flash.
+    if (state==State::Thinking && *text) heard.swap(lines);
+    else { heard.clear(); heardUntil = 0; }
     lines.clear();
+    // Balance full-width Japanese rather than leaving a single kana
+    // on a new line. No extra layout pass for a short caption.
+    int width=296;
+    if (std::strlen(text)>54) {
+        int total=canvas.textWidth(text);
+        if (total>width) width=std::min(width, total/((total+295)/296)+15);
+    }
     std::string line;
     for (const char *p = text; *p;) {
         const char *start = p++;
         while ((static_cast<unsigned char>(*p) & 0xC0) == 0x80) ++p;
         std::string next = line + std::string(start, p);
-        if (!line.empty() && canvas.textWidth(next.c_str()) > 296) {
+        // Reserve a full-width stop or comma with the preceding kana.
+        bool stop = !std::strncmp(p, "。", 3) || !std::strncmp(p, "、", 3);
+        bool punctuation = !std::strncmp(start, "。", 3) || !std::strncmp(start, "、", 3);
+        int limit = punctuation ? 296 : std::min(width, stop ? 280 : 296);
+        if (!line.empty() && canvas.textWidth(next.c_str()) > limit) {
             lines.push_back(line);
             line.assign(start, p);
         } else line.swap(next);
@@ -68,11 +91,13 @@ inline void updateBattery(int64_t now) {
 
 inline void drawBattery() {
     const uint32_t color = charging ? mint : batteryPercent >= 0 && batteryPercent <= 15 ? coral : 0xABB7B7;
-    char label[8] = "--";
-    if (batteryPercent >= 0) std::snprintf(label, sizeof(label), "%d%%", batteryPercent);
-    canvas.setTextDatum(textdatum_t::middle_right);
-    canvas.setTextColor(color, bg);
-    canvas.drawString(label, 286, 17);
+    if (state == State::Settings || (batteryPercent >= 0 && batteryPercent <= 15)) {
+        char label[8] = "--";
+        if (batteryPercent >= 0) std::snprintf(label, sizeof(label), "%d%%", batteryPercent);
+        canvas.setTextDatum(textdatum_t::middle_right);
+        canvas.setTextColor(color, bg);
+        canvas.drawString(label, 286, 17);
+    }
     canvas.drawRoundRect(290, 11, 22, 12, 2, color);
     canvas.fillRect(312, 15, 2, 4, color);
     if (batteryPercent > 0)
@@ -154,7 +179,7 @@ inline void react() {
         painted = now;
         return;
     }
-    int cy=lines.empty()?97:81;
+    const int cy=faceY;
     for(int x:{98,222}) canvas.fillRect(x-24,cy-23,49,44,bg);
     eyes(cy,now);
     for(int x:{98,222}) {
@@ -180,7 +205,7 @@ inline void drawMouth(int cy) {
 // A full 320x240 transfer competes with the vocoder for PSRAM bandwidth.
 // Between subtitle pages only the eyes and mouth move.
 inline void speakingFrame(int64_t now) {
-    const int cy = lines.empty() ? 97 : 81;
+    const int cy = faceY;
     for (int x : {98, 222}) canvas.fillRect(x - 20, cy - 20, 41, 41, bg);
     eyes(cy, now);
     canvas.fillRect(139, cy + 28, 43, 35, bg);
@@ -195,53 +220,95 @@ inline void speakingFrame(int64_t now) {
     painted = now;
 }
 
-inline void drawCaption(int page) {
+inline void drawCaption(const std::vector<std::string>& text, int page, uint32_t color) {
     canvas.setTextDatum(textdatum_t::top_center);
-    canvas.setTextColor(ink, bg);
-    for (int i = 0; i < 2 && page * 2 + i < static_cast<int>(lines.size()); ++i)
-        canvas.drawString(lines[page * 2 + i].c_str(), 160, 151 + i * 22);
+    canvas.setTextColor(color, bg);
+    size_t first = 2 * page;
+    bool two = first + 1 < text.size();
+    canvas.drawString(text[first].c_str(), 160, subtitleY + (two ? 0 : 11));
+    if (two) canvas.drawString(text[first+1].c_str(), 160, subtitleY + 22);
 }
 
+// The input moves from lines to heard as soon as the reply is available.
+// Track the page and speaker separately from the eye/mouth refresh clock.
+struct Subtitle {
+    bool input;
+    int page;
+    bool operator==(const Subtitle &) const = default;
+};
+static Subtitle visible{false, -1};
+
+inline Subtitle subtitleAt(int64_t now) {
+    if (state == State::Thinking) return {true, lines.empty() ? -1 : 0};
+    if (now < heardUntil && !heard.empty())
+        return {true, int((now - heardFrom) / heardPageUs)};
+    const int pages = int(((reviewing ? heard : lines).size()+1)/2);
+    if (!pages) return {false, -1};
+    const int page = int((now - std::max(entered, heardUntil)) / (pageMs * 1000LL));
+    if (state == State::Ready && !reviewing && page >= pages) return {false, -1};
+    return {reviewing, page % pages};
+}
+
+inline void paintSubtitle(Subtitle sub) {
+    visible = sub;
+    if (sub.page < 0) return;
+    const auto &text = sub.input && state != State::Thinking ? heard : lines;
+    drawCaption(text, sub.page, sub.input ? mint : ink);
+}
+
+inline void drawMeter() {
+    canvas.setTextDatum(textdatum_t::top_center);
+    // A symmetric input meter follows the microphone during the whole turn.
+    if (secondsLeft>0 && secondsLeft<=3) {
+        canvas.setTextColor(coral,bg);
+        canvas.drawString(secondsLeft==3 ? "3" : secondsLeft==2 ? "2" : "1",160,172);
+    }
+    const int lit = std::lround(mouth * 5);
+    for (int i = -5; i <= 5; ++i) {
+        int height = 4 + 2 * (5 - std::abs(i));
+        canvas.fillRoundRect(157 + i * 9, 210 - height / 2, 6, height, 2,
+                             std::abs(i) <= lit ? mint : 0x363E40);
+    }
+}
 inline void draw(int64_t now) {
     updateBattery(now);
     if (state == State::Settings) { drawSettings(); painted = now; return; }
     const int64_t ms = (now - entered) / 1000;
-    const bool idle = state == State::Ready, listening = state == State::Listening;
-    const int pages = (lines.size() + 1) / 2;
-    bool captioned = !lines.empty() && (!idle || ms < std::max(8500, pages * 3500));
+    const bool listening = state == State::Listening;
+    if (reviewing && ms >= std::max(5000, int((heard.size()+1)/2)*pageMs))
+        reviewing = false;
     canvas.fillScreen(bg);
     canvas.setTextDatum(textdatum_t::top_center);
-    if (!idle) {
-        uint32_t color = state == State::Retry ? coral : mint;
-        canvas.setTextColor(color, bg);
-        canvas.drawString(status.c_str(), 160, 9);
-    }
-    // Compact the face only while captions need the space below its mouth.
-    const int cy = captioned ? 81 : 97;
+    const int cy = faceY;
     eyes(cy,now);
     const uint32_t cheek = listening || state == State::Speaking ? 0xCD8273 : 0x83584F;
     for (int x : {67, 253}) {
         canvas.fillEllipse(x, cy + 24, 10, 3, cheek);
     }
     drawMouth(cy);
-    if (captioned) drawCaption((ms / 3500) % pages);
-    if (idle || state == State::Retry) {
-        canvas.setTextColor(0xABB7B7, bg);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.drawString(headAvailable ? "頭か顔をタップしてお話し" : "顔をタップしてお話し", 160, 207);
-        canvas.drawString("顔長押しで声の設定", 160, 229);
+    if (state == State::Retry) {
+        canvas.setTextColor(coral, bg);
+        canvas.drawString(status.c_str(), 160, subtitleY+11);
+    } else if (state == State::Recognizing) {
+        for (int x : {146,160,174}) canvas.fillCircle(x, 192, 3, mint);
     } else if (listening) {
-        // A symmetric input meter follows the microphone during the whole turn.
-        const int lit = std::lround(mouth * 5);
-        for (int i = -5; i <= 5; ++i) {
-            int height = 4 + 2 * (5 - std::abs(i));
-            canvas.fillRoundRect(157 + i * 9, 210 - height / 2, 6, height, 2,
-                                 std::abs(i) <= lit ? mint : 0x363E40);
-        }
+        drawMeter();
+    } else {
+        paintSubtitle(subtitleAt(now));
     }
     drawBattery();
     canvas.pushSprite(0, 0);
     painted = now;
+}
+
+// A horizontal flick swaps the last reply for the transcription, without
+// starting the microphone. A second flick returns to the reply.
+inline void toggleTranscript() {
+    if (state != State::Ready || heard.empty() || sleeping) return;
+    reviewing = !reviewing && esp_timer_get_time() >= heardUntil;
+    heardUntil = 0;
+    entered = lastActivity = esp_timer_get_time();
+    draw(entered);
 }
 
 inline bool activity() {
@@ -259,41 +326,50 @@ inline bool sleepIfIdle() {
         esp_timer_get_time() - lastActivity < idleTimeoutUs) return false;
     M5.Display.sleep();  // Panel and backlight only; the two touch sensors keep polling.
     sleeping = true;
+    reviewing = false;
+    heard.clear();
+    heardUntil = 0;
+    lines.clear();
     return true;
 }
 
 // During inference react() updates just the eyes. On the way to playback
-// the mouth stays closed and the new reply remains on subtitle page zero.
+// the mouth stays closed and the transcription stays readable.
 inline void show(State next, const char *label) {
     const auto previous = state;
+    reviewing = false;
+    if (next == State::Settings || next == State::Retry) lines.clear();
+    secondsLeft = 0;
+    if (next==State::Settings || next==State::Listening || next==State::Retry) {
+        heard.clear();
+        heardUntil = 0;
+    }
     state = next;
     status = label;
     entered = lastActivity = esp_timer_get_time();
+    if (next == State::Thinking) {
+        heardFrom = entered;
+        heardUntil = entered + ((lines.size()+1)/2)*heardPageUs;
+    }
     mouth = 0;
     const bool reply = previous == State::Thinking && next == State::Rendering;
     const bool startVoice = previous == State::Rendering && next == State::Speaking;
-    const int cy = lines.empty() ? 97 : 81;
+    const int cy = faceY;
     if ((reply || startVoice) && lastEyeY == cy) {
         auto send = [](int x, int y, int w, int h) {
             M5.Display.setClipRect(x, y, w, h);
             canvas.pushSprite(0, 0);
         };
-        updateBattery(entered);
-        canvas.fillRect(64, 4, 256, 26, bg);
-        canvas.setTextDatum(textdatum_t::top_center);
-        canvas.setTextColor(mint, bg);
-        canvas.drawString(status.c_str(), 160, 9);
-        drawBattery();
-        send(64, 4, 256, 26);
         for (int x : {98, 222}) canvas.fillRect(x - 24, cy - 23, 49, 44, bg);
         eyes(cy, entered);
         if (startVoice)
             for (int x : {67, 253}) canvas.fillEllipse(x, cy + 24, 10, 3, 0xCD8273);
         for (int x : {56, 197}) send(x, cy - 23, 67, 52);
-        if (reply && !lines.empty()) {
-            canvas.fillRect(0, 149, 320, 46, bg);
-            drawCaption(0);
-            send(0, 149, 320, 46);
+        const auto sub = subtitleAt(entered);
+        if (sub != visible) {
+            canvas.fillRect(0, subtitleY, 320, 44, bg);
+            paintSubtitle(sub);
+            send(0, subtitleY, 320, 44);
         }
         M5.Display.clearClipRect();
         painted = entered;
@@ -306,8 +382,16 @@ inline void tick(float voice = 0) {
     if (sleeping || now - painted < 50000) return;
     if (state == State::Settings && now < batteryDue) return;
     mouth = voice > mouth ? voice : .40f * mouth + .60f * voice;
-    if (state == State::Speaking && now < batteryDue &&
-        (lines.size() <= 2 || (now - entered) / 3500000 == (painted - entered) / 3500000))
+    // Keep the high-priority capture task off the LCD bus between blinks.
+    if (state == State::Listening && now < batteryDue && gaze(now) == lastGaze) {
+        canvas.fillRect(108, 170, 104, 50, bg);
+        drawMeter();
+        M5.Display.setClipRect(108, 170, 104, 50);
+        canvas.pushSprite(0, 0);
+        M5.Display.clearClipRect();
+        painted = now;
+    } else if (state == State::Speaking && now < batteryDue &&
+        subtitleAt(now) == visible)
         speakingFrame(now);
     else
         draw(now);

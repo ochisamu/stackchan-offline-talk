@@ -3,6 +3,7 @@
 #include "../chibi.hpp"
 #include "../student/compute.h"
 #include <string>
+#include <string_view>
 #include <memory>
 #include <cstdio>
 #ifdef ESP_PLATFORM
@@ -64,59 +65,129 @@ bool verifyWeights() {
 
 struct Mora { int c,v,level=1,boundary=0; };
 constexpr int Limit=48;
+// Compile the canonical mora list into a direct lookup. Column zero holds
+// single kana. Other columns are the small kana that can form a digraph.
+constexpr int smallColumn(unsigned k) {
+    switch(k) {
+        case 1: return 1; case 3: return 2; case 5: return 3; // ァィゥ
+        case 7: return 4; case 9: return 5; // ェォ
+        case 67: return 6; case 69: return 7; case 71: return 8; // ャュョ
+        case 78: return 9; // ヮ
+        default: return 0;
+    }
+}
+struct Pair { uint8_t c,v; };
+struct KanaIndex {
+    Pair rows[91][10]{};
+    static constexpr unsigned code(const char *p) {
+        return ((p[1]&63)*64 + (p[2]&63)) - 0xa0;
+    }
+    constexpr KanaIndex() {
+        for (auto &k:kana) {
+            int col=k.text[3] ? smallColumn(code(k.text+3)) : 0;
+            rows[code(k.text)][col]={uint8_t(k.c),uint8_t(k.v)};
+        }
+    }
+};
+static constexpr KanaIndex indexByKana{};
+
+// The LM normally emits phonetic kana already. In unsegmented hiragana
+// only contract familiar spellings. A blanket o+u rule breaks きょお|うれしい.
+// Match the original spelling so a conversion never feeds the next rule.
+static unsigned spokenVowel(string_view prefix,unsigned u,const char *next) {
+    // Only inspect the right context for words whose target is medial.
+    if (u==U'う') {
+        static constexpr string_view keep[]={"おもう","さそう","おそう","よそう","つどう","まどう"};
+        for (auto word:keep) if (prefix.ends_with(word)) return u;
+        if ((prefix.ends_with("とう") && (!strncmp(next,"きょう",9) ||
+            !strncmp(next,"さん",6) || !strncmp(next,"ふ",3))) ||
+            (prefix.ends_with("おう") && !strncmp(next,"む",3)) ||
+            (prefix.ends_with("こう") && (!strncmp(next,"えん",6) || !strncmp(next,"しよう",9))))
+            return U'お';
+        static constexpr string_view words[]={
+            "どう","そう","おはよう","ありがとう","きょう","きのう","ほんとう",
+            "おめでとう","しょう","じょう","しよう","いこう","みよう","たべよう",
+            "あそぼう","やすもう","がんばろう","かえろう","だろう","やろう","なろう"
+        };
+        for (auto word:words) if (prefix.ends_with(word)) return U'お';
+        if (prefix=="もう" || prefix=="こう" || prefix=="よう") return U'お';
+    } else if (u==U'い') {
+        if ((prefix.ends_with("えい") && (!strncmp(next,"が",3) || !strncmp(next,"ご",3))) ||
+            (prefix.ends_with("へい") && !strncmp(next,"き",3)) ||
+            (prefix.ends_with("せい") && !strncmp(next,"かい",6)) ||
+            (prefix.ends_with("てい") && !strncmp(next,"ねい",6)) ||
+            (prefix.ends_with("れい") && !strncmp(next,"ぞうこ",9)) ||
+            prefix.ends_with("せんせい") || prefix.ends_with("きれい") || prefix.ends_with("ていねい"))
+            return U'え';
+    }
+    return u;
+}
+
 struct Input {
     string key;
     Mora m[Limit];
     int n=0;
     bool parse(const char *text) {
-        string s;
+        constexpr uint8_t pause=0xff, prolong=0x5c;
+        uint8_t units[2*Limit+1]{};
+        size_t count=0;
+        const char *start=text;
         while (*text) {
-            if (*text==' '||*text=='.'||*text==','||*text=='!'||*text=='?') {
-                if (!s.empty()) s+='|';
-                ++text;
+            unsigned u;
+            if (uint8_t(*text)<128) u=uint8_t(*text++);
+            else {
+                if ((uint8_t(*text)&0xf0)!=0xe0 || (text[1]&0xc0)!=0x80 ||
+                    (text[2]&0xc0)!=0x80) return false;
+                u=((text[0]&15)<<12)|((text[1]&63)<<6)|(text[2]&63);
+                text+=3;
+            }
+            // A space separates words without forcing a silent interval.
+            if (u==' ' || u=='\t' || u==0x3000) { start=text; continue; }
+            if (u=='.'||u==','||u=='!'||u=='?'||u=='\r'||u=='\n'||
+                u==0x3002 || u==0x3001 || u==0xff01 || u==0xff1f) {
+                if (count && units[count-1]!=pause) {
+                    if (count==2*Limit) return false;
+                    units[count++]=pause;
+                }
+                start=text;
                 continue;
             }
-            if ((uint8_t(*text)&0xf0)!=0xe0 || !text[1] || !text[2]) return false;
-            unsigned u=((text[0]&15)<<12)|((text[1]&63)<<6)|(text[2]&63);
-            text+=3;
-            if (u==0x3002 || u==0x3001 || u==0xff01 || u==0xff1f) {
-                if (!s.empty()) s+='|';
-                continue;
-            }
+            if (count==2*Limit) return false;
+            if (u==U'う' || u==U'い')
+                u=spokenVowel(string_view(start,text-start),u,text);
             if (u>=0x3041&&u<=0x3096) u+=96;
-            if (u<0x30a1 || u>0x30fc || s.size()>240) return false;
-            char unit[4]={char(0xe0|(u>>12)),char(0x80|((u>>6)&63)),char(0x80|(u&63)),0};
-            s+=unit;
-            if (u<=0x30f6) {
-                u-=96;unit[1]=char(0x80|((u>>6)&63));unit[2]=char(0x80|(u&63));
-            }
-            key+=unit;
+            if (u<0x30a1 || u>0x30fc || u==0x30fb) return false;
+            units[count++]=uint8_t(u-0x30a0);
+            if (u<=0x30f6) u-=96;
+            char unit[3]={char(0xe0|(u>>12)),char(0x80|((u>>6)&63)),char(0x80|(u&63))};
+            key.append(unit,3);
         }
-        // The LM normally sends phonetic kana. Keep orthographic greetings
-        // pronounced correctly in free text and USB tests as well.
-        if (s.starts_with("コンニチハ") || s.starts_with("コンバンハ")) {
-            s.replace(12,3,"ワ");
+        if (count>=5 && units[4]==(U'ハ'-0x30a0) &&
+            (key.starts_with("こんにちは") || key.starts_with("こんばんは"))) {
+            units[4]=U'ワ'-0x30a0;
             key.replace(12,3,"わ");
         }
         int vowel=0;
-        for (size_t i=0;i<s.size();) {
-            if (s[i]=='|') {
+        for (size_t i=0;i<count;) {
+            unsigned k=units[i++];
+            if (k==pause) {
                 if (n) m[n-1].boundary=5;
-                ++i;continue;
+                continue;
             }
             if (n>=Limit) return false;
-            if (!s.compare(i,3,"ー")) {
+            if (k==prolong) {
                 if (!vowel) return false;
-                m[n++]={0,vowel};i+=3;continue;
+                m[n++]={0,vowel};
+                continue;
             }
-            const Kana *match=nullptr;
-            for (auto &k:kana) {
-                if (!s.compare(i,strlen(k.text),k.text)) {match=&k;break;}
-            }
-            if (!match) return false;
-            i+=strlen(match->text);
-            m[n++]={match->c,match->v};
-            if (match->v>=8 && match->v<=12) vowel=match->v;
+            const auto &row=indexByKana.rows[k];
+            int col=smallColumn(units[i]);
+            if (col && row[col].v) ++i;
+            else col=0;
+            Pair match=row[col];
+            if (!match.v) return false;
+            m[n++]={match.c,match.v};
+            if (match.v>=8 && match.v<=12) vowel=match.v;
         }
         if (n) m[n-1].boundary=0;
         return n>0;

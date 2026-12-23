@@ -258,8 +258,8 @@ void Recognizer::preview_encoder(const float *samples, int n_samples) {
     const int64_t start = now_us();
     auto state = std::move(stream_cache_); // any exception invalidates partial history
     if (!state) state = std::make_unique<EncoderStreamCache>(cfg_);
-    if (!state->matches(samples,n_samples)) {
-        state->front.count = state->prepared = state->total_frames = state->pcm_count = 0;
+    if (!state->retain(samples,n_samples,cfg_)) {
+        state->checkpoint = state->front.count = state->prepared = state->total_frames = state->pcm_count = 0;
         for (auto &layer : state->layers) layer.kv_len = layer.conv_len = 0;
     }
     const int first = state->total_frames;
@@ -290,8 +290,15 @@ void Recognizer::preview_encoder(const float *samples, int n_samples) {
         state->pcm_count = required;
         state->prepared = target;
     }
-    if (first < end)
+    if (first < end) {
+        state->checkpoint = first;
+        if (first) for (auto &layer : state->layers) {
+            auto *h = layer.conv_hist.data();
+            const int stride = (cfg_.kernel-1)*cfg_.d;
+            std::memcpy(h+stride,h,stride*sizeof(float));
+        }
         run_conformer_encoder(*this,state->encoded.data()+first*cfg_.d,end-first,chunk,0,state.get());
+    }
     state->elapsed += now_us()-start;
     stream_cache_ = std::move(state);
 }
@@ -373,7 +380,7 @@ void Recognizer::preview_teacher(const float *samples, int n) {
     if (!teacher_) teacher_ = std::make_unique<TeacherPrefix>(cfg_);
     auto &state = *teacher_;
     auto &front = state.front;
-    if (!state.matches(samples,n)) state.samples = front.count = 0;
+    state.retain(samples,n,cfg_);
     if (end <= front.count) return;
 
     TeacherScope scope(*this);
@@ -412,26 +419,27 @@ Result Recognizer::recognize(const float *samples, int n_samples, Timings *timin
     int matched_samples = 0;
     Result draft;
     bool verify_tail = false;
+    ShortScores scores;
     if (!long_turn) {
         teacher_.reset();
         const int pad = int(std::lround(cfg_.pad*cfg_.sample_rate));
         const int extra = encoder_frames(n_samples+pad)%cfg_.stream_chunk;
-        draft = decode_once(samples,fast_samples(samples,n_samples,extra),&fast,opt,&front);
+        draft = decode_once(samples,fast_samples(samples,n_samples,extra),&fast,opt,&front,&scores);
         // Accept the fast result only when the geometric mean of the
         // peak CTC probabilities reaches 90 percent.
-        if (!draft.kana.empty() && !fast.review_keyword && fast.frame_loss <= 0.10536052f) {
+        if (!scores.review && !draft.kana.empty() && !fast.review_keyword && fast.frame_loss <= 0.10536052f) {
             if (!fast.tail_candidate) {
                 if (timings) *timings = fast;
                 return draft;
             }
             verify_tail = true;
         }
-    } else if (teacher_ && samples && teacher_->matches(samples,n_samples)) {
+    } else if (teacher_ && samples && teacher_->retain(samples,n_samples,cfg_)) {
         matched_samples = teacher_->samples;
         front = std::move(teacher_->front);
     } else if (stream_cache_) {
         fast.preview_ms = stream_cache_->elapsed / 1000.;
-        if (samples && stream_cache_->matches(samples,n_samples))
+        if (samples && stream_cache_->retain(samples,n_samples,cfg_))
             front=std::move(stream_cache_->front);
     }
     discard_preview();
@@ -444,7 +452,8 @@ Result Recognizer::recognize(const float *samples, int n_samples, Timings *timin
 #endif
     Result result;
     try {
-        result=decode_once(samples,n_samples,&slow,full_opt,&front);
+        result=decode_once(samples,n_samples,&slow,full_opt,&front,
+                           long_turn || verify_tail || fast.review_keyword ? nullptr : &scores);
     } catch (const Cancelled &) {
         // A pause can start a provisional decode. If speech resumes,
         // rebuild the PCM guard from the still-borrowed matching input.
@@ -480,7 +489,7 @@ Result Recognizer::recognize(const float *samples, int n_samples, Timings *timin
 }
 
 Result Recognizer::decode_once(const float *samples, int n_samples, Timings *timings, const RecognizeOptions &opt,
-                               FrontendRows *shared) {
+                               FrontendRows *shared, ShortScores *scores) {
     struct CancelScope {
         const std::atomic<bool> *&slot;
         ~CancelScope() { slot = nullptr; }
@@ -510,8 +519,8 @@ Result Recognizer::decode_once(const float *samples, int n_samples, Timings *tim
     if (stream) {
         tm.preview_ms = stream->elapsed/1000.0;
         if (opt.streaming_enc && T_enc <= EncoderStreamCache::capacity &&
-            stream->total_frames <= stream->prepared && stream->prepared <= T_enc &&
-            stream->matches(samples,n_samples)) {
+            stream->total_frames <= stream->prepared && stream->retain(samples,n_samples,cfg_) &&
+            stream->prepared <= T_enc) {
             first = stream->total_frames;
             tm.encoded_prefix = first;
         } else stream.reset();
@@ -581,7 +590,7 @@ Result Recognizer::decode_once(const float *samples, int n_samples, Timings *tim
     check_encoder_output(enc_out.data(),size_t(T_enc)*cfg_.d);
 #endif
     auto kana_toks = run_kana_ctc(*this, enc_out.data(), T_enc, short_clip,
-                                  paired_model() && opt.streaming_enc ? &tm : nullptr);
+                                  paired_model() && opt.streaming_enc ? &tm : nullptr, scores);
     res.kana = decode_kana(kana_toks);
 
     tm.ctc_ms = (now_us()-t3) / 1000.0;

@@ -179,7 +179,9 @@ void conformer_self_attention(const Recognizer &rec, const std::string &pref,
     normalized_projection(rec,pref,".qkv",x+size_t(skip+edges.first)*d,edges.size(),
                           qkv.data()+size_t(edges.first)*3*d,3*d);
     edges.restore(qkv.data(), 3*d);
-    AlignedBuf<float> ctx((size_t)T * d);
+    // The short recheck fits up to 76 KiB of context in a contiguous
+    // internal block. Longer turns leave this space for the head buffers.
+    AlignedBuf<float> ctx((size_t)T * d,T<=76);
     if (chunk > 0) {
         masked_attention(qkv.data(), T, d, heads, chunk, left, rot, ctx.data(), history);
         linear_quant(ctx.data(), T, rec.tensor(pref + ".out.weight"), rec.tensor(pref + ".out.bias").f32(),
@@ -283,7 +285,9 @@ void conformer_ff(const Recognizer &rec, const std::string &pref,
 
     // Feed-forward blocks do not mix frames. Finish a stripe through
     // both projections while its 1024-wide activation still fits in SRAM.
-    const int stripe=std::min(48,T);
+    // Allow a slightly wider stripe if it saves an entire weight pass.
+    // Otherwise keep the 48-row working set for the common two-pass case.
+    const int stripe=T<=56 ? T : (T>96 && T<=112 ? (T+1)/2 : 48);
     AlignedBuf<int8_t> h_q((size_t)stripe * ff,true);
     AlignedBuf<float> h_s(stripe), h_m(stripe);
     AlignedBuf<int8_t> ln_q(size_t(stripe)*d,true);
@@ -318,7 +322,8 @@ void conformer_conv(const Recognizer &rec, const std::string &pref,
     normalized_projection(rec,pref,".up",x,T,up_out.data(),2*d);
 
     // GLU(up_out): a * sigmoid(b) -> [T, d]
-    AlignedBuf<float> glu((size_t)T * d);
+    // Up to 15 successive depthwise windows read each GLU row.
+    AlignedBuf<float> glu((size_t)T * d,T<=76);
     const auto &sig = sigmoid_lut();
     parallel_for_chunks(T, balanced_chunk(T, 32), [&](int t0, int t1) {
         for (int t = t0; t < t1; t++) {
@@ -435,12 +440,38 @@ EncoderStreamCache::EncoderStreamCache(const Config &cfg)
         layer.v_s.reset(capacity*cfg.heads);
         // Keep the allocation above the internal-RAM preference threshold.
         layer.conv_hist.reserve(4097);
-        layer.conv_hist.resize((cfg.kernel-1)*cfg.d);
+        layer.conv_hist.resize(2*(cfg.kernel-1)*cfg.d);
     }
 }
 
-bool EncoderStreamCache::matches(const float *samples, int n) const {
-    return pcm_count <= n && !std::memcmp(samples, pcm.data(), pcm_count*sizeof(float));
+// A late gain ramp can change the last chunk without changing the
+// preceding context. Keep only complete chunks with byte-identical input,
+// including every sample of the last seven-mel convolution window.
+bool EncoderStreamCache::retain(const float *samples, int n, const Config &cfg) {
+    auto matches = [&](int k) {
+        return k >= 0 && k <= n && !std::memcmp(samples, pcm.data(), size_t(k)*sizeof(float));
+    };
+    if (matches(pcm_count)) return true;
+    const int pad = int(std::lround(cfg.pad*cfg.sample_rate));
+    auto need = [&](int t) { return (4*t+2)*cfg.hop+cfg.window-pad; };
+    if (!total_frames || !matches(need(total_frames))) {
+        if (!checkpoint || !matches(need(checkpoint))) return false;
+        total_frames = checkpoint;
+        checkpoint = 0;
+        for (auto &layer : layers) {
+            // K/V rows and encoded outputs are append-only. Only the
+            // causal convolution needs its previous rolling history.
+            layer.kv_len = total_frames;
+            layer.conv_len = std::min(total_frames,cfg.kernel-1);
+            const int stride = (cfg.kernel-1)*cfg.d;
+            auto *h = layer.conv_hist.data();
+            std::memcpy(h,h+stride,stride*sizeof(float));
+        }
+    }
+    prepared = total_frames;
+    front.count = std::min(front.count,prepared);
+    pcm_count = need(prepared);
+    return true;
 }
 
 void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, int left,
@@ -478,12 +509,22 @@ void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, in
         rows.restore(tail,d);
         auto *history = state ? &state->layers[l] : nullptr;
         conformer_self_attention(rec, p + ".attn", x, x, T, chunk, left, rot, rows, history, skip ? prefix : nullptr);
-        if (skip) {
-            // A provisional tail can still be cancelled during attention.
-            // Release the prefix before allocating the next full QKV matrix.
+        // Speech can resume after the first attention pass. Keep the
+        // input rows and QKV through the second block's attention so a
+        // cancelled decode can restore the original PCM-guarded prefix.
+        // Longer inputs need that memory for the next full QKV allocation.
+        if (prefix && l == (T <= 200 ? 1 : 0)) {
             rec.check_cancel();
             *prefix = {};
         }
+#ifdef ASR6_TEST_ENCODER
+        // Exercise the same cancellation point as a mid-sentence pause.
+        extern bool cancel_after_attention;
+        if (skip && cancel_after_attention) {
+            cancel_after_attention=false;
+            throw Cancelled();
+        }
+#endif
         conformer_conv(rec, p + ".conv", x, x, T, history ? &history->conv_hist : nullptr,
                        history ? &history->conv_len : nullptr);
         conformer_ff(rec, p + ".ff2", x, x, T, 0.5f);

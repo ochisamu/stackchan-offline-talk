@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "reading.h"
+#include "src/ctc.h"
 #include <fstream>
 #include <vector>
 // Cover the SiLU table edges and the unbounded tail on both workers.
@@ -32,6 +33,7 @@ static bool check_silu_rows() {
 
 #ifdef ASR6_TEST_ENCODER
 namespace chibi_asr {
+namespace detail { bool cancel_after_attention=false; }
 using Outputs = std::vector<std::vector<uint8_t>>;
 static Outputs *capture = nullptr;
 void check_encoder_output(const float *data, size_t n) {
@@ -47,6 +49,9 @@ int main(int argc,char **argv) {
     chibi_asr::set_num_threads(2);
     chibi_asr::Recognizer rec(chibi_asr::load_model_file(argv[1]), 0, true);
     if (!check_silu_rows()) return 5;
+#ifdef ASR6_TEST_ENCODER
+    if (!chibi_asr::detail::check_kana_ranking()) return 6;
+#endif
     float pcm[16000]{};
     if(!rec.recognize(pcm,16000).kana.empty()) return 3;
     pcm[4000]=.2f;
@@ -80,6 +85,9 @@ int main(int argc,char **argv) {
 #ifdef ASR6_TEST_ENCODER
         chibi_asr::capture = nullptr;
 #endif
+        const bool rewind = verify && opts.streaming_enc && rec.paired_model() &&
+                            rec.config().stream_chunk == 20 &&
+                            x.size() >= 25600 && x.size() <= 40000 && i%2;
         if (verify && opts.streaming_enc) {
             // A changed gain invalidates even an otherwise complete chunk.
             if (i==2 && x.size()>=16000) {
@@ -90,8 +98,17 @@ int main(int argc,char **argv) {
                 if (tm.encoded_prefix || (tm.shared_frames && tm.full_context==1) || fresh.kana!=expected.kana) return 7;
             }
             const int limit = rec.paired_model() ? 40000 : 96000;
-            for (int n=13760;n<int(x.size()) && n<=limit;n+=1280)
-                rec.preview_encoder(x.data(),n);
+            if (rewind) {
+                // A late gain correction inside chunk two must leave the
+                // first chunk usable, with exactly its old causal history.
+                auto changed=x;
+                changed[17600]+=.01f;
+                rec.preview_encoder(changed.data(),15040);
+                rec.preview_encoder(changed.data(),23040);
+            } else {
+                for (int n=13760;n<int(x.size()) && n<=limit;n+=1280)
+                    rec.preview_encoder(x.data(),n);
+            }
             if (rec.paired_model() && x.size()>40000) {
                 // Exercise incremental teacher work, cancellation and exact
                 // rejection of a changed conditioned prefix on the final pass.
@@ -105,6 +122,7 @@ int main(int argc,char **argv) {
                 for (int n=40001;n<int(x.size());n+=7680) rec.preview_teacher(x.data(),n);
                 auto prefix=x;
                 if (i%2) prefix[0]+=.001f;
+                else if (i%4==2 && x.size()<160000) prefix[36000]+=.001f;
                 rec.preview_teacher(prefix.data(),int(prefix.size()));
                 if (!(i%2)) {
                     // Abort a provisional full pass before attention. The
@@ -113,6 +131,17 @@ int main(int argc,char **argv) {
                     try { rec.recognize(x.data(),x.size(),nullptr,opts); return 11; }
                     catch (const chibi_asr::Cancelled &) {}
                     rec.continue_decode=nullptr;
+#ifdef ASR6_TEST_ENCODER
+                    // A second cancellation after attention must preserve
+                    // the same prefix. The shared frame check below also
+                    // rejects a silent fallback to an uncached full pass.
+                    if (expected.frames <= 200) {
+                        chibi_asr::detail::cancel_after_attention=true;
+                        try { rec.recognize(x.data(),x.size(),nullptr,opts); return 12; }
+                        catch (const chibi_asr::Cancelled &) {}
+                        if (chibi_asr::detail::cancel_after_attention) return 13;
+                    }
+#endif
                 }
             }
         } else if (verify) {
@@ -143,6 +172,7 @@ int main(int argc,char **argv) {
             return 9;
         }
 #endif
+        if (rewind && tm.encoded_prefix!=20) return 14;
         if (verify && opts.streaming_enc && tm.full_context==1 && bool(i%2)==bool(tm.shared_frames))
             return 10;
         if (verify && opts.streaming_enc && tm.encoded_prefix) {

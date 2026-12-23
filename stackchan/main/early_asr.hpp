@@ -11,7 +11,7 @@
 #include <atomic>
 #include <cstdlib>
 
-// There is only one recognizer. A 300 ms pause makes the retained prefix
+// There is only one recognizer. A 480 ms pause makes the retained prefix
 // immutable, but does not commit the turn. If speech resumes, reuse the
 // loaded model, discard the old scores and recondition the entire clip.
 class EarlyAsr {
@@ -19,6 +19,7 @@ class EarlyAsr {
     TaskHandle_t task = nullptr;
     const int16_t *clip = nullptr;
     int pad = 0;
+    std::atomic<Utterance::QuietGap> gap{Utterance::QuietGap{}};
     static constexpr int maxFrames = Utterance::maxVoiceFrames + Utterance::preRollFrames;
     AsrFrame *frames = nullptr;
     std::atomic<int> measured{0};
@@ -72,7 +73,12 @@ class EarlyAsr {
         std::fill_n(audio, pad, 0.f);
         const int anchor = asrAnchor(size, pad);
         conditionForAsr(clip, count, audio + pad, measured.load() >= count ? frames : nullptr, anchor);
-        const auto span = asrSpan(audio, size);
+        const int kept = gap.load().compact(audio + pad, count);
+        // Later syllables can move the gain ramp. The recognizer verifies
+        // the conditioned samples before reusing any preview rows.
+        int limit = kept + pad;
+        recoverQuietEnd(audio, limit, preview && limit<=40000 ? &limit : nullptr);
+        const auto span = asrSpan(audio, limit);
         if (preview) {
             asr6_preview(span.data,span.samples,[](void *context) {
                 auto &self=*static_cast<EarlyAsr *>(context);
@@ -140,6 +146,7 @@ public:
         }
         if (!task) return;
         const int count = vad.endSample() - vad.firstSample();
+        gap.store(vad.pause());
         static_assert(Utterance::samples == 320);
         if (frames && count <= maxFrames * Utterance::samples) {
             int at = measured.load();
@@ -151,12 +158,12 @@ public:
         }
         int n = vad.tailReady() ? count : 0;
         if (requested.exchange(n) != n && n) xSemaphoreGive(wake);
-        // Include pre-roll. Start speculative work one 80 ms block before
-        // the gain anchor. Each reuse checks the conditioned PCM byte for byte.
+        // Include pre-roll. Wait for the gain anchor to avoid redoing
+        // the first chunk when the first vowel changes the gain.
         constexpr int samplesPerMs=Utterance::rate/1000;
 #ifdef K151_ENC_PREVIEW
         const int step = count+pad>40000 ? 160 : 80;
-        if (!n && count+pad>=860*samplesPerMs &&
+        if (!n && count+pad>=940*samplesPerMs &&
             count-previewCount.load()>=step*samplesPerMs) {
 #else
         if (!n && count+pad>=1200*samplesPerMs && count+pad<=2400*samplesPerMs &&

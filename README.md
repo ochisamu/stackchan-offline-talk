@@ -1,5 +1,7 @@
 # スタックチャンと話そう
 
+> 開発版では固定の返事と生成後の言い換えを廃止し、[対話モデル v5 の7回目の追加学習](stackchan/training/conversation7/)を試しています。以下の v0.5.0 は変更前の配布版です。
+
 **[v0.5.0 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.5.0/stackchan-k151-offline-talk-v0.5.0.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md)
 
 頭にそっと触れて「こんにちは」。スタックチャンがこちらを向いて、日本語で返事をします。M5Stack StackChan K151 の内蔵マイクとスピーカーを使い、聞き取りから返事の生成、読み上げまで ESP32-S3 上で動きます。書き込みが済めば、Wi-Fi・APIキー・PCは不要です。
@@ -55,7 +57,7 @@ LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部�
 | --- | --- |
 | 声の検出 | WebRTC VAD（libfvad）。発話直前の音も保持します。 |
 | 日本語の聞き取り | [chibi-asr](stackchan/asr_s3/) のかな認識。4層と6層を使い分けます。 |
-| 返事の生成 | 約291万パラメータの日本語対話モデルv5。操作案内などは端末内の知識表も使います。 |
+| 返事の生成 | 約291万パラメータの日本語対話モデルv5。開発版ではすべての返事を本体で生成します。 |
 | 読み上げ | chibi-tts（mio、蒸留版）と LexiBit-Yomi Fast から蒸留したかな用のモデル。 |
 
 短いやりとりを想定した実験用ファームです。似た音の名前や長い文は聞き違えることがあり、返事が文脈から外れることもあります。[対話モデルの評価と実際の誤答例](stackchan/training/corrections/RESULTS.md)

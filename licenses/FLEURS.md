@@ -15,3 +15,9 @@ python3 tools/build_mora_prior.py \
 ```
 
 `FLEURS_JA` は保存先のディレクトリを指します。入力ファイルの SHA-256 を確認してから表を作ります。通常のファームビルドでは生成済みの表を使えます。
+
+## 開発版の chibi-asr
+
+[長文のかな推定表](../stackchan/asr_s3/src/long_prior.inc)と[音響モデルの出力層の差分](../stackchan/asr_s3/src/head_delta.inc)も、上記 Google FLEURS 日本語版の train を使用しています。前者は自動生成した読みを集計して量子化しました。後者は音声と読みで6層モデルの出力層を調整し、71行の差分を4ビットに量子化しました。[学習と評価の手順](../stackchan/asr_s3/distill/README.md)に条件を記録しています。
+
+[長い発話用の差分](../stackchan/asr_s3/src/room_delta.inc)も同じ train の録音を使用しています。合成した反響と雑音を加えて出力層を再学習し、元の補正と平均して4ビットに量子化しました。

@@ -66,6 +66,130 @@ int main(int argc, char **argv) {
         }
         return data;
     };
+    // Soft syllables following a strong opening retain their timing.
+    // A stationary noise tail and a single click must stay untouched.
+    {
+        constexpr int frame = Utterance::samples;
+        std::vector<float> pcm(96*frame, .002f);
+        std::fill_n(pcm.begin() + 40*frame, 10*frame, .09f);
+        pcm[65*frame] = .1f;
+        auto original = pcm;
+        assert(!recoverQuietEnd(pcm.data(), pcm.size()) && pcm == original);
+        for (int t : {57,58,61,64,65,66,72,73})
+            std::fill_n(pcm.begin()+t*frame, frame, .009f);
+        original = pcm;
+        auto tentative = original;
+        int limit = 55*frame;
+        assert(!recoverQuietEnd(tentative.data(), limit, &limit));
+        assert(limit==51*frame && tentative==original);
+        limit=62*frame;
+        assert(!recoverQuietEnd(tentative.data(), limit, &limit));
+        assert(limit==62*frame && tentative==original);
+        limit=65*frame;
+        assert(!recoverQuietEnd(tentative.data(), limit, &limit));
+        assert(limit==0 && tentative==original);
+        assert(!recoverQuietEnd(pcm.data(),65*frame) && pcm==original);
+        limit=80*frame;
+        assert(recoverQuietEnd(tentative.data(), limit, &limit));
+        assert(limit==80*frame && tentative[61*frame]==3.f*original[61*frame]);
+        assert(recoverQuietEnd(pcm.data(), pcm.size()));
+        assert(std::equal(pcm.begin(),pcm.begin()+51*frame,original.begin()));
+        assert(pcm[64*frame] == 3.f*original[64*frame]);
+        assert(!recoverQuietEnd(pcm.data(),pcm.size()-1));
+    }
+    // A short opening, then 1.14 s of silence. A completed preview must
+    // not finalize the first syllables while the speaker hesitates.
+    for (bool busy : {false, true}) {
+        Utterance vad;
+        assert(vad.init());
+        Frame blank{};
+        vad.calibrate(blank.data(), 1);
+        auto more = [&](const Frame &x) {
+            assert(vad.push(x.data(), busy) == Utterance::Result::More);
+        };
+        for (int i=157; i<172; ++i) more(frame(i));
+        assert(vad.started());
+        for (int i=0; i<57; ++i) more(blank);
+        assert(vad.tailReady() && !vad.pause().remove);
+        const int prefix = vad.endSample();
+        for (int i=172; i<220; ++i) more(frame(i));
+        assert(vad.endSample() > prefix);
+        const auto gap = vad.pause();
+        assert(gap.remove >= 41 && gap.remove <= 57);
+        const int n = vad.endSample();
+        std::vector<float> audio(n);
+        for (int i=0; i<n; ++i) audio[i] = float(i);
+        assert(gap.compact(audio.data(), prefix) == prefix);
+        const int kept = gap.compact(audio.data(), n);
+        assert(kept == n - gap.remove*Utterance::samples);
+        assert(audio[0] == 0 && audio[kept-1] == n-1);
+        const int join = (gap.after-gap.remove) * Utterance::samples;
+        assert(audio[join-1] == join-1 && audio[join] == gap.after*Utterance::samples);
+    }
+    // Very short turns must still release, even if a fan turns on.
+    for (bool fan : {false,true}) {
+        Utterance vad;
+        assert(vad.init());
+        Frame blank{};
+        vad.calibrate(blank.data(),1);
+        for (int i=157; i<172; ++i)
+            assert(vad.push(frame(i).data()) == Utterance::Result::More);
+        assert(vad.started());
+        int ticks = 0;
+        uint32_t rng=17;
+        for (;ticks<95; ++ticks) {
+            Frame room{};
+            if (fan) {
+                for (int j=0; j<Utterance::samples; ++j) {
+                    rng=rng*1664525u+1013904223u;
+                    room[2*j]=room[2*j+1]=int16_t(int(rng>>24)-128);
+                }
+            }
+            if (vad.push(room.data())==Utterance::Result::End) break;
+        }
+        assert(ticks < 95);
+        const int quietMs = vad.analyzedMs() - vad.endSample()/16 + Utterance::tailFrames*20;
+        assert(quietMs == Utterance::shortSilenceFrames*20);
+        assert(!vad.pause().remove);
+    }
+    // A quiet, stable pitched sound has few zero crossings. Even after
+    // 400 ms it must not become the room noise reference.
+    {
+        Utterance vad;
+        assert(vad.init());
+        Frame blank{}, tone{};
+        vad.calibrate(blank.data(), 1);
+        for (int i=157; i<172; ++i)
+            assert(vad.push(frame(i).data()) == Utterance::Result::More);
+        for (int i=0; i<Utterance::samples; ++i)
+            tone[2*i]=tone[2*i+1]=int16_t(120*std::sin(6.28318530718*i/80));
+        for (int i=0; i<20; ++i)
+            assert(vad.push(tone.data()) == Utterance::Result::More);
+        assert(vad.noiseRms() < 16.f);
+    }
+    // Digital silence followed by quiet stationary noise must not end
+    // the turn before the following speech reaches the detector.
+    {
+        Utterance vad;
+        assert(vad.init());
+        Frame blank{};
+        vad.calibrate(blank.data(), 1);
+        Frame room{};
+        uint32_t rng=7;
+        for (int i=0; i<80; ++i) {
+            if (i>=20) {
+                for (int j=0; j<Utterance::samples; ++j) {
+                    rng=rng*1664525u+1013904223u;
+                    room[2*j]=room[2*j+1]=int16_t(int(rng>>24)-128);
+                }
+            }
+            assert(vad.push(room.data())==Utterance::Result::More);
+        }
+        assert(!vad.started());
+        for (int i=147; i<220; ++i)
+            assert(vad.push(frame(i).data())==Utterance::Result::More);
+        assert(vad.started());
+    }
     // Shift the fixture through every block alignment. A queued block
     // must finish exactly at the usable tail, even after an earlier pause.
     for (int offset = 0; offset < 12; ++offset) {
@@ -83,7 +207,7 @@ int main(int argc, char **argv) {
                 for (int j=0; j<26; ++j) append(j%15);
             append(i);
         }
-        for (int i=0; i<65; ++i) append(i%15);
+        for (int i=0; i<90; ++i) append(i%15);
         vad.calibrate(input.data(), MicSchedule::blockFrames);
         int published = -1, pos = 0;
         auto result = Utterance::Result::More;
@@ -125,15 +249,22 @@ int main(int argc, char **argv) {
                 input.push_back(frame(i));
             }
         }
-        room(60);
+        room(85);
         // The live path calibrates on the same four frames it keeps for ASR.
         std::array<int16_t, 4 * Utterance::samples * 2> prefix;
         for (int i = 0; i < 4; ++i)
             std::copy(input[i].begin(), input[i].end(), prefix.begin() + i * input[i].size());
         vad.calibrate(prefix.data(), 4);
         int candidate = -1;
+        int countdown = 0;
+        assert(vad.remainingSeconds()==0);
         for (const auto &data : input) {
             auto result = vad.push(data.data());
+            int seconds=vad.remainingSeconds();
+            assert(seconds>=0 && seconds<=10);
+            if (seconds>0 && seconds<=3) countdown |= 1<<seconds;
+            if (result==Utterance::Result::Limit)
+                assert(countdown==14 && seconds==0);
             if (vad.tailReady() && candidate < 0) candidate = vad.endSample();
             if (result == Utterance::Result::More) continue;
             if (result == Utterance::Result::Silence) assert(candidate == -1);
@@ -155,14 +286,14 @@ int main(int argc, char **argv) {
         assert(false && "no endpoint");
     };
     check(200, 0, 0, Utterance::Result::Silence, 4000, 4000);
-    check(0, 0, 1, Utterance::Result::End, 1500, 2400);
-    check(0, 0, 1, Utterance::Result::End, 1300, 2300, 157);  // Already voiced during calibration.
-    check(4, 0, 1, Utterance::Result::End, 1500, 2500);  // Speech at the ready cue.
-    check(12, 15, 1, Utterance::Result::End, 2100, 2800);
+    check(0, 0, 1, Utterance::Result::End, 1940, 2840);
+    check(0, 0, 1, Utterance::Result::End, 1740, 2740, 157);  // Already voiced during calibration.
+    check(4, 0, 1, Utterance::Result::End, 1940, 2940);  // Speech at the ready cue.
+    check(12, 15, 1, Utterance::Result::End, 2540, 3240);
     // A 520 ms mid-sentence pause creates a candidate but does not end
     // the turn. The old candidate may never be used for the longer clip.
-    check(12, 26, 1, Utterance::Result::End, 2100, 3100);
-    check(184, 0, 1, Utterance::Result::End, 5100, 6050);
+    check(12, 26, 1, Utterance::Result::End, 2540, 3540);
+    check(184, 0, 1, Utterance::Result::End, 5540, 6490);
     check(0, 0, 8, Utterance::Result::Limit, 10000, 10600);
     // An earlier pause earns grace only while the new prefix is being
     // decoded. The extra silence must not become part of the ASR clip.
@@ -177,7 +308,7 @@ int main(int argc, char **argv) {
                 assert(push(j % 15) == Utterance::Result::More);
             assert(push(i) == Utterance::Result::More);
         }
-        for (int i = 0; i < 65; ++i) {
+        for (int i = 0; i < 90; ++i) {
             if (i == resumeAfter) {
                 const int previous = vad.endSample();
                 for (int j = 157; j < 185; ++j)
@@ -194,15 +325,15 @@ int main(int argc, char **argv) {
     };
 #ifdef K151_ENC_PREVIEW
     const int first = pauseTest(0, 0, -1);
-    assert(pauseTest(0, 65, -1) == first + 8);
+    assert(pauseTest(0, 85, -1) == first + 8);
     assert(pauseTest(0, first + 2, -1) == first + 2);
-    assert(pauseTest(0, 65, first + 3) == -1);
+    assert(pauseTest(0, 85, first + 3) == -1);
 #else
-    assert(pauseTest(0, 0, -1) == pauseTest(0, 65, -1));
+    assert(pauseTest(0, 0, -1) == pauseTest(0, 85, -1));
 #endif
     const int usual = pauseTest(26, 0, -1);
-    const int extended = pauseTest(26, 65, -1);
+    const int extended = pauseTest(26, 85, -1);
     assert(extended >= usual + 6 && extended <= usual + Utterance::maxGraceFrames);
     assert(pauseTest(26, usual + 3, -1) == usual + 3);
-    assert(pauseTest(26, 65, usual + 3) == -1);
+    assert(pauseTest(26, 85, usual + 3) == -1);
 }

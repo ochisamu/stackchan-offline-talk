@@ -181,6 +181,7 @@ struct ConvCache;
 struct EncoderStreamCache;
 struct TeacherPrefix;
 struct FrontendRows;
+struct ShortScores;
 struct MelFilters {
     struct Band { int first, offset, count; };
     std::vector<Band> bands;
@@ -255,7 +256,7 @@ private:
     detail::Directory tensors_;
     detail::Directory full_;
     Result decode_once(const float *, int, Timings *, const RecognizeOptions &,
-                       detail::FrontendRows *shared = nullptr);
+                       detail::FrontendRows *shared = nullptr, detail::ShortScores *scores = nullptr);
     std::vector<float> row_sums_storage_;
     int8_t *staging_ = nullptr;
     size_t staging_bytes_ = 0;

@@ -267,8 +267,6 @@ void replyTo(const char *text, bool fromMic=false) {
     if (!fromMic || !useChibi) neck.think(useChibi);
     else neck.pollStart();
     char output[256] = {};
-    reply_fact fact{};
-    const bool local = stackchan_lookup(text, fact);
     // Start inference only after ASR is final. Draw the recognized text
     // concurrently, then join before TTS borrows the shared DMA channel.
     struct Job {
@@ -278,7 +276,7 @@ void replyTo(const char *text, bool fromMic=false) {
         SemaphoreHandle_t done;
         bool ok;
     } job{text, output, sizeof(output), nullptr, false};
-    if (!local && fromMic && useChibi) {
+    if (fromMic && useChibi) {
         job.done = xSemaphoreCreateBinary();
         if (job.done && xTaskCreatePinnedToCore([](void *arg) {
             auto *j = static_cast<Job *>(arg);
@@ -298,11 +296,7 @@ void replyTo(const char *text, bool fromMic=false) {
         vSemaphoreDelete(job.done);
         vTaskDelay(2);
     }
-    if (local) {
-        logText("LOCAL_REPLY:"); logText(fact.id); logText("\n");
-        logDuration("REPLY_MS", started);
-        speak(fact.reading, fact.display);
-    } else if (running ? job.ok : lm_bridge_reply_progress(text, output, sizeof(output), logText, onInference)) {
+    if (running ? job.ok : lm_bridge_reply_progress(text, output, sizeof(output), logText, onInference)) {
         const auto reply = stackchan_generated(output);
         logDuration("REPLY_MS", started);
         speak(reply.reading, reply.display);
@@ -425,6 +419,8 @@ void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int1
     std::fill_n(audio.get(), pad, 0.f);
     conditionForAsr(clip, count, audio.get() + pad);
     stereo.reset();
+    count = vad.pause().compact(audio.get() + pad, count);
+    recoverQuietEnd(audio.get(), count + pad);
     const auto span = asrSpan(audio.get(), count + pad);
     recognize(span.data, span.samples);
 }
@@ -440,11 +436,22 @@ void listen() {
     EarlyAsr early;
     if (!stereo || !vad.init()) { retry("VAD_INIT", "録音を準備できませんでした"); return; }
     if (!startMic(stereo.get(), blockSamples)) return;
+    const auto captureStart = esp_timer_get_time();
+    int maxLag = 0, queueEmpty = 0;
     auto queueBlock = [&](int first) {
         return M5.Mic.record(stereo.get() + first * Utterance::samples * 2,
                              (schedule.queued - first) * Utterance::samples * 2, rate, true);
     };
-    if (!queueBlock(2 * blockFrames)) { stopMic(); retry("MIC_READ", "録音できませんでした"); return; }
+    // The ASR worker runs at priority 5 on the same core. Refill the
+    // second 60-100 ms request before allowing speculative work to run.
+    const auto prior = uxTaskPriorityGet(nullptr);
+    if (prior < 6) vTaskPrioritySet(nullptr, 6);
+    if (!queueBlock(2 * blockFrames)) {
+        vTaskPrioritySet(nullptr, prior);
+        stopMic();
+        retry("MIC_READ", "録音できませんでした");
+        return;
+    }
     vad.calibrate(stereo.get(), blockFrames);
     setListeningLight(true);
     screen::caption("");
@@ -460,6 +467,11 @@ void listen() {
             result = Utterance::Result::Error;
             break;
         }
+        // The first block was already available when timing started.
+        const int dueMs = (schedule.end - blockFrames) * 20;
+        const int wallMs = int((esp_timer_get_time() - captureStart) / 1000);
+        maxLag = std::max(maxLag, wallMs - dueMs);
+        if (schedule.begin && !M5.Mic.isRecording()) ++queueEmpty;
         bool alreadySpeaking = vad.started();
         for (int f = schedule.begin; f < schedule.end && result == Utterance::Result::More; ++f)
             result = vad.push(stereo.get() + f * Utterance::samples * 2, early.decodingTail());
@@ -470,13 +482,19 @@ void listen() {
         }
         if (!alreadySpeaking && vad.started()) {
             logText("VAD_START\n");
-            screen::show(State::Listening, "聞いてるよ");
         }
         early.advance(vad, stereo.get());
-        if (vad.started()) screen::tick(vad.meter());
+        if (vad.started()) {
+            screen::secondsLeft=vad.remainingSeconds();
+            screen::tick(vad.meter());
+        }
     }
     turnStart=esp_timer_get_time();
     stopMic();
+    std::snprintf(captureInfo, sizeof(captureInfo), "CAPTURE:wall_ms=%d max_lag_ms=%d empty=%d\n",
+                  int((turnStart-captureStart)/1000), maxLag, queueEmpty);
+    logText(captureInfo);
+    vTaskPrioritySet(nullptr, prior);
     finishUtterance(result, vad, stereo, early);
 }
 
@@ -509,6 +527,8 @@ void testAudio(bool paced = false) {
     // TESTPACE releases completed blocks at microphone cadence. TESTCHAT
     // remains the original instantaneous fixture for historical comparisons.
     MicSchedule schedule;
+    const auto prior = uxTaskPriorityGet(nullptr);
+    if (paced && prior < 6) vTaskPrioritySet(nullptr, 6);
     const TickType_t start = xTaskGetTickCount();
     for (int i = 0; i < size && result == Utterance::Result::More; i += frame) {
         result = vad.push(stereo.get() + 2*i, early.decodingTail());
@@ -521,6 +541,7 @@ void testAudio(bool paced = false) {
         }
     }
     turnStart=esp_timer_get_time();
+    if (paced) vTaskPrioritySet(nullptr, prior);
     finishUtterance(result, vad, stereo, early);
 }
 void reportModelHash() {
@@ -998,6 +1019,9 @@ extern "C" void app_main() {
     M5.Speaker.end(); M5.Mic.end();
     auto mic = M5.Mic.config();
     mic.magnification = 8;
+    // Drain I2S before the capture loop, display transfers and ASR.
+    mic.task_priority = 8;
+    mic.dma_buf_count = 12;
     M5.Mic.config(mic);
     controls.load();
     M5.Display.setBrightness(105);
@@ -1047,6 +1071,11 @@ extern "C" void app_main() {
                 if (touch.y >= 140 && touch.y < 182) controls.select(false, touch.x >= 160);
                 showSettings();
             }
+            touchArmed = false;
+        } else if (!inSettings && touchArmed && touch.wasFlicked() &&
+                   std::abs(touch.distanceX()) >= 48 &&
+                   std::abs(touch.distanceX()) > std::abs(touch.distanceY())) {
+            screen::toggleTranscript();
             touchArmed = false;
         } else if (!inSettings && touchArmed && touch.wasHold()) {
             showSettings();

@@ -114,3 +114,58 @@ inline void conditionForAsr(const int16_t *stereo, int count, float *audio, cons
         audio[i] = std::clamp(gain * filtered, -.95f, .95f);
     }
 }
+
+// A few loud vowels at the beginning can set the gain for the entire
+// utterance. Recover sustained, lower-level speech after the last loud
+// syllable. Never boost an isolated impulse or a steady room-tone tail.
+inline bool recoverQuietEnd(float* x, int n, int *previewLimit = nullptr) {
+    constexpr int frame=320, maxFrames=180;
+    const int size=n/frame;
+    if (size>maxFrames || size<45 || n%frame) return false;
+    float rms[maxFrames], high=0;
+    for (int i=0;i<size;++i) {
+        float e=0;
+        for (int j=0;j<frame;++j) {
+            float v=x[i*frame+j];
+            e+=v*v;
+        }
+        rms[i]=std::sqrt(e/frame);
+        high=std::max(high,rms[i]);
+    }
+    if (high<.04f) return false;
+    int last=size-1;
+    while(last>=0 && rms[last]<.32f*high) --last;
+    // Only speculate on the worker's private copy. While the first
+    // quiet frames are ambiguous, keep the possible gain ramp out of
+    // the next chunk. The final pass always uses all samples and the
+    // original thresholds, then checks the cached PCM byte for byte.
+    if (last<25) return false;
+    if (previewLimit && size-last>=5 && size-last<10)
+        *previewLimit=(last+2)*frame;
+    if (size-last<(previewLimit ? 10 : 19)) return false;
+    float floor=high;
+    for(int i=last+2;i+2<size;++i)
+        floor=std::min(floor,std::max({rms[i],rms[i+1],rms[i+2]}));
+    const float gate=std::max(.0018f,1.30f*floor);
+    int soft=0,first=0,end=0;
+    for(int i=last+4;i<size;++i) if (rms[i]>gate) {
+        if (!soft++) first=i;
+        end=i;
+    }
+    // Near the absolute noise gate a compact burst can be a pause
+    // between vowels. Wait for sustained evidence even in a preview.
+    const bool noisyPreview = previewLimit && floor>2.f*.0018f;
+    if (previewLimit && !noisyPreview && size-last<28 && end-first>=7) {
+        // After a clean pause the next vowel can still reset the gain.
+        // Skip this wake without rolling back the previous checkpoint.
+        *previewLimit=0;
+        return false;
+    }
+    if (soft<(previewLimit ? 2 : 4) || end-first<(noisyPreview ? 2 : 7)) return false;
+    const int from=(last+2)*frame;
+    for (int j=from;j<n;++j) {
+        float gain=1.f+std::min(2.f,float(j-from)*(1.f/frame));
+        x[j]=std::clamp(x[j]*gain,-.95f,.95f);
+    }
+    return true;
+}

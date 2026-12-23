@@ -54,8 +54,19 @@ struct TeacherPrefix {
         front.after_ff1 = true;
         front.attention.allocate(capacity,cfg);
     }
-    bool matches(const float *x, int n) const {
-        return samples <= n && !std::memcmp(pcm.data(),x,size_t(samples)*sizeof(float));
+    // Before attention these rows are independent. Drop groups from
+    // the tail until their entire PCM window matches again.
+    bool retain(const float *x, int n, const Config &cfg) {
+        while (front.count) {
+            if (samples <= n && !std::memcmp(pcm.data(),x,size_t(samples)*sizeof(float)))
+                return true;
+            if (front.count <= 8) break;
+            front.count -= 8;
+            samples -= 8*4*cfg.hop;
+            if (samples <= 0) break;
+        }
+        samples = front.count = 0;
+        return false;
     }
 };
 
@@ -67,12 +78,13 @@ struct EncoderStreamCache {
     // subsampled but have not advanced any attention or convolution state.
     int total_frames = 0;
     int prepared = 0;
+    int checkpoint = 0;
     int pcm_count = 0;
     int64_t elapsed = 0;
     std::vector<EncoderLayerCache> layers;
     AlignedBuf<float> encoded, pcm;
     explicit EncoderStreamCache(const Config &cfg);
-    bool matches(const float *samples, int n) const;
+    bool retain(const float *samples, int n, const Config &cfg);
 };
 
 struct ConvCache {

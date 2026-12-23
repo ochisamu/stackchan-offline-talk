@@ -136,7 +136,23 @@ void linear_f32(const float *x, int T, const TensorView &w, const float *bias, f
         }
         for (int n = 0; n < N; ++n) {
             const float *wp = wf + (size_t)n*K;
-            for (int t = t0; t < t1; ++t) {
+            int t=t0;
+            // Two time steps share each weight load. Keep each frame's
+            // four reduction lanes independent, including the bias.
+            if (K==256) for (; t+1<t1; t+=2) {
+                const float *a=rows + (size_t)(t-t0)*K, *b=a+256;
+                float a0=bias ? bias[n] : 0.f, a1=0.f, a2=0.f, a3=0.f;
+                float b0=a0, b1=0.f, b2=0.f, b3=0.f;
+                for (int k=0; k<256; k+=4) {
+                    a0+=a[k]*wp[k]; b0+=b[k]*wp[k];
+                    a1+=a[k+1]*wp[k+1]; b1+=b[k+1]*wp[k+1];
+                    a2+=a[k+2]*wp[k+2]; b2+=b[k+2]*wp[k+2];
+                    a3+=a[k+3]*wp[k+3]; b3+=b[k+3]*wp[k+3];
+                }
+                out[(size_t)t*N+n]=(a0+a1)+(a2+a3);
+                out[(size_t)(t+1)*N+n]=(b0+b1)+(b2+b3);
+            }
+            for (; t < t1; ++t) {
                 const float *xp = rows + (size_t)(t-t0)*K;
                 float *yp = out + (size_t)t*N;
                 float s0 = bias ? bias[n] : 0.0f;

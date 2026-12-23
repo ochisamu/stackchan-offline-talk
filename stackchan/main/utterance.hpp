@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <cstring>
 extern "C" {
 #include "fvad.h"
 }
@@ -12,7 +13,21 @@ class Utterance {
 public:
     static constexpr int rate = 16000, samples = rate / 50;
     static constexpr int waitFrames = 200, maxVoiceFrames = 500;
-    static constexpr int silenceFrames = 32, preRollFrames = 40, tailFrames = 15, maxGraceFrames = 12;
+    static constexpr int silenceFrames = 54, preRollFrames = 40, tailFrames = 24, maxGraceFrames = 12;
+    // The first few syllables may be followed by a hesitation. Keep the
+    // candidate decode, but don't let worker scheduling commit it early.
+    static constexpr int shortVoiceFrames = 45, shortSilenceFrames = 64;
+    struct QuietGap {
+        uint16_t after = 0, remove = 0;  // 20 ms frames relative to firstSample()
+        int compact(float *audio, int count) const {
+            const int end = int(after)*samples, cut = int(remove)*samples;
+            if (!cut || count < end) return count;  // Preview predates resumption.
+            std::memmove(audio + end - cut, audio + end, (count-end)*sizeof(float));
+            return count - cut;
+        }
+    };
+    QuietGap pause() const { return gapToTrim; }
+
     enum class Result { More, Silence, End, Limit, Error };
 
     bool init() {
@@ -52,18 +67,76 @@ public:
         level = std::sqrt(energy / samples);
         const int decision = fvad_process(vad.get(), mono, samples);
         if (decision < 0) return Result::Error;
+        // A sudden change to stationary broadband noise can keep WebRTC
+        // positive for seconds. Raise the floor only after 300 ms of flat,
+        // quiet, high zero-crossing frames. Do not learn sustained vowels.
+        if (onset && !checking && level > noise*1.22f && level < 125.f) {
+            int crossings = 0;
+            for (int i = 1; i < samples; ++i)
+                crossings += (mono[i] < 0) != (mono[i-1] < 0);
+            if (crossings < samples/3) steady = 0;
+            else {
+                if (!steady || level < steadyLevel*.86f || level > steadyLevel*1.14f) {
+                    steady = 0;
+                    steadyLevel = level;
+                }
+                if (++steady >= 15) noise = steadyLevel;
+            }
+        } else steady = 0;
         // Require a stronger onset, then keep softer syllables once speech starts.
-        float threshold = started() ? std::max(20.f, noise * 1.5f)
+        float threshold = onset ? std::max(18.f, noise * 1.22f)
                                     : std::max(std::clamp(noise * 4, 65.f, 250.f), noise * 2.35f);
-        const bool voice = decision && level >= threshold;
-        if (!started() && !decision) noise += .05f * (std::min(level, 2 * noise + 16.f) - noise);
+        // Recover from an elevated calibration (tap, handling, breath).
+        // A level-only vote may bridge a soft consonant, but may never
+        // sustain a turn indefinitely after WebRTC has stopped voting.
+        if (!onset && (!decision || level < noise)) {
+            const float rate = level < noise*.72f ? .30f : .05f;
+            noise += rate * (std::min(level, 2*noise + 16.f) - noise);
+        } else if (onset && level < noise) {
+            noise += .16f * (std::max(8.f, level) - noise);
+        }
+        const bool detected = decision && level >= threshold;
+        if (detected) lastDetection = seen+1;
+        const bool voice = detected || (onset && !checking && seen-lastDetection < 12 &&
+                                        level > std::max(40.f, noise*1.7f));
         ++seen;
         votes = ((votes << 1) | unsigned(voice)) & 63U;
-        if (!started() && __builtin_popcount(votes) >= 4) {
+        if (checking) {
+            // A step from digital silence to steady room tone can trigger
+            // WebRTC for just a few frames. Preserve the original onset
+            // unless the level stays flat after VAD has gone quiet.
+            if (level < .72f*checking || level > 1.32f*checking) {
+                checking = 0;
+            } else if (seen - onset >= 12) {
+                if (votes == 0) {
+                    noise = checking;
+                    first = onset = lastVoice = 0;
+                }
+                checking = 0;
+            }
+        }
+        if (!onset && __builtin_popcount(votes) >= 4) {
+            if (noise < 16.f && level < 125.f && seen+12 < waitFrames) checking = level;
             onset = seen;
             first = std::max(0, seen - preRollFrames);
         }
-        if (!started()) return seen >= waitFrames ? Result::Silence : Result::More;
+        if (!onset) return seen >= waitFrames ? Result::Silence : Result::More;
+        // Compact only the middle of one flat, noise-floor pause in
+        // the private ASR buffer. Preserve 40 ms on either side and
+        // wait for speech to return before publishing the cut.
+        if (!gapToTrim.remove && !checking) {
+            if (level <= std::max(12.f, noise*1.35f)) {
+                quietHigh = quiet ? std::max(quietHigh,level) : level;
+                quietLow = quiet ? std::min(quietLow,level) : level;
+                ++quiet;
+            } else {
+                if (quiet >= 15 && seen-quiet > onset &&
+                    quietHigh <= std::max(14.f,quietLow*1.52f))
+                    candidate = {uint16_t(seen-1-first-2), uint16_t(quiet-4)};
+                quiet = 0;
+                if (detected && candidate.remove) gapToTrim = candidate;
+            }
+        }
         if (voice) {
             // Learn pauses within this turn only. Keep listening during work
             // already in flight, without extending the audio sent to ASR.
@@ -72,18 +145,20 @@ public:
                 grace = std::max(grace, std::min(maxGraceFrames, gap / 2));
             lastVoice = seen;
         }
-        if (seen - lastVoice >= silenceFrames + (decoding ? grace : 0)) return Result::End;
+        const int deadline = shortOpening() ? shortSilenceFrames :
+                             silenceFrames + (decoding ? grace : 0);
+        if (seen - lastVoice >= deadline) return Result::End;
         return seen - onset >= maxVoiceFrames ? Result::Limit : Result::More;
     }
 
-    bool started() const { return onset != 0; }
+    bool started() const { return onset != 0 && !checking; }
     // A second microphone buffer is already in flight when a block is
-    // inspected. Align the next boundary to the immutable 300 ms tail,
+    // inspected. Align the next boundary to the immutable 480 ms tail,
     // then to endpoint detection. Keep each request between 60 and 100 ms.
     int nextBlockFrames(int queuedThrough) const {
         if (!started()) return 4;
         int distance = lastVoice + tailFrames - queuedThrough;
-        if (distance <= 0) distance = lastVoice + silenceFrames - queuedThrough;
+        if (distance <= 0) distance = lastVoice + (shortOpening() ? shortSilenceFrames : silenceFrames) - queuedThrough;
         if (distance == 6) return 3;
         if (distance == 3 || distance == 5) return distance;
         return 4;
@@ -95,6 +170,9 @@ public:
     float noiseRms() const { return noise; }
     bool tailReady() const { return started() && seen - lastVoice >= tailFrames; }
     int endSample() const { return std::min(seen, lastVoice + tailFrames) * samples; }
+    int remainingSeconds() const {
+        return started() ? std::max(0, maxVoiceFrames - (seen - onset) + 49) / 50 : 0;
+    }
     int analyzedMs() const { return seen * 20; }
     float meter() const { return std::clamp((level - noise) / 900.f, 0.f, 1.f); }
 
@@ -108,6 +186,10 @@ private:
         }
         return std::sqrt(float(samples * squares - sum * sum)) / samples;
     }
+    bool shortOpening() const { return lastVoice - onset <= shortVoiceFrames; }
+    QuietGap candidate{}, gapToTrim{};
+    int quiet = 0, lastDetection = 0;
+    float quietHigh = 0, quietLow = 0;
     int channel = -1;
     std::unique_ptr<Fvad, decltype(&fvad_free)> vad{nullptr, &fvad_free};
     unsigned votes = 0;
@@ -120,6 +202,9 @@ private:
     int grace = 0;
 #endif
     float lastInput = 0, lastOutput = 0;
+    int steady = 0;
+    float steadyLevel = 0;
+    float checking = 0.f;
     float noise = 12.f, level = 0;
 };
 

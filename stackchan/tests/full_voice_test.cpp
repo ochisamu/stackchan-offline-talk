@@ -4,13 +4,12 @@
 #include <cstring>
 
 int main() {
-    // Replies containing a second sentence retain both sentences in the reading.
-    for (const char *phrase : {"おつかれさま。すこしやすもおね", "すたっくちゃんだよ。よろしくね",
+    // Preserve both sentences, and old instructions formerly rewritten by the firmware.
+    for (const char *phrase : {"がめんのみぎしたをおしてね", "きいぼたんおおしてはなしてね。",
+                              "たっちしたあとごびょおだけきくよ", "ぶうとぼたんおおしてはなしてね",
+                              "おつかれさま。すこしやすもおね", "すたっくちゃんだよ。よろしくね",
                               "あおがすきだよ。あなたわどお", "しんだんわできないよ。せんもんかにそおだんしてね"}) {
         const auto reply = stackchan_generated(phrase);
-        assert(!std::strcmp(reply.reading, phrase));
+        assert(reply.reading == phrase && reply.display);
     }
-    reply_fact name{};
-    assert(stackchan_phrase("なまえおおしえて", name));
-    assert(!std::strcmp(name.reading, "すたっくちゃんだよ。よろしくね"));
 }
