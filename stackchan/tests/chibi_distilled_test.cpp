@@ -1,4 +1,5 @@
-// Run in the directory containing the five K151 model regions.
+// Run in the directory containing the K151 voice regions. With K151_LEXIBIT,
+// expose the released e10000.bin as 833000.bin for the host loader.
 #include "../chibi/chibi.hpp"
 #include <algorithm>
 #include <cassert>
@@ -16,7 +17,12 @@ int main(int argc, char **argv) {
     if (!chibi::verifyWeights()) return 1;
     const char *phrases[] = {"こんにちわ", "おはよう！", "おなかがすいたんだね。ごはんにしよう。",
                              "さむいね。あたたかくしてね。", "おつかれさま。すこしやすもうね。",
-                             "すたっくちゃんだよ。よろしくね。", "きょうわいいてんきだね。"};
+                             "すたっくちゃんだよ。よろしくね。", "きょうわいいてんきだね。",
+#ifdef K151_LEXIBIT
+                             "あめなんだね。おでかけなら。かさおわすれずにね",
+                             "あめなんだね。おでかけなら。かさおわすれずにね。いってらっしゃい",
+#endif
+    };
     int index = 0;
     for (auto text : phrases) {
         std::vector<int16_t> baseline;

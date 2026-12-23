@@ -71,7 +71,13 @@ struct alignas(128) Scratch {
             uint16_t indices[MaxTokens][640];
         };
         struct {
-            float audio[2][F * Hop], source[2][F * Hop + 1024];
+            float audio[2][F * Hop];
+            // Both vocoder workers have joined before PCM conversion starts.
+            // A caller without its own PCM buffer can reuse the source storage.
+            union {
+                float source[2][F * Hop + 1024];
+                int16_t pcm[F * Hop];
+            };
         };
     };
 #ifdef K151_LEXIBIT
@@ -79,10 +85,19 @@ struct alignas(128) Scratch {
 #else
     float rot[F][48], orig[F][48];
 #endif
+#ifdef K151_LEXIBIT
+    // A live mic turn can leave only 2.75 MiB contiguous even with
+    // 3.7 MiB free. Allocate the coefficients separately from the arena.
+    float *h, *g, *pitch;
+#else
     float h[F * 98], g[F * 36], pitch[F];
-    int16_t pcm[F*Hop];
+#endif
     uint16_t center[F],neighbor[F+6];
 };
+#ifdef K151_LEXIBIT
+static_assert(sizeof(Scratch) <= 2400 * 1024, "Keep room for caller PCM after mic capture");
+constexpr int coefficientCount = F * (98 + 36 + 1);
+#endif
 Scratch *s;
 Result stats;
 // Shared scratch in internal SRAM. Reused between the attention and projection passes.
@@ -586,8 +601,12 @@ bool init(const void *weights) {
     auto p = heap_caps_aligned_alloc(128, modelBytes, MALLOC_CAP_SPIRAM);
 #endif
     s = (Scratch *)heap_caps_aligned_alloc(128, sizeof(Scratch), MALLOC_CAP_SPIRAM);
-    if (!s || !p)
-        return false;
+    if (!s) return false;
+#ifdef K151_LEXIBIT
+    s->h = static_cast<float *>(heap_caps_aligned_alloc(128, coefficientCount * sizeof(float), MALLOC_CAP_SPIRAM));
+    if (!s->h) return false;
+#endif
+    if (!p) return false;
 
     finished = xSemaphoreCreateBinary();
     if (!finished ||
@@ -598,6 +617,13 @@ bool init(const void *weights) {
     auto p = new int8_t[modelBytes];
 #endif
     s = new Scratch;
+#ifdef K151_LEXIBIT
+    s->h = new float[coefficientCount];
+#endif
+#endif
+#ifdef K151_LEXIBIT
+    s->g = s->h + F * 98;
+    s->pitch = s->g + F * 36;
 #endif
     for (auto &tile : local) {
 #ifdef ESP_PLATFORM
@@ -978,9 +1004,15 @@ static void finishTurn() {
     if (finished) { vSemaphoreDelete(finished); finished = nullptr; }
     for (auto &tile : local) { free(tile); tile = nullptr; }
     for (auto &buf : extra) { free(buf); buf = nullptr; }
+#ifdef K151_LEXIBIT
+    if (s) free(s->h);
+#endif
     free(s); s = nullptr;
 #else
     for (auto &tile : local) { delete tile; tile = nullptr; }
+#ifdef K151_LEXIBIT
+    if (s) delete[] s->h;
+#endif
     delete s; s = nullptr;
 #endif
 }

@@ -432,12 +432,14 @@ void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int1
     recognize(span.data, span.samples);
 }
 
+constexpr int captureFrames = Utterance::waitFrames + Utterance::maxVoiceFrames;
+constexpr int captureSamples = (captureFrames + 10) * Utterance::samples;
+
 void listen() {
     wakeForInput();
     // Keep the next request queued while inspecting the completed block. Both
     // requests use distinct storage, kept alive until end() releases the ADC.
-    constexpr int limit = Utterance::waitFrames + Utterance::maxVoiceFrames;
-    auto stereo = allocate<int16_t>((limit + 10) * Utterance::samples * 2);
+    auto stereo = allocate<int16_t>(captureSamples * 2);
     MicSchedule schedule;
     Utterance vad;
     EarlyAsr early;
@@ -469,7 +471,7 @@ void listen() {
     logText(captureInfo);
     logText("LISTENING:VAD\n");
     auto result = Utterance::Result::More;
-    while (schedule.begin < limit && result == Utterance::Result::More) {
+    while (schedule.begin < captureFrames && result == Utterance::Result::More) {
         if (schedule.begin && !waitForMic(2, 700)) {
             result = Utterance::Result::Error;
             break;
@@ -534,7 +536,9 @@ void testAudio(bool paced = false) {
     // as a mic turn. Append silence so a fixture ending in speech can release.
     constexpr int frame = Utterance::samples;
     const int size = ((int(n) + frame - 1) / frame + Utterance::silenceFrames + Utterance::maxGraceFrames + 10) * frame;
-    auto stereo = allocate<int16_t>(2 * size);
+    // A short replay used to leave a much larger contiguous block for TTS
+    // than a real microphone turn. Match the capture allocation in TESTPACE.
+    auto stereo = allocate<int16_t>(2 * (paced ? std::max(size, captureSamples) : size));
     Utterance vad;
     EarlyAsr early;
     if (!stereo || !vad.init()) { retry("VAD_INIT", "録音を準備できませんでした"); return; }
@@ -798,6 +802,7 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
         cut = nullptr;
         pcm = allocate<int16_t>(chibi::maxFrames * 256);
     }
+    const size_t largest = heap_caps_get_largest_free_block(external);
     size_t samples = 0;
     int64_t start = esp_timer_get_time();
     bool stopped = false;
@@ -880,8 +885,9 @@ void tryChibi(const char *text, bool exportAudio, bool silent,const char *displa
     if (monitoring) {
         size_t minimum = heap_caps_get_minimum_free_size(external);
         heap_caps_monitor_local_minimum_free_size_stop();
-        char stats[96];
-        std::snprintf(stats, sizeof stats, "CHIBI_PSRAM:before=%zu min_free=%zu samples=%zu\n", initial, minimum, samples);
+        char stats[128];
+        std::snprintf(stats, sizeof stats, "CHIBI_PSRAM:before=%zu min_free=%zu largest_after_pcm=%zu samples=%zu\n",
+                      initial, minimum, largest, samples);
         logText(stats);
     }
     if (!rendered && !stopped) {

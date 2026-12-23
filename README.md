@@ -1,8 +1,8 @@
 # スタックチャンと話そう
 
-v0.8.0 では、返事を作る対話モデルを追加学習しました。「今日は雨ですね」と話しかけると、傘をすすめる返事が長すぎて読み上げを中止していた問題も直しました。
+**v0.8.1** で、会話中に「読み上げを中止しました」と表示され、短い返事も再生できなくなる不具合を修正しました。公開版の v0.8.0 をお使いの場合はアプリだけで更新できます。
 
-**[v0.8.0 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.8.0/stackchan-k151-offline-talk-v0.8.0.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md)
+**[v0.8.1 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.8.1/stackchan-k151-offline-talk-v0.8.1.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md)
 
 頭にそっと触れて「こんにちは」。スタックチャンがこちらを向いて、日本語で返事をします。M5Stack StackChan K151 の内蔵マイクとスピーカーを使い、聞き取りから返事の生成、読み上げまで ESP32-S3 上で動きます。書き込みが済めば、Wi-Fi・APIキー・PCは不要です。
 
@@ -42,7 +42,7 @@ v0.8.0 では、返事を作る対話モデルを追加学習しました。「�
 
 録音中に先読みし、声が途切れて280 msで認識の候補を計算します。少し間を置いて話が続いたら、途中の候補を捨てて続きを含めます。周囲が騒がしいときは、声と背景音の音量差も使って発話の終わりを判断します。長い文では、前の版より返事を待つことがあります。[12層版の実装と実測](stackchan/asr_s3/distill/FULL12.md)
 
-頭か顔をタップするたびに1往復だけ話します。v0.6.0 以前とは音声認識モデルの配置が異なります。ZIP 内の11ファイルを一緒に書き込んでください。
+頭か顔をタップするたびに1往復だけ話します。v0.6.0 以前とは音声認識モデルの配置が異なります。
 
 ## 旧版 v0.4.0 の開発記録（Ralomi 使用）
 
@@ -72,9 +72,9 @@ LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部�
 
 ## 実機で使う
 
-1. [K151 用ファーム v0.8.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.8.0/stackchan-k151-offline-talk-v0.8.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
+1. [K151 用ファーム v0.8.1（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.8.1/stackchan-k151-offline-talk-v0.8.1.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
 2. K151をUSBで接続して、元のファームをバックアップします。
-3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、11ファイルをまとめて書き込みます。v0.7.0 からの更新も同じ手順です。
+3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、初回と v0.7.0 以前からの更新では11ファイルをまとめて書き込みます。公開版 v0.8.0 からはアプリだけでも更新できます。
 4. 頭か画面を軽くタップし、左右のLEDが点いたら話しかけてください。話し終わると自動で聞き取りを終え、表情と首を動かしながら返事を読み上げます。
 
 返事が終わると待ち受けに戻ります。続きを話したいときは、もう一度頭か顔をタップしてください。待ち受けで顔を長押しすると音量と話速を選べます。操作せずに60秒経つと画面が消え、タップすると目を覚まします。[詳しい操作とUSBコマンド](stackchan/README.md)
@@ -98,7 +98,7 @@ ESP-IDF **5.5.4** の環境で実行してください。初回のビルドに�
 git clone --recurse-submodules https://github.com/ochisamu/stackchan-offline-talk.git
 cd stackchan-offline-talk
 mkdir -p .cache
-curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.8.0/stackchan-k151-offline-talk-v0.8.0.zip -o .cache/k151.zip
+curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.8.1/stackchan-k151-offline-talk-v0.8.1.zip -o .cache/k151.zip
 unzip -o .cache/k151.zip 410000.bin ea0000.bin a50000.bin 3e0000.bin -d .cache
 cat .cache/410000.bin .cache/ea0000.bin .cache/a50000.bin .cache/3e0000.bin > .cache/host-only.bin
 echo "6df2da097e46be9325113567fcc9006960184fe6e1936afb2997c5f4e40ab7a7  .cache/host-only.bin" | sha256sum -c - &&
