@@ -10,6 +10,14 @@
 
 [▶ 音付き実機デモを再生（12秒）](https://ochisamu.github.io/stackchan-offline-talk/)　「こんにちは」と話しかけると、スタックチャンが「こんにちは。きょうもよろしくね」と返します。
 
+## 開発版の実機動画（66秒）
+
+[![音声合成が4.10秒から0.60秒に。蒸留の仕組みとスタックチャンの会話を動画で見る](media/stackchan-voice-060.jpg)](media/stackchan-voice-060.mp4?raw=1)
+
+[▶ 音付きで再生する](media/stackchan-voice-060.mp4?raw=1) ｜ [日本語字幕（WebVTT）](media/stackchan-voice-060.vtt)
+
+「おなかがすいたんだね。ごはんにしよう。」の2文を最後まで合成する時間が、実機で **4.10秒 → chibi-tts の蒸留後に1.09秒 → 今回は0.60秒** になりました。聞き取りと返事を考える時間は含みません。36.5秒からの実演では、話しかけてから声が返ってくるまでの間もそのまま収録しています。動画の声はコハク、配布ファームの声は mio です。
+
 ## v0.5.0 で chibi-asr を導入しました
 
 話している間に音声認識を進めます。短い発話は蒸留した4層モデルで読み取り、語尾の候補が競ったときなどは6層モデルでもう一度確認します。長い発話には6層モデルを使います。再判定が入ると返事まで少し時間がかかります。[蒸留と実機での検証記録](stackchan/asr_s3/distill/)
@@ -80,13 +88,15 @@ idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON -DK151_STREAM_MODEL
 
 ## ライセンスと音声クレジット
 
-sizumita さんの [LexiBit-Yomi Fast](https://huggingface.co/sizumita/lexibit-yomi) から蒸留した重みと字幕の音高・区切りラベルは [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) です。[出典・変更点](licenses/LexiBit-Yomi.md) ｜ [原著者の NOTICE](licenses/LexiBit-Yomi-NOTICE.txt)
+音声認識には逆瀬川さん（simulacra-inc）の [chibi-asr](https://github.com/simulacra-inc/chibi-asr) を使い、nnn112358 さんの [Chibi-ASR_for_M5CoreP4X](https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X) の C++ 推論コードをもとに ESP32-S3 に移植しました。[出典と変更点（Apache-2.0）](licenses/chibi-asr-NOTICE.md)
+
+読み上げの抑揚と区切りには、sizumita さんの [LexiBit-Yomi Fast](https://huggingface.co/sizumita/lexibit-yomi) から蒸留したモデルを使っています。蒸留後の重みと字幕の音高・区切りラベルは [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) です。[出典・変更点](licenses/LexiBit-Yomi.md) ｜ [原著者の NOTICE](licenses/LexiBit-Yomi-NOTICE.txt)
 
 音声合成には、逆瀬川さんの [chibi-tts](https://github.com/simulacra-inc/chibi-tts) と、あいろぐさんの [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) を使用しています。移植部分は [Apache-2.0](stackchan/chibi/student/LICENSE) です。[原著者の NOTICE](stackchan/chibi/student/NOTICE) ｜ [変更内容とモデルの出典](stackchan/chibi/student/)
 
 認識候補の採点に使う統計表は、[Google FLEURS](https://huggingface.co/datasets/google/fleurs) の日本語版を加工したものです。[出典と加工内容（CC BY 4.0）](licenses/FLEURS.md)
 
-独自のソースコードは MIT、対話モデル v5 と内蔵の BPE 語彙は CC BY-SA 4.0 です。[chibi-asr の出典と変更点](licenses/chibi-asr-NOTICE.md)もご覧ください。v5の学習には山下紗苗ほかによるRealPersonaChat等を使用しました。ファームに含まれる第三者のライセンス本文と著作権表示は配布ZIPの `licenses/` に収録しています。[コードのライセンス](LICENSE)・[対話モデルの作者・学習元・加工内容](stackchan/training/SLM-LICENSE.md)・[旧版の Ralomi](licenses/Ralomi-NOTICE.md)
+独自のソースコードは MIT、対話モデル v5 と内蔵の BPE 語彙は CC BY-SA 4.0 です。v5の学習には山下紗苗ほかによるRealPersonaChat等を使用しました。ファームに含まれる第三者のライセンス本文と著作権表示は配布ZIPの `licenses/` に収録しています。[コードのライセンス](LICENSE)・[対話モデルの作者・学習元・加工内容](stackchan/training/SLM-LICENSE.md)・[旧版の Ralomi](licenses/Ralomi-NOTICE.md)
 
 [旧版 v0.1.0](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.1.0) の sanoTTS-jp 標準音声には、フリー素材キャラクター「つくよみちゃん」（© Rei Yumesaki）の音声データが使用されています（つくよみちゃんコーパス、CV：夢前黎）。この声を含む会話の録画・録音の公開、および出力音声から作った音声合成ソフトやその出力音声の公開はできません。[音声の利用条件](licenses/VOICE_TERMS.md)・[つくよみちゃんコーパス](https://tyc.rei-yumesaki.net/material/corpus/)
 
