@@ -33,7 +33,7 @@ M5Stack StackChan K151 の内蔵マイクで話し終わりを検出し、chibi-
 - 右上の電池マークは充電中に稲妻が付きます。残量15%以下になると数字も表示し、充電中でなければ橙色に変わります。設定画面では常に残量を数字で確認できます。
 - 本体左側のUSB-C端子の横にある電源ボタンを短く押して離すと、電源が切れます。画面が消えているときも同じ操作です。音声認識や返事の生成・合成中に押すと、その処理の区切りで終了します。バッテリーで再び起動するには、同じボタンを短く押します。
 - 待ち受けや聞き直しの画面で60秒操作がないと、液晶とバックライトが消えます。頭か顔をタップすると画面が戻り、そのまま聞き取りが始まります。
-- 開発版では声が途切れて0.48秒でいったん認識を進め、通常は1.08秒、再判定中は最長1.32秒まで続きを待ちます。話し始めてから0.9秒以内の短い発話では1.28秒待ちます。話し始めるまで約4秒待ち、無音なら待ち受けに戻ります。発話は開始検出から最長10秒です。
+- 声が途切れて0.48秒でいったん認識を進め、通常は1.08秒、再判定中は最長1.32秒まで続きを待ちます。話し始めてから0.9秒以内の短い発話では1.28秒待ちます。話し始めるまで約4秒待ち、無音なら待ち受けに戻ります。発話は開始検出から最長10秒です。
 - 考えているときは首を少し横に向け、合成中に正面へ戻します。返事を話し始めると一度うなずきます。録音中と待ち受け中はサーボの保持トルクを解除します。
 - 考えている間は視線が上に動き、話すときは合成した音声の強弱で口が動きます。返答の字幕は2行ずつ切り替わり、数秒後に顔だけの待ち受けに戻ります。
 - 読み上げ中は頭を軽くタップすると中断できます。返事が終わっても、中断しても、マイクをオフにしたまま待ち受けに戻ります。次に話したいときは、もう一度頭か顔をタップしてください。
@@ -44,7 +44,7 @@ M5Stack StackChan K151 の内蔵マイクで話し終わりを検出し、chibi-
 
 話している間に音声認識を進めます。短い発話は蒸留した4層モデルで読み取り、語尾の候補が競ったときなどは6層モデルでもう一度確認します。長い発話には6層モデルを使います。再判定が入ると返事まで少し時間がかかります。[認識モデルの出典](../licenses/chibi-asr-NOTICE.md)
 
-音声認識は chibi-asr、対話は RLCD 版から追加学習した StackChan 用 BPE W8A8 v5（3,074,496 バイト）、音声合成は chibi-tts（mio） を使用します。開発版では会話の返事はすべて本体の [v5 追加学習版](training/conversation6/) が生成します。配布 ZIP の model.bin は追加学習前の v5 です。名前や計算、操作案内も同様で、以前の機種のボタンを案内するなどの誤答があります。読み上げには生成したかなをそのまま渡します。字幕は読みが一致した場合に漢字交じりで表示します。生成を速めるため、次のトークン候補をまとめて v5 で検証し、逐次生成と一致する部分だけを使います。初期音量は200/255、初期速度は「ゆっくり」です。[v5の名前訂正・評価・再現手順](training/corrections/RESULTS.md)・[v4の学習・評価・再現手順](training/RESULTS.md)・[RLCDでの候補比較](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/JMICRO_TRIAL.md)・[v3の評価](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/SLM_V3.md)
+音声認識は chibi-asr、対話は RLCD 版から追加学習した StackChan 用 BPE W8A8 v5（3,074,496 バイト）、音声合成は chibi-tts（mio） を使用します。会話の返事は本体の [v5 追加学習版](training/conversation7/) が生成します。配布 ZIP の model.bin にこの重みを収録しています。名前や計算、操作案内も同様で、以前の機種のボタンを案内するなどの誤答があります。読み上げには生成したかなをそのまま渡します。字幕は読みが一致した場合に漢字交じりで表示します。生成を速めるため、次のトークン候補をまとめて v5 で検証し、逐次生成と一致する部分だけを使います。初期音量は200/255、初期速度は「ゆっくり」です。[v5の名前訂正・評価・再現手順](training/corrections/RESULTS.md)・[v4の学習・評価・再現手順](training/RESULTS.md)・[RLCDでの候補比較](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/JMICRO_TRIAL.md)・[v3の評価](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/SLM_V3.md)
 
 発話区間の検出には端末内のWebRTC VADを使います。タップ後、マイク起動時のノイズを160ミリ秒除き、続く80ミリ秒の音声を保存してからLEDを点けます。この80ミリ秒で周囲の音量も測ります。画面に案内を描く間も録音を続け、16 kHzの音声を20ミリ秒ずつ判定します。語頭を残して切り出し、すぐに話し始めたときは認識器の前置きに必要な無音をメモリ上で補います。[libfvad](https://github.com/dpirch/libfvad)・[ライセンス](components/fvad/LICENSE)
 
@@ -57,7 +57,7 @@ ESP-IDF 5.5.4を有効にし、リポジトリのルートで以下を実行し�
 ```sh
 git submodule update --init
 mkdir -p .cache
-curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.5.0/stackchan-k151-offline-talk-v0.5.0.zip -o .cache/k151.zip
+curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.6.0/stackchan-k151-offline-talk-v0.6.0.zip -o .cache/k151.zip
 unzip -o .cache/k151.zip duo20.bin -d .cache
 echo "a497aca3c3dd45753a24de6e4938467c2e13cec428c3743e93afeb7bfeeca012  .cache/duo20.bin" | sha256sum -c - &&
 idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON -DK151_STREAM_MODEL:FILEPATH="$PWD/.cache/duo20.bin" build
@@ -71,8 +71,8 @@ K151用に16 MiBのフラッシュとQuad PSRAMを設定しています。USBポ
 | `0x008000` | `.cache/build/partition_table/partition-table.bin` |
 | `0x010000` | `.cache/build/stackchan_offline_voice.bin`（このブランチでは最大2 MiB） |
 | `0x410000` | `.cache/duo20.bin` |
-| 0x210000、0x9B0000、0xE10000 | v0.5.0 の配布ZIP内の 210000.bin、9b0000.bin、e10000.bin |
-| 0xB10000 | [配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.5.0)の model.bin |
+| 0x210000、0x9B0000、0xE10000 | v0.6.0 の配布ZIP内の 210000.bin、9b0000.bin、e10000.bin |
+| 0xB10000 | [配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.6.0)の model.bin |
 
 WindowsではCOMポートに対応するWindows版esptoolを使います。全フラッシュを戻す場合は、保存した同じ個体の16 MiBイメージを `0x0` に書き込みます。バックアップとモデルはローカルに保存します。
 

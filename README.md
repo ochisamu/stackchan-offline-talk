@@ -1,8 +1,8 @@
 # スタックチャンと話そう
 
-> 開発版では固定の返事と生成後の言い換えを廃止し、[対話モデル v5 の7回目の追加学習](stackchan/training/conversation7/)を試しています。以下の v0.5.0 は変更前の配布版です。
+v0.6.0 では、言葉の途中で少し間が空いても、続きを待つようにしました。会話の返事は[追加学習した対話モデル](stackchan/training/conversation7/)が本体で生成します。
 
-**[v0.5.0 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.5.0/stackchan-k151-offline-talk-v0.5.0.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md)
+**[v0.6.0 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.6.0/stackchan-k151-offline-talk-v0.6.0.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md)
 
 頭にそっと触れて「こんにちは」。スタックチャンがこちらを向いて、日本語で返事をします。M5Stack StackChan K151 の内蔵マイクとスピーカーを使い、聞き取りから返事の生成、読み上げまで ESP32-S3 上で動きます。書き込みが済めば、Wi-Fi・APIキー・PCは不要です。
 
@@ -12,17 +12,23 @@
 
 ## 開発版の実機動画（66秒）
 
-[![音声合成が4.10秒から0.60秒に。蒸留の仕組みとスタックチャンの会話を動画で見る](media/stackchan-voice-060.jpg)](media/stackchan-voice-060.mp4?raw=1)
+[![音声合成が4.10秒から0.60秒に。蒸留の仕組みとスタックチャンの会話を動画で見る](media/stackchan-voice-060.jpg)](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/v0.6.0/media/stackchan-voice-060.mp4)
 
-[▶ 音付きで再生する](media/stackchan-voice-060.mp4?raw=1) ｜ [日本語字幕（WebVTT）](media/stackchan-voice-060.vtt)
+[▶ 音付きで再生する](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/v0.6.0/media/stackchan-voice-060.mp4) ｜ [日本語字幕（WebVTT）](media/stackchan-voice-060.vtt)
 
 「おなかがすいたんだね。ごはんにしよう。」の2文を最後まで合成する時間が、実機で **4.10秒 → chibi-tts の蒸留後に1.09秒 → 今回は0.60秒** になりました。聞き取りと返事を考える時間は含みません。36.5秒からの実演では、話しかけてから声が返ってくるまでの間もそのまま収録しています。動画の声はコハク、配布ファームの声は mio です。
 
-## v0.5.0 で chibi-asr を導入しました
+## v0.6.0 の変更点
+
+- **聞き取り**　「おなかがすきました」の途中で声が小さくなったときなどに、後半を切り捨てにくくしました。短い発話で聞き取りに迷ったときは、4層と6層の認識結果を組み合わせます。
+- **返事**　固定の返事と生成後の言い換えを廃止しました。「話さない？」という誘いと「話したくない」という断りを区別できるよう、会話例を追加して学習しました。
+- **画面**　聞き取った言葉を顔の下に表示します。返事が終わったあと、顔を左右にスワイプすると直前の認識結果と返事を読み返せます。
+
+### 音声認識の仕組み
 
 話している間に音声認識を進めます。短い発話は蒸留した4層モデルで読み取り、語尾の候補が競ったときなどは6層モデルでもう一度確認します。長い発話には6層モデルを使います。再判定が入ると返事まで少し時間がかかります。[蒸留と実機での検証記録](stackchan/asr_s3/distill/)
 
-頭か顔をタップするたびに1往復だけ話します。v0.4.0 から更新する場合は読み上げ用モデルの配置も変わるため、ZIP 内の8ファイルを一緒に書き込んでください。
+頭か顔をタップするたびに1往復だけ話します。v0.5.0 からの更新でも対話モデルが変わるので、ZIP 内の8ファイルを一緒に書き込んでください。
 
 ## 旧版 v0.4.0 の開発記録（Ralomi 使用）
 
@@ -52,9 +58,9 @@ LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部�
 
 ## 実機で使う
 
-1. [K151 用ファーム v0.5.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.5.0/stackchan-k151-offline-talk-v0.5.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
+1. [K151 用ファーム v0.6.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.6.0/stackchan-k151-offline-talk-v0.6.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
 2. K151をUSBで接続して、元のファームをバックアップします。
-3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、8ファイルをまとめて書き込みます。v0.4.0 以前からの更新も同じ手順です。
+3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、8ファイルをまとめて書き込みます。v0.5.0 以前からの更新も同じ手順です。
 4. 頭か画面を軽くタップし、左右のLEDが点いたら話しかけてください。話し終わると自動で聞き取りを終え、表情と首を動かしながら返事を読み上げます。
 
 返事が終わると待ち受けに戻ります。続きを話したいときは、もう一度頭か顔をタップしてください。待ち受けで顔を長押しすると音量と話速を選べます。操作せずに60秒経つと画面が消え、タップすると目を覚まします。[詳しい操作とUSBコマンド](stackchan/README.md)
@@ -65,7 +71,7 @@ LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部�
 | --- | --- |
 | 声の検出 | WebRTC VAD（libfvad）。発話直前の音も保持します。 |
 | 日本語の聞き取り | [chibi-asr](stackchan/asr_s3/) のかな認識。4層と6層を使い分けます。 |
-| 返事の生成 | 約291万パラメータの日本語対話モデルv5。開発版ではすべての返事を本体で生成します。 |
+| 返事の生成 | 約291万パラメータの日本語対話モデルv5。追加学習したモデルが会話の返事を本体で生成します。 |
 | 読み上げ | chibi-tts（mio、蒸留版）と LexiBit-Yomi Fast から蒸留したかな用のモデル。 |
 
 短いやりとりを想定した実験用ファームです。似た音の名前や長い文は聞き違えることがあり、返事が文脈から外れることもあります。[対話モデルの評価と実際の誤答例](stackchan/training/corrections/RESULTS.md)
@@ -78,7 +84,7 @@ ESP-IDF **5.5.4** の環境で実行してください。初回のビルドに�
 git clone --recurse-submodules https://github.com/ochisamu/stackchan-offline-talk.git
 cd stackchan-offline-talk
 mkdir -p .cache
-curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.5.0/stackchan-k151-offline-talk-v0.5.0.zip -o .cache/k151.zip
+curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.6.0/stackchan-k151-offline-talk-v0.6.0.zip -o .cache/k151.zip
 unzip -o .cache/k151.zip duo20.bin -d .cache
 echo "a497aca3c3dd45753a24de6e4938467c2e13cec428c3743e93afeb7bfeeca012  .cache/duo20.bin" | sha256sum -c - &&
 idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON -DK151_STREAM_MODEL:FILEPATH="$PWD/.cache/duo20.bin" build
