@@ -49,6 +49,11 @@ struct klm {
     const uint32_t *chars;
 #ifdef KLM_BPE
     uint32_t single_chars[V];
+    const float *loop_gate,*reduce,*expand;
+    const float *thresholds,*exit_scores,*step[4],*gain[4];
+    const float *readout,*cutoff;
+    Matrix late,router,down[4],up[4];
+    int refinements;
     const uint8_t *tokens;
     const uint16_t *merges;
     int merge_count;
@@ -123,7 +128,10 @@ klm *klm_open(const void *blob,size_t bytes) {
     if(!blob || ((uintptr_t)blob&15) || bytes<48)return NULL;
     const uint8_t *b=blob;const uint32_t *h=(const uint32_t*)(b+8);
 #ifdef KLM_BPE
-    if(memcmp(b,"KLMW8v2\0",8) || h[8]!=918 || h[9]!=TOKEN_STRIDE)return NULL;
+    const int recurrent=L==4 && !memcmp(b,"KLMW8v3",8);
+    const int deep=L==4 && !memcmp(b,"KLMW8v5",8);
+    const int adaptive=deep || (L==4 && !memcmp(b,"KLMW8v4",8));
+    if((!recurrent && !adaptive && memcmp(b,"KLMW8v2",8)) || h[8]!=918 || h[9]!=TOKEN_STRIDE)return NULL;
 #else
     if(memcmp(b,"KLMW8v1\0",8) || h[8] || h[9])return NULL;
 #endif
@@ -144,6 +152,30 @@ klm *klm_open(const void *blob,size_t bytes) {
         p->n2=floats(&r,D);p->up=matrix(&r,F,D);p->down=matrix(&r,D,F);
     }
     m->norm=floats(&r,D);
+#ifdef KLM_BPE
+    if(recurrent) {
+        m->loop_gate=floats(&r,D);
+        m->reduce=floats(&r,16*D);
+        m->expand=floats(&r,D*16);
+    } else if(adaptive) {
+        if(deep) {
+            m->late=matrix(&r,3,D);
+            m->readout=floats(&r,3);
+            m->cutoff=floats(&r,1);
+        }
+        m->thresholds=floats(&r,2);
+        m->router=matrix(&r,24,D);
+        m->exit_scores=floats(&r,2*24);
+        static const int widths[4]={16,56,16,12};
+        for(int i=0;i<(deep?4:2);i++) {
+            const int rank=deep?widths[i]:56;
+            m->step[i]=floats(&r,D);
+            m->gain[i]=floats(&r,D);
+            m->down[i]=matrix(&r,rank,D);
+            m->up[i]=matrix(&r,D,rank);
+        }
+    }
+#endif
     if(r.bad || r.offset!=bytes) {klm_close(m);return NULL;}
 #ifdef KLM_BPE
     /* Constrain token bytes to the same kana/digit alphabet as v1. */
@@ -233,6 +265,80 @@ static void finish_block(klm *m,const Block *b) {
     linear(m,m->z,m->ff,&b->down);for(int i=0;i<D;i++)m->x[i]+=m->z[i];
 }
 
+#ifdef KLM_BPE
+// Adapter widths need not be multiples of 16. Keep the small projections
+// in FP32 with row-scaled W8 weights and no additional activation rounding.
+static void small_project(const Matrix *w,const float *in,float *out,int relu) {
+    for(int i=0;i<w->rows;i++) {
+        const int8_t *row=w->w+i*w->cols;
+        float sum=0;
+        for(int j=0;j<w->cols;j++)sum+=row[j]*in[j];
+        out[i]=(relu && sum<0)?0:sum*w->scale[i];
+    }
+}
+
+static int loop_depth(klm *m,const float *x,int *late) {
+    if(!m->thresholds)return m->loop_gate!=NULL;
+    float sq=0;
+    for(int i=0;i<D;i++)sq+=x[i]*x[i];
+    float scale=16.f/fmaxf(1.e-12f,sqrtf(sq));
+    if(m->cutoff) {
+        small_project(&m->late,x,m->ff,1);
+        float score=0;
+        for(int i=0;i<3;i++)score+=m->ff[i]*m->readout[i];
+        if(score*scale>*m->cutoff)*late=2;
+    }
+    small_project(&m->router,x,m->ff,1);
+    for(int j=1;j>=0;j--) {
+        float score=0;
+        for(int i=0;i<24;i++)score+=m->ff[i]*m->exit_scores[j*24+i];
+        if(score*scale>m->thresholds[j])return j+1;
+    }
+    return 0;
+}
+
+// Only the separator re-reads the first-pass KV. Save its original
+// activation in the idle logits buffer, also when x aliases m->x.
+static void refine_separator(klm *m,float *x,const float *k,const float *v,int p) {
+    const Block *b=&m->block[2];
+    Matrix query=b->qkv;
+    query.rows=D;
+    // v5 retains the v4 router for the first pair, then chooses
+    // the two late passes. Neither writes to the first-pass KV cache.
+    int late=0;
+    const int early=loop_depth(m,x,&late);
+    m->refinements=early+late;
+    for(int i=0;i<m->refinements;i++) {
+        const int r=i<early?i:2+i-early;
+        memcpy(m->logits,x,D*sizeof(float));
+        for(int j=0;j<D;j++)m->x[j]=m->logits[j]+(m->step[r]?m->step[r][j]:0);
+        norm(m->z,m->x,b->n1);
+        linear(m,m->qkv,m->z,&query);
+        attend(m,m->qkv,k,v,p,m->att);
+        finish_block(m,b);
+        for(int j=0;j<D;j++)m->z[j]=m->x[j]-(m->logits[j]+(m->step[r]?m->step[r][j]:0));
+        if(m->thresholds) {
+            small_project(&m->down[r],m->z,m->ff,1);
+            small_project(&m->up[r],m->ff,m->att,0);
+            for(int j=0;j<D;j++)x[j]=m->logits[j]+(m->gain[r][j]*m->z[j]+m->att[j]);
+            continue;
+        }
+        // v3 has one unconditional step with a floating point adapter.
+        for(int i=0;i<16;i++) {
+            float a=0;
+            for(int j=0;j<D;j++)a+=m->reduce[i*D+j]*m->z[j];
+            m->ff[i]=a>0?a:0;
+        }
+        for(int j=0;j<D;j++) {
+            float a=0;
+            for(int i=0;i<16;i++)a+=m->expand[j*16+i]*m->ff[i];
+            x[j]=m->logits[j]+(m->loop_gate[j]*m->z[j]+a);
+        }
+    }
+}
+int klm_refinements(const klm *m) {return m->refinements;}
+#endif
+
 static int choose(klm *m,float *logits) {
     if(logits)memcpy(logits,m->logits,sizeof(m->logits));
     int best=3;
@@ -253,6 +359,10 @@ static int predict_next(klm *m,float *logits) {
     return choose(m,logits);
 }
 
+/* The last projection in predict_next leaves the quantized normalized
+   state in scratch. Valid only until the next decoder call. */
+const int8_t *klm_draft_state(const klm *m) {return m->quant;}
+
 static int step(klm *m,int token,float *logits,int prefix) {
     if(!m || token<0 || token>=V || m->position>=T)return -1;
     int p=m->position;
@@ -266,6 +376,9 @@ static int step(klm *m,int token,float *logits,int prefix) {
         if(prefix && l==L-1) {m->position++;return 0;}
         attend(m,m->qkv,k,v,p,m->att);
         finish_block(m,b);
+#ifdef KLM_BPE
+        if(l==2 && token==2)refine_separator(m,m->x,k,v,p);
+#endif
     }
     m->position++;
     return predict_next(m,logits);
@@ -276,8 +389,10 @@ int klm_prefill_token(klm *m,int token) {return step(m,token,NULL,1);}
    attention loop still sees only keys up to and including its position. */
 enum { BATCH=KLM_BATCH };
 typedef struct {
-    _Alignas(16) int8_t q[BATCH][F];
     float scale[BATCH];
+    /* Long prompts can use a wider batch without reserving the maximum
+       internal RAM on every short speculative decode. */
+    _Alignas(16) int8_t q[][F];
 } Packed;
 
 static void pack_input(Packed *b,int i,const float *src,const Matrix *w) {
@@ -299,7 +414,7 @@ static void project_batch(const Packed *b,int n,const Matrix *w,float *out) {
 static int batch_forward(klm *m,const int *ids,int n,int predict,float *logits,int *used) {
     if(!m || !ids || n<1 || n>BATCH || m->position>T-n)return -1;
     for(int i=0;i<n;i++)if(ids[i]<0 || ids[i]>=V)return -1;
-    Packed *b=n>1 ? alloc_mem(sizeof(Packed),1) : NULL;
+    Packed *b=n>1 ? alloc_mem(sizeof(Packed)+(size_t)n*F,1) : NULL;
     const int width=F>3*D?F:3*D;
     const int scratch=used && V>width ? V : width;
     float *x=b ? alloc_mem((size_t)n*(D+scratch)*sizeof(float),0) : NULL;
@@ -351,6 +466,11 @@ static int batch_forward(klm *m,const int *ids,int n,int predict,float *logits,i
         for(int i=0;i<n;i++)pack_input(b,i,tmp+i*F,&blk->down);
         project_batch(b,n,&blk->down,tmp);
         for(int j=0;j<n*D;j++)x[j]+=tmp[j];
+#ifdef KLM_BPE
+        if(l==2) {
+            for(int i=0;i<n;i++)if(ids[i]==2)refine_separator(m,x+i*D,k,v,base+i);
+        }
+#endif
     }
     if(used) {
         for(int i=0;i<n;i++) {

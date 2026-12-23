@@ -11,7 +11,7 @@ import train as core
 
 STRIDE=40
 
-def export(model,tokenizer,path,max_bytes=0x300000):
+def export(model,tokenizer,path,max_bytes=0x300000, *, loop_gate=None):
     spec=json.loads(tokenizer.to_str());vocab=spec['model']['vocab'];merges=spec['model']['merges']
     assert tokenizer.get_vocab_size()==1024 and len(merges)==918
     table=bytearray(1024*STRIDE)
@@ -36,9 +36,36 @@ def export(model,tokenizer,path,max_bytes=0x300000):
         vector(b.n1.weight);matrix(b.qkv.weight);matrix(b.o.weight)
         vector(b.n2.weight);matrix(b.up.weight);matrix(b.down.weight)
     vector(model.norm.weight)
+    magic = b'KLMW8v2\0'
+    if hasattr(model,'step_embed'):
+        magic = b'KLMW8v4\0'
+        widths = tuple(layer.out_features for layer in model.down)
+        if widths == (16, 56, 16, 12):
+            magic = b'KLMW8v5\0'
+        elif widths != (56, 56):
+            raise ValueError('Unexpected recurrent adapter widths')
+        if magic == b'KLMW8v5\0':
+            matrix(model.late.weight)
+            vector(model.readout.weight)
+            vector(model.cutoff)
+        vector(model.thresholds)
+        matrix(model.router.weight)
+        vector(model.exit_scores.weight)
+        for i in range(len(widths)):
+            vector(model.step_embed[i])
+            vector(model.gates[i])
+            matrix(model.down[i].weight)
+            matrix(model.up[i].weight)
+    elif loop_gate is not None:
+        if len(model.blocks) != 4 or tuple(loop_gate.shape) != (256,):
+            raise ValueError('Expected a 4-block model and one gain per channel')
+        magic = b'KLMW8v3\0'
+        vector(loop_gate)
+        vector(model.reduce.weight)
+        vector(model.expand.weight)
     checksum=2166136261
     for b in blob[48:]:checksum=((checksum^b)*16777619)&0xffffffff
-    struct.pack_into('<8s10I',blob,0,b'KLMW8v2\0',len(blob),len(model.blocks),256,8,768,1024,96,checksum,len(merges),STRIDE)
+    struct.pack_into('<8s10I',blob,0,magic,len(blob),len(model.blocks),256,8,768,1024,96,checksum,len(merges),STRIDE)
     if len(blob)>max_bytes:raise ValueError('Exceeds explicit model partition budget')
     path.write_bytes(blob)
     return dict(bytes=len(blob),sha256=hashlib.sha256(blob).hexdigest(),merges=len(merges),token_stride=STRIDE)

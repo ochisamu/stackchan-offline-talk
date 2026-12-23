@@ -6,7 +6,7 @@
 #define KLM_BATCH 8
 #endif
 typedef struct klm klm;
-/* Blob must remain alive and 16-byte aligned until close. Fixed v1 format. */
+/* Blob must remain alive and 16-byte aligned until close. Supports character v1, kana BPE v2 and recurrent v3/v4. */
 klm *klm_open(const void *blob, size_t bytes);
 void klm_close(klm *m);
 void klm_reset(klm *m);
@@ -17,6 +17,11 @@ int klm_prompt(klm *m, const int *tokens, int count, float *logits);
 int klm_prefill(klm *m, const int *tokens, int count);
 int klm_prefill_token(klm *m, int token);
 int klm_step(klm *m, int token, float *logits); /* next token or negative error */
+#ifdef KLM_BPE
+int klm_refinements(const klm *m);
+#endif
+/* Borrowed until the next decoder call. Read directly after klm_prompt. */
+const int8_t *klm_draft_state(const klm *m);
 /* ids[0] is confirmed. Verify up to KLM_BATCH-1 following IDs with greedy
    decoding. On success consume *used IDs and return the next prediction. */
 int klm_verify(klm *m, const int *ids, int count, int *used, float *logits);

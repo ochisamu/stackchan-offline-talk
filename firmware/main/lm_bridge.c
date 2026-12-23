@@ -35,13 +35,14 @@ static ModelStorage resident;
 static const char *load_model(ModelStorage *storage) {
     const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x43, "tiny_lm");
     uint32_t header[12];
-#ifdef KLM_BPE
-    const char *magic = "KLMW8v2\0";
-#else
-    const char *magic = "KLMW8v1\0";
-#endif
     if (!p || esp_partition_read(p, 0, header, sizeof(header)) != ESP_OK ||
-        memcmp(header, magic, 8) || header[2] < sizeof(header) || header[2] > p->size)
+#ifdef KLM_BPE
+        (memcmp(header, "KLMW8v2", 8) && memcmp(header, "KLMW8v3", 8) &&
+         memcmp(header, "KLMW8v4", 8) && memcmp(header, "KLMW8v5", 8)) ||
+#else
+        memcmp(header, "KLMW8v1", 8) ||
+#endif
+        header[2] < sizeof(header) || header[2] > p->size)
         return "ERROR:LM_MODEL_MISSING_OR_INVALID\n";
     if (klm_kernel_selftest()) return "ERROR:LM_KERNEL\n";
     const size_t bytes = header[2];
@@ -102,7 +103,7 @@ bool lm_bridge_reply_progress(const char *question,char *answer,size_t capacity,
         if(progress)progress();
 #ifdef KLM_PAIR_HINTS
         int draft[KLM_DRAFT_LIMIT],used=0;
-        int size=draft_tokens(previous,token,draft,40-count);
+        int size=draft_tokens(previous,token,draft,40-count,count ? NULL : klm_draft_state(m));
         token=klm_verify(m,draft,size,&used,NULL);
         if(token<0)break;
         for(int j=0;j<used;j++) {
@@ -118,9 +119,15 @@ bool lm_bridge_reply_progress(const char *question,char *answer,size_t capacity,
         vTaskDelay(1);
     }
     int64_t end=esp_timer_get_time();ok=token==3 && count>0;
-    snprintf(line,sizeof(line),"LM_METRICS:load_ms=%lld prefill_ms=%lld decode_ms=%lld prompt_tokens=%d reply_tokens=%d eos=%d model_bytes=%lu workspace=%u psram_during=%lu\n",
+    snprintf(line,sizeof(line),"LM_METRICS:load_ms=%lld prefill_ms=%lld decode_ms=%lld prompt_tokens=%d reply_tokens=%d eos=%d model_bytes=%lu workspace=%u psram_during=%lu loops=%d\n",
         (long long)((loaded-begin)/1000),(long long)((first-loaded)/1000),(long long)((end-first)/1000),n,count,token==3,
-        (unsigned long)storage->bytes,(unsigned)klm_workspace_bytes(),(unsigned long)during);send(line);
+        (unsigned long)storage->bytes,(unsigned)klm_workspace_bytes(),(unsigned long)during,
+#ifdef KLM_BPE
+        klm_refinements(m)
+#else
+        0
+#endif
+        );send(line);
     if(ok) {send("LM_REPLY:");send(answer);send("\n");}
     else {answer[0]=0;send("ERROR:LM_GENERATION_INCOMPLETE\n");}
 done:

@@ -184,8 +184,9 @@ void pulse(const float *f0, int frames, float *dst) {
         start -= int(start);
     }
 }
-void white(int samples, float *out) {
-    uint32_t state = 0x9E3779B9;
+void white(int samples, float *out, uint32_t skip = 0) {
+    // Each Box-Muller pair consumes two consecutive draws. skip is even.
+    uint32_t state = 0x9E3779B9u + skip * 0x6D2B79F5u;
     auto uniform = [&]() {
         state += 0x6D2B79F5;
         uint32_t z = (state ^ (state >> 15)) * (state | 1);
@@ -439,10 +440,9 @@ void renderNoise(int frames, const float *params, float *source, float *out) {
     const int samples = frames * Hop;
     memset(source, 0, 128 * sizeof(float));
     memset(source + 128 + samples, 0, 256 * sizeof(float));
-    if (randomSource)
-        memcpy(source + 128, randomSource, samples * sizeof(float));
-    else
-        white(samples, source + 128);
+    const int cached = randomSource ? std::min(samples, noiseFrames * Hop) : 0;
+    if (cached) memcpy(source + 128, randomSource, cached * sizeof(float));
+    if (samples > cached) white(samples - cached, source + 128 + cached, cached);
 #ifdef CHIBI_MAPPED
     for (int a=0; a<frames; a+=10)
         tiled<256>(unvoiced, frames, params, source, out, a, std::min(a+10,frames), scratch);

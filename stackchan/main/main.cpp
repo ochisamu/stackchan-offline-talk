@@ -574,7 +574,8 @@ void reportModelHash() {
     const auto *partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(0x43), "tiny_lm");
     uint32_t header[3]{};
     if (!partition || esp_partition_read(partition, 0, header, sizeof(header)) != ESP_OK ||
-        std::memcmp(header, "KLMW8v2", 8) || header[2] < 48 || header[2] > partition->size) {
+        (std::memcmp(header, "KLMW8v2", 8) && std::memcmp(header, "KLMW8v3", 8) &&
+         std::memcmp(header, "KLMW8v4", 8) && std::memcmp(header, "KLMW8v5", 8)) || header[2] < 48 || header[2] > partition->size) {
         logText("SLM_SHA256:UNAVAILABLE\n");
         return;
     }

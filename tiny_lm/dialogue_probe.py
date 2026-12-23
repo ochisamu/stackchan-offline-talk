@@ -38,7 +38,7 @@ def main():
     p.add_argument('--split',choices=['dev','test'],default='dev');args=p.parse_args()
     header=struct.unpack('<8s10I',args.model.read_bytes()[:48]);dim,heads,ff=header[3:6]
     if (dim,heads,ff) not in [(192,6,512),(256,8,768)]:raise ValueError('unsupported shape')
-    bpe=header[0]==b'KLMW8v2\0';exe=ROOT/f'.cache/klm-native-{dim}-{int(bpe)}'
+    bpe=header[0] in (b'KLMW8v2\0', b'KLMW8v3\0', b'KLMW8v4\0', b'KLMW8v5\0');exe=ROOT/f'.cache/klm-native-{dim}-{int(bpe)}'
     flags=['-DKLM_BPE=1'] if bpe else []
     subprocess.run(['cc','-O3','-std=c11','-Wall','-Wextra','-Werror',f'-DKLM_DIM={dim}',f'-DKLM_HEADS={heads}',f'-DKLM_FF={ff}',*flags,str(ROOT/'tiny_lm/klm.c'),str(ROOT/'tiny_lm/native.c'),'-lm','-o',str(exe)],check=True)
     convert=Kana();items=[]

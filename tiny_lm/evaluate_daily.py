@@ -22,7 +22,7 @@ def main():
     args=p.parse_args();root=args.data
     if args.model:
         header=struct.unpack('<8s10I',args.model.read_bytes()[:48]);d,h,f=header[3:6]
-        bpe=header[0]==b'KLMW8v2\0';exe=core.ROOT/f'.cache/klm-native-{d}-{int(bpe)}-l{header[2]}'
+        bpe=header[0] in (b'KLMW8v2\0', b'KLMW8v3\0', b'KLMW8v4\0', b'KLMW8v5\0');exe=core.ROOT/f'.cache/klm-native-{d}-{int(bpe)}-l{header[2]}'
         flags=[f'-DKLM_LAYERS={header[2]}']+(['-DKLM_BPE=1'] if bpe else [])
         subprocess.run(['cc','-O3','-std=c11','-Wall','-Wextra','-Werror',f'-DKLM_DIM={d}',f'-DKLM_HEADS={h}',f'-DKLM_FF={f}',*flags,str(core.ROOT/'tiny_lm/klm.c'),str(core.ROOT/'tiny_lm/native.c'),'-lm','-o',str(exe)],check=True)
         def predict(q):

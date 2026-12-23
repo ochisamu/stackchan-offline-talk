@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
         uint64_t previous = 2;
         for (int count = 0; count < 40 && token != 3;) {
             int draft[KLM_DRAFT_LIMIT], used = 0;
-            int size = draft_tokens(previous, token, draft, 40-count);
+            int size = draft_tokens(previous, token, draft, 40-count, count ? NULL : klm_draft_state(batch));
             int v = klm_verify(batch, draft, size, &used, y);
             assert(used >= 1 && used <= size);
             for (int j = 0; j < used; ++j) {

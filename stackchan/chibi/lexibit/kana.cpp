@@ -22,6 +22,7 @@ struct Region { unsigned address,size,crc; };
 struct Kana { const char *text; int c,v; };
 struct Entry { const char *reading,*labels; };
 #include "lex.inc"
+static_assert(regions[1].size == noiseOffset + noiseFrames * 256 * sizeof(float));
 extern "C" void student_prepare();
 extern "C" int student_render(const int8_t*,const int8_t*,const char*,float,int16_t*,int);
 extern "C" void student_tables(const float*,bool);

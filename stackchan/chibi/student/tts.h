@@ -4,8 +4,9 @@
 #pragma once
 #include <cstdint>
 #include "voice.h"
+#include "limits.hpp"
 namespace chibi {
-constexpr int MaxFrames = 384, MaxTokens = 96, Rate = 24000, Hop = 256;
+constexpr int MaxFrames = speechFrames, MaxTokens = 96, Rate = 24000, Hop = 256;
 struct Result {
     int16_t *pcm;
     int samples;

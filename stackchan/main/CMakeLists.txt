@@ -10,7 +10,7 @@ idf_component_register(SRCS "../chibi/student/tts.cpp" "../chibi/student/synth.c
     "${LAB}/runtime/reply_support.c"
     INCLUDE_DIRS "." "../chibi" "${voice_headers}" "${LAB}/firmware/main" "${LAB}/tiny_lm" "${LAB}/runtime" "${CMAKE_CURRENT_LIST_DIR}/../generated"
     REQUIRES esp-dsp spi_flash nvs_flash ftservo fvad mbedtls asr_s3 saanotts_core esp_driver_usb_serial_jtag esp_partition esp_timer esp_psram)
-target_compile_definitions(${COMPONENT_LIB} PRIVATE KLM_BATCH=12 KLM_S3_PROJECT=1 KLM_PAIR_HINTS=1 KLM_BPE=1 KLM_DIM=256 KLM_HEADS=8 KLM_FF=768)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE KLM_BATCH=20 KLM_S3_PROJECT=1 KLM_PAIR_HINTS=1 KLM_BPE=1 KLM_DIM=256 KLM_HEADS=8 KLM_FF=768)
 
 set_source_files_properties("../chibi/student/tts.cpp" "../chibi/student/synth.cpp"
     PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math;-fno-math-errno;-std=gnu++17"

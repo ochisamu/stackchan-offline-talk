@@ -26,7 +26,7 @@ class RuntimeTests(unittest.TestCase):
         if not path.exists():raise unittest.SkipTest('Train model first')
         cls.temp=tempfile.TemporaryDirectory();library=Path(cls.temp.name)/'klm.so'
         cls.blob=path.read_bytes();header=struct.unpack('<8s10I',cls.blob[:48]);cls.dim,cls.heads,cls.ff=header[3:6]
-        cls.vocab,cls.context=header[6:8];cls.bpe=header[0]==b'KLMW8v2\0';cls.header=header
+        cls.vocab,cls.context=header[6:8];cls.bpe=header[0] in (b'KLMW8v2\0', b'KLMW8v3\0', b'KLMW8v4\0', b'KLMW8v5\0');cls.header=header
         cls.encode_text=staticmethod(encode)
         if cls.bpe:
             from tokenizers import Tokenizer
@@ -107,22 +107,50 @@ class RuntimeTests(unittest.TestCase):
         else:array(self.vocab,'<u4')
         emb=mat(self.vocab,d);pos=array(self.context*d,'<f4').reshape(self.context,d);blocks=[]
         for _ in range(self.header[2]):blocks.append((array(d,'<f4'),mat(3*d,d),mat(d,d),array(d,'<f4'),mat(f,d),mat(d,f)))
-        final=array(d,'<f4');self.assertEqual(offset,len(self.blob))
+        final=array(d,'<f4')
+        version=int(chr(self.header[0][6]))
+        steps=[]
+        if version==3:
+            steps.append((torch.zeros(d),array(d,'<f4'),array(16*d,'<f4').reshape(16,d),array(d*16,'<f4').reshape(d,16)))
+        if version>=4:
+            if version==5:
+                late,readout,cutoff=mat(3,d),array(3,'<f4'),array(1,'<f4')
+            thresholds,router,scores=array(2,'<f4'),mat(24,d),array(48,'<f4').reshape(2,24)
+            for width in ((16,56,16,12) if version==5 else (56,56)):
+                steps.append((array(d,'<f4'),array(d,'<f4'),mat(width,d),mat(d,width)))
+        self.assertEqual(offset,len(self.blob))
         def norm(x,w):return x*torch.rsqrt(x.square().mean(-1,keepdim=True)+1e-5)*w
         def linear(x,w):
             scale=x.abs().amax(-1,keepdim=True).clamp(min=1e-8)/127
             q=(x/scale).round().clamp(-127,127)*scale
             return F.linear(q,w)
-        m=self.open();self.assertTrue(m);seq=[1]+self.encode_text('きょうはつかれた')+[2]
+        prompt='ねたらずいぶんきぶんがよくなったよ' if version==5 else 'きょうはつかれた'
+        m=self.open();self.assertTrue(m);seq=[1]+self.encode_text(prompt)+[2]
         try:
             for length,token in enumerate(seq,1):
                 actual=(C.c_float*self.vocab)();next_token=self.lib.klm_step(m,token,actual)
                 with torch.inference_mode():
                     x=emb[seq[:length]]+pos[:length]
-                    for n1,qkv,o,n2,up,down in blocks:
+                    for layer,(n1,qkv,o,n2,up,down) in enumerate(blocks):
                         q,k,v=linear(norm(x,n1),qkv).reshape(length,3,h,d//h).permute(1,2,0,3).unbind(0)
                         a=F.scaled_dot_product_attention(q,k,v,is_causal=True).transpose(0,1).reshape(length,d)
                         x=x+linear(a,o);x=x+linear(F.relu(linear(norm(x,n2),up)),down)
+                        if layer==2 and token==2 and steps:
+                            passes=[0]
+                            if version>=4:
+                                state=F.normalize(x[-1],dim=0)*16
+                                fired=scores@F.relu(router@state)>thresholds
+                                passes=list(range(2 if fired[1] else int(fired[0])))
+                                if version==5 and readout@F.relu(late@state)>cutoff:
+                                    passes.extend([2,3])
+                            for index in passes:
+                                shift,gain,reduce,expand=steps[index]
+                                y=x[-1:]+shift
+                                query=linear(norm(y,n1),qkv[:d]).reshape(h,1,d//h)
+                                a=F.scaled_dot_product_attention(query,k,v).reshape(1,d)
+                                z=y+linear(a,o)
+                                delta=z+linear(F.relu(linear(norm(z,n2),up)),down)-y
+                                x[-1:]+=gain*delta+F.linear(F.relu(F.linear(delta,reduce)),expand)
                     expected=linear(norm(x,final),emb)[-1].numpy()
                 np.testing.assert_allclose(np.array(actual),expected,atol=.025,rtol=.003)
                 expected[:3]=-np.inf;expected[4]=-np.inf

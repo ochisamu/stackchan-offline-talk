@@ -1,8 +1,8 @@
 # スタックチャンと話そう
 
-v0.7.0 では、ESP32-S3 に chibi-asr のエンコーダーを12層すべて載せました。聞き取りから返事の生成、読み上げまでスタックチャンの中で動きます。
+v0.8.0 では、返事を作る対話モデルを追加学習しました。「今日は雨ですね」と話しかけると、傘をすすめる返事が長すぎて読み上げを中止していた問題も直しました。
 
-**[v0.7.0 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.7.0/stackchan-k151-offline-talk-v0.7.0.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md)
+**[v0.8.0 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.8.0/stackchan-k151-offline-talk-v0.8.0.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md)
 
 頭にそっと触れて「こんにちは」。スタックチャンがこちらを向いて、日本語で返事をします。M5Stack StackChan K151 の内蔵マイクとスピーカーを使い、聞き取りから返事の生成、読み上げまで ESP32-S3 上で動きます。書き込みが済めば、Wi-Fi・APIキー・PCは不要です。
 
@@ -25,6 +25,13 @@ v0.7.0 では、ESP32-S3 に chibi-asr のエンコーダーを12層すべて載
 
 時間は動画の音声から測った各1回の値です。前半の **4.10秒 → 1.09秒 → 0.60秒** は「おなかがすいたんだね。ごはんにしよう。」の2文を音声合成する時間で、聞き取りや返事の生成は含みません。動画の声はコハク、配布ファームの声は mio です。
 
+## v0.8.0 の変更点
+
+「大丈夫だと思ったけど、頭が痛くなってきた」と入力すると、開発途中のモデルは「よかった。ほっとしたよ」と返していました。今回のモデルは「だいじょうぶ。むりしないでね」と返します。
+
+- **返事の生成**　[Meguru-30M](https://huggingface.co/alfredplpl/Meguru-30M) の重みを共有する設計を参考に、入力の末尾で同じ層を最大4回追加で通します。何回通すかはモデルが決めます。[追加学習の手順と、まだ間違える例](stackchan/training/conversation11/)
+- **読み上げ**　音声合成の上限を約4.05秒から約6.14秒に延ばしました。配布版の声は引き続き mio です。
+
 ## v0.7.0 の変更点
 
 - **聞き取り**　chibi-asr の12層のエンコーダーとかな出力（CTC）を使い、漢字かな交じりの文を生成するデコーダーを省きました。エンコーダー内の96個の行列を行ごとに3ビットに量子化し、128個の重みを48バイトに格納します。約8.29 MBの認識モデルをフラッシュの空き領域4か所に分け、起動時に64 KiB単位でひと続きにマッピングします。[仕組みと評価](stackchan/asr_s3/distill/FULL12.md)
@@ -35,7 +42,7 @@ v0.7.0 では、ESP32-S3 に chibi-asr のエンコーダーを12層すべて載
 
 録音中に先読みし、声が途切れて280 msで認識の候補を計算します。少し間を置いて話が続いたら、途中の候補を捨てて続きを含めます。周囲が騒がしいときは、声と背景音の音量差も使って発話の終わりを判断します。長い文では、前の版より返事を待つことがあります。[12層版の実装と実測](stackchan/asr_s3/distill/FULL12.md)
 
-頭か顔をタップするたびに1往復だけ話します。旧版とは音声認識モデルの配置が異なります。ZIP 内の11ファイルを一緒に書き込んでください。
+頭か顔をタップするたびに1往復だけ話します。v0.6.0 以前とは音声認識モデルの配置が異なります。ZIP 内の11ファイルを一緒に書き込んでください。
 
 ## 旧版 v0.4.0 の開発記録（Ralomi 使用）
 
@@ -65,9 +72,9 @@ LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部�
 
 ## 実機で使う
 
-1. [K151 用ファーム v0.7.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.7.0/stackchan-k151-offline-talk-v0.7.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
+1. [K151 用ファーム v0.8.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.8.0/stackchan-k151-offline-talk-v0.8.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
 2. K151をUSBで接続して、元のファームをバックアップします。
-3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、11ファイルをまとめて書き込みます。v0.6.0 以前からの更新も同じ手順です。
+3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、11ファイルをまとめて書き込みます。v0.7.0 からの更新も同じ手順です。
 4. 頭か画面を軽くタップし、左右のLEDが点いたら話しかけてください。話し終わると自動で聞き取りを終え、表情と首を動かしながら返事を読み上げます。
 
 返事が終わると待ち受けに戻ります。続きを話したいときは、もう一度頭か顔をタップしてください。待ち受けで顔を長押しすると音量と話速を選べます。操作せずに60秒経つと画面が消え、タップすると目を覚まします。[詳しい操作とUSBコマンド](stackchan/README.md)
@@ -78,7 +85,7 @@ LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部�
 | --- | --- |
 | 声の検出 | WebRTC VAD（libfvad）。発話直前の音も保持します。 |
 | 日本語の聞き取り | [chibi-asr](stackchan/asr_s3/) のかな認識。12層のエンコーダーを使います。 |
-| 返事の生成 | 約291万パラメータの日本語対話モデルv5。追加学習したモデルが会話の返事を本体で生成します。 |
+| 返事の生成 | 約298万パラメータの[日本語対話モデル v5 追加学習版](stackchan/training/conversation11/)。3 MiB のモデル領域に収めています。 |
 | 読み上げ | chibi-tts（mio、蒸留版）と LexiBit-Yomi Fast から蒸留したかな用のモデル。 |
 
 短いやりとりを想定した実験用ファームです。似た音の名前や長い文は聞き違えることがあり、返事が文脈から外れることもあります。[対話モデルの評価と実際の誤答例](stackchan/training/corrections/RESULTS.md)
@@ -91,7 +98,7 @@ ESP-IDF **5.5.4** の環境で実行してください。初回のビルドに�
 git clone --recurse-submodules https://github.com/ochisamu/stackchan-offline-talk.git
 cd stackchan-offline-talk
 mkdir -p .cache
-curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.7.0/stackchan-k151-offline-talk-v0.7.0.zip -o .cache/k151.zip
+curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.8.0/stackchan-k151-offline-talk-v0.8.0.zip -o .cache/k151.zip
 unzip -o .cache/k151.zip 410000.bin ea0000.bin a50000.bin 3e0000.bin -d .cache
 cat .cache/410000.bin .cache/ea0000.bin .cache/a50000.bin .cache/3e0000.bin > .cache/host-only.bin
 echo "6df2da097e46be9325113567fcc9006960184fe6e1936afb2997c5f4e40ab7a7  .cache/host-only.bin" | sha256sum -c - &&
