@@ -80,6 +80,7 @@ inline float long_weight(int a, int b, int tok, const float *gain) {
     return gain[26+std::clamp(long_base[b*87+c]+long_backoff[row],-26,26)];
 }
 
+#ifndef K151_DEEP_ASR
 #include "head_delta.inc"
 static_assert(std::size(delta_scales)==71 && std::size(delta_packed)==71*128);
 
@@ -116,6 +117,7 @@ void expand_long_head(const float *base, float *out, int frames) {
         }
     });
 }
+#endif
 
 #include "keywords.inc"
 
@@ -234,7 +236,7 @@ std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T
     const float *gain=room_history ? room_gain : long_gain;
     {
         TensorView head=hw;
-#if !defined(ASR6_TRAIN_TRACE) || defined(ESP_PLATFORM)
+#if !defined(K151_DEEP_ASR) && (!defined(ASR6_TRAIN_TRACE) || defined(ESP_PLATFORM))
         // Host training traces must always come from the original head.
         AlignedBuf<float> tuned;
         if (long_clip && !gate && rec.paired_model() && rec.config().encoder_layers==6 &&
@@ -362,7 +364,16 @@ std::vector<int> run_kana_ctc(const Recognizer &rec, const float *enc_out, int T
                 if(mass<=0) continue;
                 // Bias only new kana, never CTC stays or blanks. From the
                 // third kana on, keep likely continuations in the beam.
-                if (short_clip && is_kana(tok)) {
+#ifdef K151_FULL_Q3
+                // Small ya/yu/yo form one mora with the preceding kana.
+                // A context bonus here and again at the following kana
+                // can overwhelm the acoustic voicing evidence (cho/jo).
+                const auto glide=[](int id){return id==68 || id==70 || id==72;};
+                const bool use_prior=short_clip && !glide(tok) && !glide(b);
+#else
+                const bool use_prior=short_clip;
+#endif
+                if (use_prior && is_kana(tok)) {
                     if (known_triple(a,b,tok)) mass*=fuse ? 1.4190675f : 1.2840254f; // exp(.35/.25)
                     const uint32_t key=(c<<21)|(a<<14)|(b<<7)|tok;
                     if (a && known_context(key)) mass*=fuse ? 2.5857097f : 1.733253f; // exp(.95/.55)

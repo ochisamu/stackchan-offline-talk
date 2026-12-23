@@ -1,8 +1,8 @@
 # スタックチャンと話そう
 
-v0.6.0 では、言葉の途中で少し間が空いても、続きを待つようにしました。会話の返事は[追加学習した対話モデル](stackchan/training/conversation7/)が本体で生成します。
+v0.7.0 では、ESP32-S3 に chibi-asr のエンコーダーを12層すべて載せました。聞き取りから返事の生成、読み上げまでスタックチャンの中で動きます。
 
-**[v0.6.0 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.6.0/stackchan-k151-offline-talk-v0.6.0.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md)
+**[v0.7.0 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.7.0/stackchan-k151-offline-talk-v0.7.0.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md)
 
 頭にそっと触れて「こんにちは」。スタックチャンがこちらを向いて、日本語で返事をします。M5Stack StackChan K151 の内蔵マイクとスピーカーを使い、聞き取りから返事の生成、読み上げまで ESP32-S3 上で動きます。書き込みが済めば、Wi-Fi・APIキー・PCは不要です。
 
@@ -10,25 +10,27 @@ v0.6.0 では、言葉の途中で少し間が空いても、続きを待つよ�
 
 [▶ 音付き実機デモを再生（12秒）](https://ochisamu.github.io/stackchan-offline-talk/)　「こんにちは」と話しかけると、スタックチャンが「こんにちは。きょうもよろしくね」と返します。
 
-## 開発版の実機動画（66秒）
+## 12層の chibi-asr で会話してみた（約76秒）
 
-[![音声合成が4.10秒から0.60秒に。蒸留の仕組みとスタックチャンの会話を動画で見る](media/stackchan-voice-060.jpg)](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/v0.6.0/media/stackchan-voice-060.mp4)
+[![スタックチャンと話す。12層版の実機映像を見る](media/stackchan-voice-070.jpg)](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/v0.7.0/media/stackchan-voice-070.mp4)
 
-[▶ 音付きで再生する](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/v0.6.0/media/stackchan-voice-060.mp4) ｜ [日本語字幕（WebVTT）](media/stackchan-voice-060.vtt)
+[▶ 音付きで再生](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/v0.7.0/media/stackchan-voice-070.mp4) ｜ [日本語字幕（WebVTT）](media/stackchan-voice-070.vtt) ｜ [前回の動画（v0.6.0）](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/v0.6.0/media/stackchan-voice-060.mp4)
 
-「おなかがすいたんだね。ごはんにしよう。」の2文を最後まで合成する時間が、実機で **4.10秒 → chibi-tts の蒸留後に1.09秒 → 今回は0.60秒** になりました。聞き取りと返事を考える時間は含みません。36.5秒からの実演では、話しかけてから声が返ってくるまでの間もそのまま収録しています。動画の声はコハク、配布ファームの声は mio です。
+22秒から音声認識、32.5秒から「あなたのお名前は？」と「今日は寒いですね」の実演です。会話の間はそのままです。撮影時、2つ目の返事には約15秒かかっていました。そこで話し終わりの判定を見直し、最後に同じ録音を実機に入力して比べました。動画で話す声はコハク、配布ファームは mio です。
 
-## v0.6.0 の変更点
+動画中の **4.10秒 → 1.09秒 → 0.60秒** は同じ2文を最後まで音声合成する時間です。聞き取りや返事の生成にかかる時間は含みません。
 
-- **聞き取り**　「おなかがすきました」の途中で声が小さくなったときなどに、後半を切り捨てにくくしました。短い発話で聞き取りに迷ったときは、4層と6層の認識結果を組み合わせます。
-- **返事**　固定の返事と生成後の言い換えを廃止しました。「話さない？」という誘いと「話したくない」という断りを区別できるよう、会話例を追加して学習しました。
-- **画面**　聞き取った言葉を顔の下に表示します。返事が終わったあと、顔を左右にスワイプすると直前の認識結果と返事を読み返せます。
+## v0.7.0 の変更点
+
+- **聞き取り**　従来の蒸留4層・6層から、元の12層を使う構成に変更しました。エンコーダー内の96個の行列を3ビットに量子化し、約8.29 MBの認識モデルをフラッシュの4か所に分けて格納します。[仕組みと評価](stackchan/asr_s3/distill/FULL12.md)
+- **話し終わり**　背景音が続いたり、小さな物音が入ったりして録音が延びる現象を軽減しました。認識中は視線と画面下の3つの点が動きます。[実機での比較](stackchan/asr_s3/distill/ENDPOINT12.md)
+- **夜のあいさつ**　「こんばんは」に「こんにちは」と返していたので、[対話モデルを追加学習](stackchan/training/conversation8/)しました。話す直前に声を合成する仕組みと、配布版の話者 mio は従来どおりです。
 
 ### 音声認識の仕組み
 
-話している間に音声認識を進めます。短い発話は蒸留した4層モデルで読み取り、語尾の候補が競ったときなどは6層モデルでもう一度確認します。長い発話には6層モデルを使います。再判定が入ると返事まで少し時間がかかります。[蒸留と実機での検証記録](stackchan/asr_s3/distill/)
+録音中に先読みし、声が途切れて280 msで認識の候補を計算します。少し間を置いて話が続いたら、途中の候補を捨てて続きを含めます。周囲が騒がしいときは、声と背景音の音量差も使って発話の終わりを判断します。長い文では、前の版より返事を待つことがあります。[12層版の実装と実測](stackchan/asr_s3/distill/FULL12.md)
 
-頭か顔をタップするたびに1往復だけ話します。v0.5.0 からの更新でも対話モデルが変わるので、ZIP 内の8ファイルを一緒に書き込んでください。
+頭か顔をタップするたびに1往復だけ話します。旧版とは音声認識モデルの配置が異なります。ZIP 内の11ファイルを一緒に書き込んでください。
 
 ## 旧版 v0.4.0 の開発記録（Ralomi 使用）
 
@@ -58,9 +60,9 @@ LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部�
 
 ## 実機で使う
 
-1. [K151 用ファーム v0.6.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.6.0/stackchan-k151-offline-talk-v0.6.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
+1. [K151 用ファーム v0.7.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.7.0/stackchan-k151-offline-talk-v0.7.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
 2. K151をUSBで接続して、元のファームをバックアップします。
-3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、8ファイルをまとめて書き込みます。v0.5.0 以前からの更新も同じ手順です。
+3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、11ファイルをまとめて書き込みます。v0.6.0 以前からの更新も同じ手順です。
 4. 頭か画面を軽くタップし、左右のLEDが点いたら話しかけてください。話し終わると自動で聞き取りを終え、表情と首を動かしながら返事を読み上げます。
 
 返事が終わると待ち受けに戻ります。続きを話したいときは、もう一度頭か顔をタップしてください。待ち受けで顔を長押しすると音量と話速を選べます。操作せずに60秒経つと画面が消え、タップすると目を覚まします。[詳しい操作とUSBコマンド](stackchan/README.md)
@@ -70,7 +72,7 @@ LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部�
 | 役割 | 実装 |
 | --- | --- |
 | 声の検出 | WebRTC VAD（libfvad）。発話直前の音も保持します。 |
-| 日本語の聞き取り | [chibi-asr](stackchan/asr_s3/) のかな認識。4層と6層を使い分けます。 |
+| 日本語の聞き取り | [chibi-asr](stackchan/asr_s3/) のかな認識。12層のエンコーダーを使います。 |
 | 返事の生成 | 約291万パラメータの日本語対話モデルv5。追加学習したモデルが会話の返事を本体で生成します。 |
 | 読み上げ | chibi-tts（mio、蒸留版）と LexiBit-Yomi Fast から蒸留したかな用のモデル。 |
 
@@ -84,11 +86,14 @@ ESP-IDF **5.5.4** の環境で実行してください。初回のビルドに�
 git clone --recurse-submodules https://github.com/ochisamu/stackchan-offline-talk.git
 cd stackchan-offline-talk
 mkdir -p .cache
-curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.6.0/stackchan-k151-offline-talk-v0.6.0.zip -o .cache/k151.zip
-unzip -o .cache/k151.zip duo20.bin -d .cache
-echo "a497aca3c3dd45753a24de6e4938467c2e13cec428c3743e93afeb7bfeeca012  .cache/duo20.bin" | sha256sum -c - &&
-idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON -DK151_STREAM_MODEL:FILEPATH="$PWD/.cache/duo20.bin" build
+curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.7.0/stackchan-k151-offline-talk-v0.7.0.zip -o .cache/k151.zip
+unzip -o .cache/k151.zip 410000.bin ea0000.bin a50000.bin 3e0000.bin -d .cache
+cat .cache/410000.bin .cache/ea0000.bin .cache/a50000.bin .cache/3e0000.bin > .cache/host-only.bin
+echo "6df2da097e46be9325113567fcc9006960184fe6e1936afb2997c5f4e40ab7a7  .cache/host-only.bin" | sha256sum -c - &&
+idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON -DK151_STREAM_MODEL:FILEPATH="$PWD/.cache/host-only.bin" build
 ```
+
+**host-only.bin はビルド専用です。** 書き込み時は[11ファイルの書き込み順](stackchan/FIRMWARE_RELEASE.md)に従い、ASRの4ファイルを分けて指定してください。
 
 本体のコードは [stackchan/main](stackchan/main)、音声認識は [asr_s3](stackchan/asr_s3)、対話モデルの追加学習は [stackchan/training](stackchan/training) にあります。
 

@@ -16,6 +16,7 @@ constexpr uint32_t FLAG_ZLIB = 1u;
 
 constexpr uint32_t DTYPE_F32 = 0u;
 constexpr uint32_t DTYPE_Q8_PACKED = 1u;
+constexpr uint32_t DTYPE_Q3_PACKED = 3u;
 constexpr uint32_t DTYPE_Q4_PACKED = 4u;
 
 inline float fp16_to_f32(uint16_t h) {

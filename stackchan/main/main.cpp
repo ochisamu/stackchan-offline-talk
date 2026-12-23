@@ -401,8 +401,15 @@ void finishUtterance(Utterance::Result result, const Utterance &vad, Buffer<int1
     std::snprintf(metric, sizeof(metric), "VAD_END:%s elapsed_ms=%d kept_ms=%d\n",
                   result == Utterance::Result::Limit ? "limit" : "pause", vad.analyzedMs(), count * 1000 / rate);
     logText(metric);
-    const char *recognized = early.finish(vad, onInference);
+    // Capture is over. Warm up the servos while the ASR worker finishes.
     if (useChibi) neck.think(true);
+    const char *recognized = early.finish(vad, onInference);
+    if (usbPlaybackTest) {
+        const auto gap = std::max(screen::longestUpdateUs, esp_timer_get_time() - screen::painted);
+        std::snprintf(metric, sizeof(metric), "ASR_UI:updates=%d max_gap_ms=%d\n",
+                      screen::recognitionUpdates, int(gap / 1000));
+        logText(metric);
+    }
     if (recognized) {
         stereo.reset();
         logDuration("TURN_ASR_READY_MS", turnStart);
@@ -502,10 +509,25 @@ void testAudio(bool paced = false) {
     wakeForInput();
     auto *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(0x42), "testaudio");
     uint32_t n = 0;
+#ifdef K151_PCM_FIXTURE
+    // The nine-layer model occupies the rest of this partition. The fixture
+    // is the same 16-bit recording, with bit 31 set in the sample count.
+    if (!p || esp_partition_read(p, 0, &n, sizeof(n)) != ESP_OK || !(n & 0x80000000u)) {
+        retry("TEST_PCM", "テスト音声がありません"); return;
+    }
+    n &= 0x7fffffffu;
+    static_assert(sizeof(n) + diagnosticSamples * sizeof(int16_t) <= 0x40000);
+    if (n < rate || n > diagnosticSamples || n * sizeof(int16_t) + sizeof(n) > p->size) {
+        retry("TEST_AUDIO", "テスト音声がありません"); return;
+    }
+    auto audio = allocate<int16_t>(n);
+    if (!audio || esp_partition_read(p, sizeof(n), audio.get(), n * sizeof(int16_t)) != ESP_OK) {
+#else
     if (!p || esp_partition_read(p, 0, &n, sizeof(n)) != ESP_OK || n < rate || n > diagnosticSamples
         || n * sizeof(float) + sizeof(n) > p->size) { retry("TEST_AUDIO", "テスト音声がありません"); return; }
     auto audio = allocate<float>(n);
     if (!audio || esp_partition_read(p, sizeof(n), audio.get(), n * sizeof(float)) != ESP_OK) {
+#endif
         retry("TEST_READ", "テスト音声を読めません"); return;
     }
     // Replay the stored fixture through the same detector, conditioning and ASR
@@ -517,7 +539,11 @@ void testAudio(bool paced = false) {
     EarlyAsr early;
     if (!stereo || !vad.init()) { retry("VAD_INIT", "録音を準備できませんでした"); return; }
     for (int i = 0; i < size; ++i) {
+#ifdef K151_PCM_FIXTURE
+        const auto v = i < int(n) ? std::lround((audio.get()[i] / 32768.f) * 32767) : 0;
+#else
         const auto v = i < int(n) ? std::lround(std::clamp(audio.get()[i], -1.f, 1.f) * 32767) : 0;
+#endif
         stereo.get()[2*i] = stereo.get()[2*i + 1] = int16_t(v);
     }
     audio.reset();
@@ -931,7 +957,11 @@ void command(const char *s) {
         if (M5.In_I2C.readRegister(0x34, 0x90, &rail, 1, 100000))
             logText((rail & 0x80) ? "BACKLIGHT:on\n" : "BACKLIGHT:off\n");
         reportModelHash();
+#ifdef K151_ASR12
+        logText("STACKCHAN_OFFLINE:K151 CHIBI_ASR12_Q3 BPE_W8A8 CHIBI_" CHIBI_PROFILE "\n");
+#else
         logText(useChibi?"STACKCHAN_OFFLINE:K151 CHIBI_ASR6 BPE_W8A8 CHIBI_" CHIBI_PROFILE "\n":"STACKCHAN_OFFLINE:K151 CHIBI_ASR6 BPE_W8A8 SANOTTS\n");
+#endif
     } else if (!std::strcmp(s, "FRAME")) {
         // Export exactly the frame shown on the panel, with no camera access.
         logText("RGB:320:240\n");

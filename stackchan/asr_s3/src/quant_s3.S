@@ -83,6 +83,59 @@ asr_unpack:
         ee.vst.128.ip q2,a3,16
 .LunpackEnd:
     retw.n
+#ifdef K151_FULL_Q3
+// Expand 48 bytes to 128 three-bit weights, exactly as unpack_q3_tile.
+// q0..2 are the three packed planes, q5..7 are masks 7, 3 and 4.
+    .align 4
+    .global asr_unpack3
+    .type asr_unpack3,@function
+asr_unpack3:
+    entry a1,16
+    movi a6,3
+    movi a7,6
+    movi a8,4
+    movi a9,5
+    ee.vld.128.ip q5,a5,16
+    ee.vld.128.ip q6,a5,16
+    ee.vld.128.ip q7,a5,16
+    loopnez a4,.Lunpack3End
+        wsr.sar a6
+        ee.vld.128.ip q0,a2,16
+        ee.vld.128.ip q1,a2,16
+        ee.vld.128.ip q2,a2,16
+        ee.andq q3,q0,q5
+        ee.vsr.32 q4,q0
+        ee.vst.128.ip q3,a3,16
+        ee.andq q4,q4,q5
+        ee.andq q3,q1,q5
+        ee.vst.128.ip q4,a3,16
+        ee.vsr.32 q4,q1
+        ee.vst.128.ip q3,a3,16
+        ee.andq q4,q4,q5
+        ee.andq q3,q2,q5
+        ee.vst.128.ip q4,a3,16
+        ee.vsr.32 q4,q2
+        ee.vst.128.ip q3,a3,16
+        wsr.sar a7
+        ee.andq q4,q4,q5
+        ee.vsr.32 q0,q0
+        ee.vsr.32 q1,q1
+        ee.vst.128.ip q4,a3,16
+        wsr.sar a8
+        ee.andq q0,q0,q6
+        ee.andq q1,q1,q6
+        ee.vsr.32 q3,q2
+        wsr.sar a9
+        ee.andq q3,q3,q7
+        ee.vsr.32 q4,q2
+        ee.orq q0,q0,q3
+        ee.andq q4,q4,q7
+        ee.vst.128.ip q0,a3,16
+        ee.orq q1,q1,q4
+        ee.vst.128.ip q1,a3,16
+.Lunpack3End:
+    retw.n
+#endif
 // Four output channels of a 3x3 filter at once. Inputs are 9 mel
 // samples, weights are packed as [32,9,4]. Separate mul and add.
     .align 4

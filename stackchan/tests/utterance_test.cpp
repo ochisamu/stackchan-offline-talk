@@ -190,6 +190,55 @@ int main(int argc, char **argv) {
             assert(vad.push(frame(i).data())==Utterance::Result::More);
         assert(vad.started());
     }
+#ifdef K151_ASR12
+    // A noisier fan after a clear word, with a brief bump 500 ms later.
+    // Do not feed the fan to ASR. Still accept speech after a long pause.
+    for (bool resume : {false, true}) {
+        Utterance vad;
+        assert(vad.init());
+        Frame room{};
+        uint32_t rng = 431;
+        auto noise = [&](int scale) {
+            for (int j=0; j<Utterance::samples; ++j) {
+                rng = rng*1664525u + 1013904223u;
+                room[2*j] = room[2*j+1] = int16_t(scale * (int(rng>>24)-128));
+            }
+            return room;
+        };
+        auto spoken = [&](int i) {
+            auto x = frame(i);
+            for (int j=0; j<Utterance::samples; ++j)
+                x[2*j] = x[2*j+1] = int16_t(3 * x[2*j+1]);
+            return x;
+        };
+        vad.calibrate(noise(3).data(), 1);
+        for (int i=0; i<20; ++i)
+            assert(vad.push(noise(3).data()) == Utterance::Result::More);
+        for (int i=157; i<185; ++i)
+            assert(vad.push(spoken(i).data()) == Utterance::Result::More);
+        assert(vad.started());
+        int tail = 0;
+        for (int i=0; i<75; ++i) {
+            if (i == 49 && resume) {
+                for (int j=157; j<185; ++j)
+                    assert(vad.push(spoken(j).data()) == Utterance::Result::More);
+                assert(vad.endSample() > tail && !vad.tailReady());
+                break;
+            }
+            const auto result = vad.push(noise(i == 25 ? 8 : 4).data());
+            if (i == 20) {
+                assert(vad.tailReady());
+                tail = vad.endSample();
+            }
+            if (i > 20) assert(vad.endSample() == tail);
+            if (result == Utterance::Result::End) {
+                assert(!resume && i >= 53);
+                break;
+            }
+            assert(i < 74 && result == Utterance::Result::More);
+        }
+    }
+#endif
     // Shift the fixture through every block alignment. A queued block
     // must finish exactly at the usable tail, even after an earlier pause.
     for (int offset = 0; offset < 12; ++offset) {

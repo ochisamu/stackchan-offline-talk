@@ -17,7 +17,7 @@ FetchContent_Declare(stackchan_bsp
 FetchContent_MakeAvailable(stackchan_bsp)
 idf_build_set_property(STACKCHAN_SERVO_SOURCE "${stackchan_bsp_SOURCE_DIR}/src/drivers/FTServo_Arduino/src")
 if(K151_STREAM_MODEL)
-    set(PROJECT_VER "0.6.0")
+    set(PROJECT_VER "0.7.0")
 else()
     set(PROJECT_VER "0.6.0-asr6")
 endif()

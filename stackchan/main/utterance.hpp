@@ -13,7 +13,15 @@ class Utterance {
 public:
     static constexpr int rate = 16000, samples = rate / 50;
     static constexpr int waitFrames = 200, maxVoiceFrames = 500;
-    static constexpr int silenceFrames = 54, preRollFrames = 40, tailFrames = 24, maxGraceFrames = 12;
+    static constexpr int silenceFrames = 54, preRollFrames = 40, maxGraceFrames = 12;
+#ifdef K151_ASR12
+    // Start speculative full-context decoding after 280 ms of quiet.
+    // Keep listening through the original deadline. A new voice frame
+    // invalidates this result and includes the entire intervening pause.
+    static constexpr int tailFrames = 14;
+#else
+    static constexpr int tailFrames = 24;
+#endif
     // The first few syllables may be followed by a hesitation. Keep the
     // candidate decode, but don't let worker scheduling commit it early.
     static constexpr int shortVoiceFrames = 45, shortSilenceFrames = 64;
@@ -86,6 +94,17 @@ public:
         // Require a stronger onset, then keep softer syllables once speech starts.
         float threshold = onset ? std::max(18.f, noise * 1.22f)
                                     : std::max(std::clamp(noise * 4, 65.f, 250.f), noise * 2.35f);
+#ifdef K151_ASR12
+        // In a noisy room a positive WebRTC vote can persist long after
+        // speech. Require contrast with the pre-speech floor, bounded
+        // by the level actually reached by several speech frames.
+        if (onset && !checking && floorAtStart >= noisyRoom) {
+            if (level >= threshold && decision)
+                speech += .14f * (std::min(level, speech * 2.f) - speech);
+            contrast = std::max(contrast, speech);
+            threshold = std::max(threshold, std::min(contrast * .18f, floorAtStart * 2.45f));
+        }
+#endif
         // Recover from an elevated calibration (tap, handling, breath).
         // A level-only vote may bridge a soft consonant, but may never
         // sustain a turn indefinitely after WebRTC has stopped voting.
@@ -95,10 +114,19 @@ public:
         } else if (onset && level < noise) {
             noise += .16f * (std::max(8.f, level) - noise);
         }
-        const bool detected = decision && level >= threshold;
+        bool detected = decision && level >= threshold;
+#ifdef K151_ASR12
+        // After a pause, ignore a lone low-contrast click. The audio is
+        // still buffered. A second vote restores the entire intervening gap.
+        if (detected && onset && seen - lastVoice >= 12 && floorAtStart >= noisyRoom &&
+            level < floorAtStart * 4.f) {
+            detected = seen - tentative <= 2;
+            tentative = seen;
+        }
+#endif
         if (detected) lastDetection = seen+1;
         const bool voice = detected || (onset && !checking && seen-lastDetection < 12 &&
-                                        level > std::max(40.f, noise*1.7f));
+                                        level > std::max(threshold, std::max(40.f, noise*1.7f)));
         ++seen;
         votes = ((votes << 1) | unsigned(voice)) & 63U;
         if (checking) {
@@ -117,6 +145,10 @@ public:
         }
         if (!onset && __builtin_popcount(votes) >= 4) {
             if (noise < 16.f && level < 125.f && seen+12 < waitFrames) checking = level;
+#ifdef K151_ASR12
+            floorAtStart = noise;
+            contrast = speech = std::min(level, noise * 4.f);
+#endif
             onset = seen;
             first = std::max(0, seen - preRollFrames);
         }
@@ -147,13 +179,17 @@ public:
         }
         const int deadline = shortOpening() ? shortSilenceFrames :
                              silenceFrames + (decoding ? grace : 0);
+#ifdef K151_ASR12
+        // A possible restart right at the deadline gets two more frames.
+        if (seen - tentative <= 2 && seen - onset < maxVoiceFrames) return Result::More;
+#endif
         if (seen - lastVoice >= deadline) return Result::End;
         return seen - onset >= maxVoiceFrames ? Result::Limit : Result::More;
     }
 
     bool started() const { return onset != 0 && !checking; }
     // A second microphone buffer is already in flight when a block is
-    // inspected. Align the next boundary to the immutable 480 ms tail,
+    // inspected. Align the next boundary to the end of the ASR tail,
     // then to endpoint detection. Keep each request between 60 and 100 ms.
     int nextBlockFrames(int queuedThrough) const {
         if (!started()) return 4;
@@ -204,6 +240,11 @@ private:
     float lastInput = 0, lastOutput = 0;
     int steady = 0;
     float steadyLevel = 0;
+#ifdef K151_ASR12
+    static constexpr float noisyRoom = 110.f;
+    int tentative = -3;
+    float floorAtStart = 0, contrast = 0, speech = 0;
+#endif
     float checking = 0.f;
     float noise = 12.f, level = 0;
 };

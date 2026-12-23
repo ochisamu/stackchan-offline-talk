@@ -62,6 +62,7 @@ struct Config {
     int kernel = 15;
     int subsample_channels = 128;
     int encoder_layers = 12;
+    int full_layers = 6; // Full-context depth of a paired K151 model
     int decoder_layers = 6;
     float rope_base = 10000.0f;
     float norm_eps = 1e-5f;

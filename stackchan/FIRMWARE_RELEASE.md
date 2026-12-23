@@ -1,16 +1,16 @@
-# StackChan K151 オフライン会話ファーム v0.6.0
+# StackChan K151 オフライン会話ファーム v0.7.0
 
-M5Stack StackChan K151（ESP32-S3、16 MiBフラッシュ）専用です。[配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.6.0) は chibi-tts の標準話者 **mio** を使用します。実演動画のコハク音声は含みません。認識、対話、読み上げに必要なモデルをすべて同梱しています。
+M5Stack StackChan K151（ESP32-S3、16 MiBフラッシュ）専用です。[配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.7.0) は chibi-tts の標準話者 **mio** を使用します。実演動画のコハク音声は含みません。認識、対話、読み上げに必要なモデルをすべて同梱しています。
 
 ## 聞き取りと操作
 
-話している間に音声認識を進めます。短い発話は蒸留した4層モデルで読み取り、語尾の候補が競ったときなどは6層モデルでもう一度確認します。長い発話には6層モデルを使います。再判定が入ると返事まで少し時間がかかります。 タップ1回で会話は1往復です。続けるときはもう一度頭か顔をタップします。
+話し始めると、録音しながら音声認識を進めます。短いあいさつも長い文も chibi-asr の12層で処理します。周囲が騒がしいときは、声と背景音の音量差も使って発話の終わりを判断します。長い文では、前の版より返事を待つことがあります。 タップ1回で会話は1往復です。続けるときはもう一度頭か顔をタップします。
 
 返事のあと、顔を左右にスワイプすると直前に聞き取った言葉と返事を切り替えられます。会話の返事は追加学習した対話モデルが本体で生成します。聞き間違いや、質問と合わない返事もあります。
 
 ## mio の蒸留について
 
-**あいろぐさん（ailog）** の [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) から、[蒸留の手法と学習コード](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98/training)、ESP32-S3 向けの推論処理を使わせていただきました。 標準の mio から本プロジェクトで学習しました。あいろぐさんの話者モデルやキャラクター素材は収録していません。[移植と学習の詳細](https://github.com/ochisamu/stackchan-offline-talk/tree/v0.6.0/stackchan/chibi/student)
+**あいろぐさん（ailog）** の [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) から、[蒸留の手法と学習コード](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98/training)、ESP32-S3 向けの推論処理を使わせていただきました。 標準の mio から本プロジェクトで学習しました。あいろぐさんの話者モデルやキャラクター素材は収録していません。[移植と学習の詳細](https://github.com/ochisamu/stackchan-offline-talk/tree/v0.7.0/stackchan/chibi/student)
 
 ## バックアップ
 
@@ -26,13 +26,13 @@ python -m esptool --chip esp32s3 --port PORT read-flash 0x0 0x1000000 stackchan-
 
 ## 書き込み
 
-v0.5.0 以前から更新する場合も、次の8ファイルを一緒に書き込みます。全消去は不要です。モデルの一部に既存パーティション末尾の空き領域を使うため、他のバージョンのファイルと混ぜないでください。
+v0.6.0 以前から更新する場合も、次の11ファイルを一緒に書き込みます。全消去は不要です。音声認識用の4ファイルは、ファイル名の先頭がそれぞれの書き込み先です。旧版に戻すときも旧版のZIP一式を使います。モデルの一部に既存パーティション末尾の空き領域を使うため、他のバージョンのファイルと混ぜないでください。
 
 ```sh
-python -m esptool --chip esp32s3 --port PORT write-flash --flash-mode dio --flash-freq 80m --flash-size 16MB 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 stackchan_offline_voice.bin 0x210000 210000.bin 0x410000 duo20.bin 0x9B0000 9b0000.bin 0xB10000 model.bin 0xE10000 e10000.bin
+python -m esptool --chip esp32s3 --port PORT write-flash --flash-mode dio --flash-freq 80m --flash-size 16MB 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 stackchan_offline_voice.bin 0x210000 210000.bin 0x3E0000 3e0000.bin 0x410000 410000.bin 0x9B0000 9b0000.bin 0xA50000 a50000.bin 0xB10000 model.bin 0xE10000 e10000.bin 0xEA0000 ea0000.bin
 ```
 
-書き込みと検証が完了したら頭をタップし、LEDが点いたら「こんにちは」と話しかけてください。電池表示をタップすると合成テストができます。会話にはPCもWi-Fiも不要です。音量と話速は顔を長押しして調整します。モデルのエラーが出たら全8ファイルの組み合わせと書き込み先を確認してください。
+書き込みと検証が完了したら頭をタップし、LEDが点いたら「こんにちは」と話しかけてください。電池表示をタップすると合成テストができます。会話にはPCもWi-Fiも不要です。音量と話速は顔を長押しして調整します。モデルのエラーが出たら全11ファイルの組み合わせと書き込み先を確認してください。
 
 ## 元に戻す
 
@@ -45,7 +45,7 @@ python -m esptool --chip esp32s3 --port PORT write-flash 0x0 stackchan-private-b
 ## 出典とライセンス
 
 - あいろぐさんの実装と移植部分は Apache-2.0 です。ZIP 内の `licenses/chibi-tts-esp32-LICENSE.txt`、`licenses/chibi-tts-esp32-NOTICE.txt`、`licenses/chibi-NOTICE.md` を参照してください。
-- アプリの独自コードはMITです。[ソースコードと操作方法](https://github.com/ochisamu/stackchan-offline-talk/tree/v0.6.0/stackchan)
+- アプリの独自コードはMITです。[ソースコードと操作方法](https://github.com/ochisamu/stackchan-offline-talk/tree/v0.7.0/stackchan)
 - [chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts/tree/f1d97065f3bd87586e2af41aef24e9acc8569c95)、[chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi/tree/d76d99c3c193db5bdd3086cb1723e80fb70749fd)、[chibi-runtime](https://github.com/simulacra-inc/chibi-runtime/tree/2f92f5b1e471a8f871525d7263858e7fcabace5b) は Simulacra の Apache-2.0 のモデルとコードです。C++に移植し、音声合成では量子化したエンコーダーと蒸留したデコーダー・音高補正器を使います。chibi-yomi の旧モデル領域は使いません。
 - sizumita さんの [LexiBit-Yomi Fast](https://huggingface.co/sizumita/lexibit-yomi) を教師にしたかな用の重みと音高・区切りラベルは [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) です。ZIP 内の `licenses/LexiBit-Yomi.md` と `licenses/LexiBit-Yomi-NOTICE.txt` を参照してください。
 - 音声認識は逆瀬川さん（simulacra-inc）の [chibi-asr](https://github.com/simulacra-inc/chibi-asr) と、nnn112358 さんの [C++ 移植](https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X) をもとにしています。[学習元と変更点](licenses/chibi-asr-NOTICE.md) と Apache-2.0 の全文は ZIP 内の licenses/ に同梱しています。

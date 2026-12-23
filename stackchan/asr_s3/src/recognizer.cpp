@@ -93,6 +93,9 @@ void Recognizer::parse_config(const char *data, size_t len) {
         else if (k == "kernel") cfg_.kernel = std::stoi(cols[1]);
         else if (k == "subsample_channels") cfg_.subsample_channels = std::stoi(cols[1]);
         else if (k == "encoder_layers") cfg_.encoder_layers = std::stoi(cols[1]);
+#if defined(K151_DEEP_ASR) || !defined(ESP_PLATFORM)
+        else if (k == "full_layers") cfg_.full_layers = std::stoi(cols[1]);
+#endif
         else if (k == "decoder_layers") cfg_.decoder_layers = std::stoi(cols[1]);
         else if (k == "rope_base") cfg_.rope_base = std::stof(cols[1]);
         else if (k == "norm_eps") cfg_.norm_eps = std::stof(cols[1]);
@@ -145,6 +148,21 @@ void Recognizer::parse_model() {
         const std::string_view name(r.name,len);
         TensorView tv;
         tv.dtype = r.dtype;
+#ifdef K151_FULL_Q3
+        // Only encoder matrices have these two widths in the 12-layer image.
+        // Share the row-affine Q4 math after expanding the three-bit tile.
+        if (r.dtype == DTYPE_Q3_PACKED) {
+            if ((r.cols_pad != 256 && r.cols_pad != 1024) || r.reserved != r.cols_pad ||
+                r.rows_pad % 16 || r.data_offset % 16 || r.data_offset > hdr->total_size ||
+                r.rows_pad > (hdr->total_size-r.data_offset)/(r.cols_pad*3/8))
+                throw std::runtime_error("invalid Q3 matrix");
+            tv.dtype = DTYPE_Q4_PACKED;
+        } else if (r.dtype == DTYPE_Q4_PACKED && r.cols_pad != 1152 && r.cols_pad != 2432) {
+            throw std::runtime_error("expected Q4 frontend");
+        }
+#else
+        if (r.dtype == DTYPE_Q3_PACKED) throw std::runtime_error("build with K151_FULL_Q3");
+#endif
         tv.rows = (int)r.rows;
         tv.cols = (int)r.cols;
         tv.rows_pad = (int)r.rows_pad;
@@ -156,7 +174,7 @@ void Recognizer::parse_model() {
         if (r.dtype == DTYPE_Q4_PACKED &&
             (r.cols_pad == 0 || r.cols_pad > 2432 || r.cols_pad % 32 || r.data_offset % 16))
             throw std::runtime_error("unsupported K151 Q4 row shape");
-        if (r.dtype == DTYPE_Q4_PACKED && name.find(".down.weight") != std::string_view::npos)
+        if (tv.dtype == DTYPE_Q4_PACKED && name.find(".down.weight") != std::string_view::npos)
             tv.row_sum = tv.scale + 2*tv.rows_pad;
         if (name.substr(0,5)=="full.")
             full_.emplace(name.substr(5), tv);
@@ -336,7 +354,7 @@ Result Recognizer::recognize_i16(const int16_t *pcm, int n_samples, Timings *tim
 // The last partial chunk can be omitted only when it is entirely room
 // tone. Require a quiet pre-roll as a reference, keep 160 ms after the last
 // louder frame, and never cut more than 160 ms. The teacher gets all PCM.
-static int fast_samples(const float *x,int n,int extra) {
+[[maybe_unused]] static int fast_samples(const float *x,int n,int extra) {
     constexpr int frame=320, guard=8;
     if (!x || n%frame || n<50*frame || extra<1 || extra>4) return n;
     auto energy=[&](int index) {
@@ -363,22 +381,44 @@ struct Recognizer::TeacherScope {
     Recognizer &rec;
     int layers;
     explicit TeacherScope(Recognizer &r) : rec(r), layers(r.cfg_.encoder_layers) {
+        if (!rec.paired_model()) return;
         rec.tensors_.swap(rec.full_);
-        rec.cfg_.encoder_layers = 6;
+        rec.cfg_.encoder_layers = rec.cfg_.full_layers;
     }
     ~TeacherScope() {
+        if (!rec.paired_model()) return;
         rec.tensors_.swap(rec.full_);
         rec.cfg_.encoder_layers = layers;
     }
 };
 
+// Extra zeros only. Never trim microphone samples. A changed left pad
+// changes the mel origin, so invalidate the entire speculative prefix.
+static int context_pad(const Config &cfg, int n) {
+#ifdef K151_FULL_Q3
+    (void)n;
+    return cfg.sample_rate*14/100;
+#else
+    (void)n;
+    return int(std::lround(cfg.pad*cfg.sample_rate));
+#endif
+}
+
 void Recognizer::preview_teacher(const float *samples, int n) {
+#ifdef K151_FULL_Q3
+    if (!samples || n <= 0) return;
+#else
     if (!paired_model() || !samples || n <= cfg_.sample_rate*5/2) return;
+#endif
     stream_cache_.reset();
-    const int pad = int(std::lround(cfg_.pad*cfg_.sample_rate));
+    const int pad = context_pad(cfg_,n);
     const int end = std::min(TeacherPrefix::capacity,encoder_frames(n+pad));
     if (!teacher_) teacher_ = std::make_unique<TeacherPrefix>(cfg_);
     auto &state = *teacher_;
+    if (state.pad_samples != pad) {
+        state.pad_samples=pad;
+        state.front.count=state.samples=0;
+    }
     auto &front = state.front;
     state.retain(samples,n,cfg_);
     if (end <= front.count) return;
@@ -410,6 +450,16 @@ void Recognizer::preview_teacher(const float *samples, int n) {
 }
 
 Result Recognizer::recognize(const float *samples, int n_samples, Timings *timings, const RecognizeOptions &opt) {
+#ifdef K151_FULL_Q3
+    // Reuse only complete rows preceding global self-attention. The exact
+    // PCM prefix must still match after endpoint detection and gain changes.
+    FrontendRows prepared;
+    if (teacher_ && samples && teacher_->pad_samples==context_pad(cfg_,n_samples) &&
+        teacher_->retain(samples,n_samples,cfg_))
+        prepared=std::move(teacher_->front);
+    discard_preview();
+    return decode_once(samples,n_samples,timings,opt,&prepared);
+#else
     if (!paired_model() || !opt.streaming_enc)
         return decode_once(samples,n_samples,timings,opt);
     if (!chunk_model()) throw std::runtime_error("paired model requires a streaming student");
@@ -486,6 +536,7 @@ Result Recognizer::recognize(const float *samples, int n_samples, Timings *timin
     slow.ctc_ms+=fast.ctc_ms;
     if (timings) *timings=slow;
     return result;
+#endif
 }
 
 Result Recognizer::decode_once(const float *samples, int n_samples, Timings *timings, const RecognizeOptions &opt,
@@ -509,8 +560,16 @@ Result Recognizer::decode_once(const float *samples, int n_samples, Timings *tim
     if (onset >= n_samples) return res;
 
     // Chunked students use the actual VAD tail and only virtual left padding.
-    const int pad_n = (int)std::lround(cfg_.pad * cfg_.sample_rate);
-    const int total_n = n_samples + (opt.streaming_enc && chunk_model() ? pad_n : 2 * pad_n);
+    const int pad_n = context_pad(cfg_,n_samples);
+    // For short nine-layer reviews keep 240 ms of virtual right silence.
+    // This saves four encoder frames; never discard any captured samples.
+#if defined(K151_DEEP_ASR) || !defined(ESP_PLATFORM)
+    const int right = opt.streaming_enc && chunk_model() ? 0 :
+        (cfg_.encoder_layers == 9 && n_samples <= 57600 ? std::max(0,pad_n-2560) : pad_n);
+#else
+    const int right = opt.streaming_enc && chunk_model() ? 0 : pad_n;
+#endif
+    const int total_n = n_samples + pad_n + right;
     const int T_enc = encoder_frames(total_n);
     if (T_enc <= 0) return res;
     res.frames = T_enc;

@@ -42,9 +42,9 @@ M5Stack StackChan K151 の内蔵マイクで話し終わりを検出し、chibi-
 
 ## 音声と対話モデル
 
-話している間に音声認識を進めます。短い発話は蒸留した4層モデルで読み取り、語尾の候補が競ったときなどは6層モデルでもう一度確認します。長い発話には6層モデルを使います。再判定が入ると返事まで少し時間がかかります。[認識モデルの出典](../licenses/chibi-asr-NOTICE.md)
+話し始めると、録音しながら音声認識を進めます。短いあいさつも長い文も chibi-asr の12層で処理します。周囲が騒がしいときは、声と背景音の音量差も使って発話の終わりを判断します。長い文では、前の版より返事を待つことがあります。[認識モデルの出典](../licenses/chibi-asr-NOTICE.md)
 
-音声認識は chibi-asr、対話は RLCD 版から追加学習した StackChan 用 BPE W8A8 v5（3,074,496 バイト）、音声合成は chibi-tts（mio） を使用します。会話の返事は本体の [v5 追加学習版](training/conversation7/) が生成します。配布 ZIP の model.bin にこの重みを収録しています。名前や計算、操作案内も同様で、以前の機種のボタンを案内するなどの誤答があります。読み上げには生成したかなをそのまま渡します。字幕は読みが一致した場合に漢字交じりで表示します。生成を速めるため、次のトークン候補をまとめて v5 で検証し、逐次生成と一致する部分だけを使います。初期音量は200/255、初期速度は「ゆっくり」です。[v5の名前訂正・評価・再現手順](training/corrections/RESULTS.md)・[v4の学習・評価・再現手順](training/RESULTS.md)・[RLCDでの候補比較](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/JMICRO_TRIAL.md)・[v3の評価](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/SLM_V3.md)
+音声認識は chibi-asr、対話は RLCD 版から追加学習した StackChan 用 BPE W8A8 v5（3,074,496 バイト）、音声合成は chibi-tts（mio） を使用します。会話の返事は本体の [v5 追加学習版](training/conversation8/) が生成します。配布 ZIP の model.bin にこの重みを収録しています。名前や計算、操作案内も同様で、以前の機種のボタンを案内するなどの誤答があります。読み上げには生成したかなをそのまま渡します。字幕は読みが一致した場合に漢字交じりで表示します。生成を速めるため、次のトークン候補をまとめて v5 で検証し、逐次生成と一致する部分だけを使います。初期音量は200/255、初期速度は「ゆっくり」です。[v5の名前訂正・評価・再現手順](training/corrections/RESULTS.md)・[v4の学習・評価・再現手順](training/RESULTS.md)・[RLCDでの候補比較](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/JMICRO_TRIAL.md)・[v3の評価](https://github.com/ochisamu/sanoTTS-jp-RLCD4.2/blob/9e147ebcee24e8e513a8edeb9e935591d24453ca/experiments/offline-voice/docs/SLM_V3.md)
 
 発話区間の検出には端末内のWebRTC VADを使います。タップ後、マイク起動時のノイズを160ミリ秒除き、続く80ミリ秒の音声を保存してからLEDを点けます。この80ミリ秒で周囲の音量も測ります。画面に案内を描く間も録音を続け、16 kHzの音声を20ミリ秒ずつ判定します。語頭を残して切り出し、すぐに話し始めたときは認識器の前置きに必要な無音をメモリ上で補います。[libfvad](https://github.com/dpirch/libfvad)・[ライセンス](components/fvad/LICENSE)
 
@@ -52,15 +52,16 @@ M5Stack StackChan K151 の内蔵マイクで話し終わりを検出し、chibi-
 
 ビルド済みZIPを使う場合は、[配布ファームの書き込み手順](FIRMWARE_RELEASE.md)を参照してください。旧版からはモデルも含めて更新してください。
 
-ESP-IDF 5.5.4を有効にし、リポジトリのルートで以下を実行します。初回の構成時にlibfvad v1.0と、サーボ制御に使う[M5Stack公式StackChan-BSP](https://github.com/m5stack/StackChan-BSP/tree/e2f3b02dbe7f28e26a02adc72bef3aa2c545e4a0)を取得し、SHA-256を照合します。字幕の表は `stackchan/generated/reply_assets.h` に収録しています。配布版のビルドには、ZIP 内の duo20.bin を指定します。
+ESP-IDF 5.5.4を有効にし、リポジトリのルートで以下を実行します。初回の構成時にlibfvad v1.0と、サーボ制御に使う[M5Stack公式StackChan-BSP](https://github.com/m5stack/StackChan-BSP/tree/e2f3b02dbe7f28e26a02adc72bef3aa2c545e4a0)を取得し、SHA-256を照合します。字幕の表は `stackchan/generated/reply_assets.h` に収録しています。配布版のビルドには、配布ZIPの4つのASRファイルを結合します。**結合した host-only.bin はビルド専用です。直接書き込むと他のモデルを破損します。**
 
 ```sh
 git submodule update --init
 mkdir -p .cache
-curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.6.0/stackchan-k151-offline-talk-v0.6.0.zip -o .cache/k151.zip
-unzip -o .cache/k151.zip duo20.bin -d .cache
-echo "a497aca3c3dd45753a24de6e4938467c2e13cec428c3743e93afeb7bfeeca012  .cache/duo20.bin" | sha256sum -c - &&
-idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON -DK151_STREAM_MODEL:FILEPATH="$PWD/.cache/duo20.bin" build
+curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.7.0/stackchan-k151-offline-talk-v0.7.0.zip -o .cache/k151.zip
+unzip -o .cache/k151.zip 410000.bin ea0000.bin a50000.bin 3e0000.bin -d .cache
+cat .cache/410000.bin .cache/ea0000.bin .cache/a50000.bin .cache/3e0000.bin > .cache/host-only.bin
+echo "6df2da097e46be9325113567fcc9006960184fe6e1936afb2997c5f4e40ab7a7  .cache/host-only.bin" | sha256sum -c - &&
+idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON -DK151_STREAM_MODEL:FILEPATH="$PWD/.cache/host-only.bin" build
 ```
 
 K151用に16 MiBのフラッシュとQuad PSRAMを設定しています。USBポートを実機に照合し、元の構成に戻せるよう16 MiB全体を保存してから書き込みます。アドレスは[StackChan用パーティション表](partitions.csv)に対応します。
@@ -70,9 +71,9 @@ K151用に16 MiBのフラッシュとQuad PSRAMを設定しています。USBポ
 | `0x000000` | `.cache/build/bootloader/bootloader.bin` |
 | `0x008000` | `.cache/build/partition_table/partition-table.bin` |
 | `0x010000` | `.cache/build/stackchan_offline_voice.bin`（このブランチでは最大2 MiB） |
-| `0x410000` | `.cache/duo20.bin` |
-| 0x210000、0x9B0000、0xE10000 | v0.6.0 の配布ZIP内の 210000.bin、9b0000.bin、e10000.bin |
-| 0xB10000 | [配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.6.0)の model.bin |
+| 0x3E0000、0x410000、0xA50000、0xEA0000 | ASRの 3e0000.bin、410000.bin、a50000.bin、ea0000.bin |
+| 0x210000、0x9B0000、0xE10000 | v0.7.0 の配布ZIP内の 210000.bin、9b0000.bin、e10000.bin |
+| 0xB10000 | [配布ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.7.0)の model.bin |
 
 WindowsではCOMポートに対応するWindows版esptoolを使います。全フラッシュを戻す場合は、保存した同じ個体の16 MiBイメージを `0x0` に書き込みます。バックアップとモデルはローカルに保存します。
 

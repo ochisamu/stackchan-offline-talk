@@ -83,8 +83,21 @@ bool mapModel() {
     static spi_flash_mmap_handle_t handle;
     if (payload) return true;
     const void *address = nullptr;
+#ifdef K151_DEEP_ASR
+    // Join otherwise unused 64 KiB pages without moving voice/SLM data.
+    // Reserve 256 KiB at the start of testaudio for the lossless PCM16 fixture.
+    constexpr size_t pages = (bytes + sizeof(OuterHeader) + 65535) / 65536;
+    static_assert(pages <= 128);
+    int physical[pages]; // boot task stack is internal RAM
+    for (int i = 0; i < int(pages); ++i)
+        physical[i] = i < 90 ? 0x41 + i : i < 112 ? 0xea + i - 90 :
+                      i < 124 ? 0xa5 + i - 112 : i < 127 ? 0x3e + i - 124 : 0xe0;
+    if (spi_flash_mmap_pages(physical, pages, SPI_FLASH_MMAP_DATA,
+                             &address, &handle) != ESP_OK) return false;
+#else
     if(spi_flash_mmap(0x410000, bytes + sizeof(OuterHeader), SPI_FLASH_MMAP_DATA,
                       &address, &handle) != ESP_OK) return false;
+#endif
     auto *hdr = static_cast<const OuterHeader *>(address);
     auto *p = reinterpret_cast<const uint8_t *>(hdr + 1);
     if(hdr->magic != OUTER_MAGIC || hdr->flags || hdr->uncompressed_size != bytes ||
@@ -106,6 +119,15 @@ bool mapModel() {
             break;
         }
     }
+#ifdef K151_FULL_Q3
+    // Compare two tiles to catch lane order and pointer advance errors.
+    vector_unpack3=false;
+    unpack_q3_tile(packed,reinterpret_cast<int8_t *>(expanded),256);
+    asr_unpack3(packed,expanded+256,2,q3_masks);
+    vector_unpack3=std::memcmp(expanded,expanded+256,256)==0;
+    const char *info=vector_unpack3 ? "ASR12:Q3 SIMD OK\n" : "ASR12:Q3 scalar\n";
+    usb_serial_jtag_write_bytes(info,std::strlen(info),0);
+#endif
     selectDot(64,asr_dot64,s3_dot64);
     selectDot(256,asr_dot256,s3_dot256);
     payload = p;
@@ -132,7 +154,7 @@ void asr6_drop_preview() {
 void asr6_preview(const float *pcm, int samples, bool (*keep)(void *), void *ctx) {
     if (!active || !pcm || samples<=0 || !keep || !keep(ctx)) return;
     // Leave room for the recording and the unmodified final pass.
-    const bool teacher = active->paired_model() && samples>40000;
+    const bool teacher = active->config().encoder_layers==12 || (active->paired_model() && samples>40000);
     if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<(teacher ? 512u : 1536u)*1024) return;
     AsrWork work;
     if (active->chunk_model() && !teacher) {
@@ -167,7 +189,7 @@ bool ralomi_decode_open(const float *pcm, int samples, char *out, size_t cap,
         // Release speculative buffers first if a long turn has consumed the
         // memory needed for the full mel matrix and the subsampling scratch.
         // A matched teacher prefix releases its PCM guard before decoding.
-        const bool teacher = active->paired_model() && samples>40000;
+        const bool teacher = active->config().encoder_layers==12 || (active->paired_model() && samples>40000);
         if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<(teacher ? 640u : 1280u)*1024)
             active->discard_preview();
         mem_reset_peak();
@@ -187,7 +209,16 @@ bool ralomi_decode_open(const float *pcm, int samples, char *out, size_t cap,
         const int64_t elapsed = esp_timer_get_time() - work.start;
         const int64_t total=elapsed+turn_work_us;
         char metric[220];
-        if (opts.streaming_enc) {
+        if (active->config().encoder_layers==12) {
+            std::snprintf(metric,sizeof metric,"ASR12: q3_simd=%d frames=%d shared=%d\n",
+#ifdef K151_FULL_Q3
+                          int(vector_unpack3),
+#else
+                          0,
+#endif
+                          result.frames,t.shared_frames);
+            usb_serial_jtag_write_bytes(metric,std::strlen(metric),0);
+        } else if (opts.streaming_enc) {
             std::snprintf(metric,sizeof metric,"CHUNK: size=%d reused=%d frames=%d full=%d shared=%d loss=%.4f\n",
                           active->config().stream_chunk,t.encoded_prefix,result.frames,t.full_context,t.shared_frames,double(t.frame_loss));
             usb_serial_jtag_write_bytes(metric,std::strlen(metric),0);

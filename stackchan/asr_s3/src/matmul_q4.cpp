@@ -290,7 +290,7 @@ void matmul_q4_row_packed(const int8_t *x_q, const float *x_scale, const float *
                           int N, int N_pad, float *out, int out_stride,
                           int8_t * /*staging_buf*/, size_t /*staging_bytes*/, bool add_to_out, float out_scale_mul) {
     const int n_blocks = N_pad / 16;
-    const size_t blk_bytes = (size_t)K_pad * 8;
+    const size_t blk_bytes = asr_block_bytes(K_pad);
     const bool use_pie = pie_is_enabled();
     const bool use_asym = (x_mid != nullptr && w_row_sum != nullptr);
 
@@ -390,7 +390,7 @@ void matmul_q4_row_fused_act_quant(const int8_t *x_q, const float *x_scale, cons
                                    int N, ActKind act,
                                    int8_t *out_q, float *out_scale, float *out_mid,
                                    int8_t * /*staging_buf*/, size_t /*staging_bytes*/) {
-    const size_t blk_bytes = (size_t)K_pad * 8;
+    const size_t blk_bytes = asr_block_bytes(K_pad);
     const bool use_pie = pie_is_enabled();
     const bool use_asym = (x_mid != nullptr && w_row_sum != nullptr);
 

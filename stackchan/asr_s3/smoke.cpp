@@ -72,7 +72,7 @@ int main(int argc,char **argv) {
         chibi_asr::Result expected;
 #ifdef ASR6_TEST_ENCODER
         chibi_asr::Outputs batch, replay;
-        if (verify && opts.streaming_enc) chibi_asr::capture = &batch;
+        if (verify && (opts.streaming_enc || rec.config().encoder_layers==12)) chibi_asr::capture = &batch;
 #endif
         if (verify) {
             auto reference=opts;
@@ -144,7 +144,19 @@ int main(int argc,char **argv) {
 #endif
                 }
             }
-        } else if (verify) {
+        }
+#ifdef K151_FULL_Q3
+        else if (verify) {
+            for (int n=15360;n<int(x.size());n+=6400) {
+                if (n==15360) {
+                    auto changed=x;
+                    changed[0]+=.03f;
+                    rec.preview_teacher(changed.data(),n);
+                } else rec.preview_teacher(x.data(),n);
+            }
+        }
+#endif
+        else if (verify) {
             // A pause followed by more speech must discard provisional scores.
             // Interrupt after the first whole tile, then vary both gain and DC.
             if (x.size()>=19200) {
@@ -162,7 +174,7 @@ int main(int argc,char **argv) {
             }
         }
 #ifdef ASR6_TEST_ENCODER
-        if (verify && opts.streaming_enc) chibi_asr::capture = &replay;
+        if (verify && (opts.streaming_enc || rec.config().encoder_layers==12)) chibi_asr::capture = &replay;
 #endif
         auto r=rec.recognize(x.data(),x.size(),&tm,opts);
 #ifdef ASR6_TEST_ENCODER

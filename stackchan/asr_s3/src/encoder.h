@@ -47,7 +47,7 @@ struct TeacherPrefix {
     static constexpr int capacity = 288;
     FrontendRows front;
     AlignedBuf<float> pcm;
-    int samples = 0;
+    int samples = 0, pad_samples = -1;
     TeacherPrefix() = default;
     explicit TeacherPrefix(const Config &cfg) : pcm(capacity*4*cfg.hop) {
         front.data.reset(size_t(capacity)*cfg.d);

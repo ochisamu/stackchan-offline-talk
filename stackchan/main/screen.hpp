@@ -133,7 +133,7 @@ inline void drawSettings() {
     drawBattery();
     canvas.pushSprite(0, 0);
 }
-// Paint only the eyes while inference runs. All canvas and I2C access
+// Refresh only the eyes and listening dots during inference. All canvas and I2C access
 // stays on the main task, outside the microphone and playback loops.
 struct Gaze {
     int x, y, radius;
@@ -150,12 +150,12 @@ inline Gaze gaze(int64_t now) {
     const float phase=float((now/1000)%60000);
     // Glance aside with the head, then meet the listener before playback.
     const int glance = responding ? std::clamp<int>((1440-ms)/80, 0, 5) : 0;
-    const int gx=thinking ? (ms<1200 ? 6 : -5) : idle ? std::lround(3*std::sin(phase/1160)) :
+    const int gx=thinking ? std::lround(6*std::sin(ms/470.f)) : idle ? std::lround(3*std::sin(phase/1160)) :
                  glance;
-    const int gy=thinking ? -4 : idle ? std::lround(2*std::sin(phase/1300)) : -glance/2;
+    const int gy=thinking ? -3-std::lround(2*std::sin(ms/360.f)) : idle ? std::lround(2*std::sin(phase/1300)) : -glance/2;
     const int blinkMs=static_cast<int>((now/1000)%4670);
     const float openness=blinkMs<176 ? std::min(1.f,std::abs(blinkMs-88)/80.f) : 1.f;
-    if ((state==State::Recognizing && ms<600) || (responding && ms<420))
+    if ((state==State::Recognizing && ms<240) || (responding && ms<420))
         return {0, 0, 0, true};
     return {gx, gy, std::max(2,static_cast<int>((listening ? 22 : 18)*openness)), false};
 }
@@ -171,22 +171,40 @@ inline void eyes(int cy, int64_t now) {
         }
     }
 }
+// Count completed animation updates so a USB replay can detect UI stalls.
+static int recognitionUpdates = 0;
+static int64_t longestUpdateUs = 0;
+inline void thinkingDots(int64_t now) {
+    const int step = ((now - entered) / 120000) % 8;
+    for (int i = 0; i < 3; ++i) {
+        const int d = std::abs(step - 2*i - 1);
+        canvas.fillCircle(146 + i*14, 192 - (d == 0 ? 5 : d == 1 ? 2 : 0),
+                          d == 0 ? 4 : 3, mint);
+    }
+}
 inline void react() {
     int64_t now=esp_timer_get_time();
-    if (sleeping || now-painted < 200000 || (state!=State::Recognizing &&
+    if (sleeping || now-painted < (state==State::Recognizing ? 100000 : 200000) || (state!=State::Recognizing &&
         state!=State::Thinking && state!=State::Rendering)) return;
-    if (gaze(now) == lastGaze) {
-        painted = now;
-        return;
+    if (!(gaze(now) == lastGaze)) {
+        const int cy=faceY;
+        for(int x:{98,222}) canvas.fillRect(x-24,cy-23,49,44,bg);
+        eyes(cy,now);
+        for(int x:{98,222}) {
+            M5.Display.setClipRect(x-24,cy-23,49,44);
+            canvas.pushSprite(0,0);
+        }
+        M5.Display.clearClipRect();
     }
-    const int cy=faceY;
-    for(int x:{98,222}) canvas.fillRect(x-24,cy-23,49,44,bg);
-    eyes(cy,now);
-    for(int x:{98,222}) {
-        M5.Display.setClipRect(x-24,cy-23,49,44);
+    if (state == State::Recognizing) {
+        canvas.fillRect(140,182,41,15,bg);
+        thinkingDots(now);
+        M5.Display.setClipRect(140,182,41,15);
         canvas.pushSprite(0,0);
+        M5.Display.clearClipRect();
+        ++recognitionUpdates;
+        longestUpdateUs = std::max(longestUpdateUs, now-painted);
     }
-    M5.Display.clearClipRect();
     painted=now;
 }
 inline void drawMouth(int cy) {
@@ -290,7 +308,7 @@ inline void draw(int64_t now) {
         canvas.setTextColor(coral, bg);
         canvas.drawString(status.c_str(), 160, subtitleY+11);
     } else if (state == State::Recognizing) {
-        for (int x : {146,160,174}) canvas.fillCircle(x, 192, 3, mint);
+        thinkingDots(now);
     } else if (listening) {
         drawMeter();
     } else {
@@ -333,7 +351,7 @@ inline bool sleepIfIdle() {
     return true;
 }
 
-// During inference react() updates just the eyes. On the way to playback
+// During inference react() updates the eyes and dots. On the way to playback
 // the mouth stays closed and the transcription stays readable.
 inline void show(State next, const char *label) {
     const auto previous = state;
@@ -343,6 +361,10 @@ inline void show(State next, const char *label) {
     if (next==State::Settings || next==State::Listening || next==State::Retry) {
         heard.clear();
         heardUntil = 0;
+    }
+    if (next == State::Recognizing) {
+        recognitionUpdates = 0;
+        longestUpdateUs = 0;
     }
     state = next;
     status = label;

@@ -27,9 +27,9 @@ def read(path):
             "<64s8I", data, base + 96 * i
         )
         name = name.rstrip(b"\0").decode()
-        if kind not in (0, 4):
-            raise ValueError("only F32 and row Q4")
-        a = data[p : p + (nr * nk // 2 if kind == 4 else nr * nk * 4)]
+        if kind not in (0, 3, 4):
+            raise ValueError("only F32, row Q3 and row Q4")
+        a = data[p : p + (nr * nk * (kind or 32) // 8)]
         b = (
             data[q : q + nr * (12 if name.endswith(".down.weight") else 8)]
             if q
@@ -53,6 +53,10 @@ def pack(teacher, student, out):
         if not k.startswith("blocks.") and data.get(k) != v:
             raise ValueError("teacher and student disagree on frontend or CTC")
         data["full." + k] = v
+    write(data, cfg, out, 0x5A0000)
+
+
+def write(data, cfg, out, limit):
     count = len(data)
     buf = bytearray(64 + count * 96)
     locations = {}
@@ -77,8 +81,8 @@ def pack(teacher, student, out):
     raw = (
         struct.pack("<5I12x", 0x31424843, 0, len(buf), len(buf), zlib.crc32(buf)) + buf
     )
-    if len(raw) > 0x5A0000:
-        raise ValueError(f"{len(raw)} bytes would overlap mio")
+    if len(raw) > limit:
+        raise ValueError(f"{len(raw)} bytes exceed the ASR flash layout")
     Path(out).write_bytes(raw)
     if read(out) != (data, cfg):
         raise ValueError("round-trip failure")

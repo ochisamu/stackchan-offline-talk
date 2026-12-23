@@ -51,10 +51,22 @@ class Model:
         return v * sm[0, :, None] + sm[1, :, None]
 
     def save(self, path, layers):
-        assert 0 < len(layers) <= 6 and sorted(set(layers)) == list(layers)
-        assert b"encoder_layers\t6\n" in self.config
+        source = int(
+            dict(
+                line.split(b"\t", 1)
+                for line in self.config.splitlines()
+                if b"\t" in line
+            )[b"encoder_layers"]
+        )
+        assert (
+            0 < len(layers) <= source
+            and sorted(set(layers)) == list(layers)
+            and min(layers) >= 0
+            and max(layers) < source
+        )
         cfg = self.config.replace(
-            b"encoder_layers\t6\n", f"encoder_layers\t{len(layers)}\n".encode()
+            f"encoder_layers\t{source}\n".encode(),
+            f"encoder_layers\t{len(layers)}\n".encode(),
         )
         entries = {}
         for name, value in self.data.items():

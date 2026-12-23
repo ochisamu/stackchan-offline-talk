@@ -287,7 +287,13 @@ void conformer_ff(const Recognizer &rec, const std::string &pref,
     // both projections while its 1024-wide activation still fits in SRAM.
     // Allow a slightly wider stripe if it saves an entire weight pass.
     // Otherwise keep the 48-row working set for the common two-pass case.
-    const int stripe=T<=56 ? T : (T>96 && T<=112 ? (T+1)/2 : 48);
+#ifdef K151_FULL_Q3
+    // One pass over the packed weights for most short turns.
+    constexpr int single_pass = 68;
+#else
+    constexpr int single_pass = 56;
+#endif
+    const int stripe=T<=single_pass ? T : (T>96 && T<=112 ? (T+1)/2 : 48);
     AlignedBuf<int8_t> h_q((size_t)stripe * ff,true);
     AlignedBuf<float> h_s(stripe), h_m(stripe);
     AlignedBuf<int8_t> ln_q(size_t(stripe)*d,true);
@@ -487,6 +493,12 @@ void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, in
     if (!cached) extended = HalfRotaryTable(length, dh, cfg.rope_base);
     const HalfRotaryTable &rot = cached ? k151_rotary() : extended;
 
+#if defined(K151_DEEP_ASR) || !defined(ESP_PLATFORM)
+    // On short utterances the intermediate kana representation sometimes
+    // retains syllables lost by the distilled tail. Save it in this pass.
+    AlignedBuf<float> middle;
+    if (cfg.encoder_layers == 9 && T <= 110) middle.reset(size_t(T)*d);
+#endif
     for (int l = 0; l < cfg.encoder_layers; l++) {
 #ifdef ESP_PLATFORM
         vTaskDelay(1);
@@ -528,9 +540,21 @@ void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, in
         conformer_conv(rec, p + ".conv", x, x, T, history ? &history->conv_hist : nullptr,
                        history ? &history->conv_len : nullptr);
         conformer_ff(rec, p + ".ff2", x, x, T, 0.5f);
+#if defined(K151_DEEP_ASR) || !defined(ESP_PLATFORM)
+        if (l == 5 && middle.data())
+            layer_norm(x, middle.data(), T, d, rec.tensor("norm.weight").f32(),
+                       rec.tensor("norm.bias").f32(), cfg.norm_eps);
+#endif
     }
     if (state) state->total_frames = length;
     layer_norm(x, x, T, d, rec.tensor("norm.weight").f32(), rec.tensor("norm.bias").f32(), cfg.norm_eps);
+#if defined(K151_DEEP_ASR) || !defined(ESP_PLATFORM)
+    // The shared CTC projection is affine, so blend before it to avoid
+    // allocating a second score matrix or running another decoder.
+    if (middle.data()) {
+        for (int j=0; j<T*d; ++j) x[j] += .32f * (middle.data()[j] - x[j]);
+    }
+#endif
 #if defined(ASR6_DISTILL_TRACE) && !defined(ESP_PLATFORM)
     if (std::fwrite(x, sizeof(float), T*d, stdout) != size_t(T*d))
         throw std::runtime_error("failed to write teacher output");
