@@ -10,13 +10,13 @@ v0.7.0 では、ESP32-S3 に chibi-asr のエンコーダーを12層すべて載
 
 [▶ 音付き実機デモを再生（12秒）](https://ochisamu.github.io/stackchan-offline-talk/)　「こんにちは」と話しかけると、スタックチャンが「こんにちは。きょうもよろしくね」と返します。
 
-## 12層の chibi-asr で会話してみた（58秒）
+## 12層の chibi-asr で会話してみた（69秒）
 
 [![スタックチャンに「おなかがすきました」と話しかけたときの返事。動画を再生](media/stackchan-voice-070.jpg)](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/main/media/stackchan-voice-070.mp4)
 
 [▶ 音付きで再生](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/main/media/stackchan-voice-070.mp4) ｜ [日本語字幕（WebVTT）](media/stackchan-voice-070.vtt) ｜ [前回の動画（v0.6.0）](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/v0.6.0/media/stackchan-voice-060.mp4)
 
-22秒から音声認識の仕組み、32.5秒からは実機の会話を2つ収録しました。どちらも話しかけてから声が返ってくるまでの間をそのまま残しています。
+冒頭は v0.7.0 の実機で「おなかがすきました」と話しかけた場面です。11.5秒から、今聞いた返事をどうやって速く合成したかを紹介します。28.5秒からは、chibi-asr の12層を ESP32-S3 に載せた方法を実際の重みとフラッシュ配置で図解します。55秒からはもう一度、実機の会話です。いずれも返事を待つ間を含めて等速です。
 
 | 実演 | スタックチャンの返事 | 言い終わりから返事の第一声まで |
 | --- | --- | ---: |
@@ -27,7 +27,7 @@ v0.7.0 では、ESP32-S3 に chibi-asr のエンコーダーを12層すべて載
 
 ## v0.7.0 の変更点
 
-- **聞き取り**　従来の蒸留4層・6層から、元の12層を使う構成に変更しました。エンコーダー内の96個の行列を3ビットに量子化し、約8.29 MBの認識モデルをフラッシュの4か所に分けて格納します。[仕組みと評価](stackchan/asr_s3/distill/FULL12.md)
+- **聞き取り**　chibi-asr の12層のエンコーダーとかな出力（CTC）を使い、漢字かな交じりの文を生成するデコーダーを省きました。エンコーダー内の96個の行列を行ごとに3ビットに量子化し、128個の重みを48バイトに格納します。約8.29 MBの認識モデルをフラッシュの空き領域4か所に分け、起動時に64 KiB単位でひと続きにマッピングします。[仕組みと評価](stackchan/asr_s3/distill/FULL12.md)
 - **話し終わり**　背景音が続いたり、小さな物音が入ったりして録音が延びる現象を軽減しました。認識中は視線と画面下の3つの点が動きます。[実機での比較](stackchan/asr_s3/distill/ENDPOINT12.md)
 - **夜のあいさつ**　「こんばんは」に「こんにちは」と返していたので、[対話モデルを追加学習](stackchan/training/conversation8/)しました。話す直前に声を合成する仕組みと、配布版の話者 mio は従来どおりです。
 
