@@ -10,15 +10,20 @@ v0.7.0 では、ESP32-S3 に chibi-asr のエンコーダーを12層すべて載
 
 [▶ 音付き実機デモを再生（12秒）](https://ochisamu.github.io/stackchan-offline-talk/)　「こんにちは」と話しかけると、スタックチャンが「こんにちは。きょうもよろしくね」と返します。
 
-## 12層の chibi-asr で会話してみた（約76秒）
+## 12層の chibi-asr で会話してみた（58秒）
 
-[![スタックチャンと話す。12層版の実機映像を見る](media/stackchan-voice-070.jpg)](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/v0.7.0/media/stackchan-voice-070.mp4)
+[![スタックチャンに「おなかがすきました」と話しかけたときの返事。動画を再生](media/stackchan-voice-070.jpg)](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/main/media/stackchan-voice-070.mp4)
 
-[▶ 音付きで再生](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/v0.7.0/media/stackchan-voice-070.mp4) ｜ [日本語字幕（WebVTT）](media/stackchan-voice-070.vtt) ｜ [前回の動画（v0.6.0）](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/v0.6.0/media/stackchan-voice-060.mp4)
+[▶ 音付きで再生](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/main/media/stackchan-voice-070.mp4) ｜ [日本語字幕（WebVTT）](media/stackchan-voice-070.vtt) ｜ [前回の動画（v0.6.0）](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/v0.6.0/media/stackchan-voice-060.mp4)
 
-22秒から音声認識、32.5秒から「あなたのお名前は？」と「今日は寒いですね」の実演です。会話の間はそのままです。撮影時、2つ目の返事には約15秒かかっていました。そこで話し終わりの判定を見直し、最後に同じ録音を実機に入力して比べました。動画で話す声はコハク、配布ファームは mio です。
+22秒から音声認識の仕組み、32.5秒からは実機の会話を2つ収録しました。どちらも話しかけてから声が返ってくるまでの間をそのまま残しています。
 
-動画中の **4.10秒 → 1.09秒 → 0.60秒** は同じ2文を最後まで音声合成する時間です。聞き取りや返事の生成にかかる時間は含みません。
+| 実演 | スタックチャンの返事 | 言い終わりから返事の第一声まで |
+| --- | --- | ---: |
+| おなかがすきました | おなかがすいたんだね。ごはんにしよう。 | 約4.0秒 |
+| あなたのお名前は？ | スタックチャンだよ。よろしくね。 | 約3.6秒 |
+
+時間は動画の音声から測った各1回の値です。前半の **4.10秒 → 1.09秒 → 0.60秒** は「おなかがすいたんだね。ごはんにしよう。」の2文を音声合成する時間で、聞き取りや返事の生成は含みません。動画の声はコハク、配布ファームの声は mio です。
 
 ## v0.7.0 の変更点
 
