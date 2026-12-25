@@ -54,7 +54,8 @@ OASST/Qwen are declared Apache-2.0; RealPersonaChat is CC BY-SA 4.0. Treat its
 prepared derivatives accordingly. This project does not assert that a student
 trained from that corpus can be distributed under MIT. Do not release weights
 without checking the applicable terms. Japanese teacher and E5 notices are
-separate. Original authored daily seeds and lab code are MIT.
+separate. The original daily dialogue examples remain under the [MIT license](../licenses/MIT-ikai.txt).
+The project's own training code uses [Apache-2.0](../LICENSE).
 
 ## Reproduction / 再実行
 

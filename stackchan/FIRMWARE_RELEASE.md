@@ -67,9 +67,10 @@ python -m esptool --chip esp32s3 --port PORT write-flash 0x0 stackchan-private-b
 ## 出典とライセンス
 
 - あいろぐさんの実装と移植部分は Apache-2.0 です。ZIP 内の `licenses/chibi-tts-esp32-LICENSE.txt`、`licenses/chibi-tts-esp32-NOTICE.txt`、`licenses/chibi-NOTICE.md` を参照してください。
-- アプリの独自コードはMITです。[ソースコードと操作方法](https://github.com/ochisamu/stackchan-offline-talk/tree/v0.8.1/stackchan)
+- この ZIP に入っている [v0.8.1 のアプリ](https://github.com/ochisamu/stackchan-offline-talk/tree/v0.8.1/stackchan) の自作コードは [MIT](https://github.com/ochisamu/stackchan-offline-talk/blob/v0.8.1/LICENSE) です。現在の [main の自作コード](https://github.com/ochisamu/stackchan-offline-talk/blob/main/LICENSE) は Apache-2.0 です。
 - [chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts/tree/f1d97065f3bd87586e2af41aef24e9acc8569c95)、[chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi/tree/d76d99c3c193db5bdd3086cb1723e80fb70749fd)、[chibi-runtime](https://github.com/simulacra-inc/chibi-runtime/tree/2f92f5b1e471a8f871525d7263858e7fcabace5b) は Simulacra の Apache-2.0 のモデルとコードです。C++に移植し、音声合成では量子化したエンコーダーと蒸留したデコーダー・音高補正器を使います。chibi-yomi の旧モデル領域は使いません。
 - sizumita さんの [LexiBit-Yomi Fast](https://huggingface.co/sizumita/lexibit-yomi) を教師にしたかな用の重みと音高・区切りラベルは [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) です。ZIP 内の `licenses/LexiBit-Yomi.md` と `licenses/LexiBit-Yomi-NOTICE.txt` を参照してください。
-- 音声認識は逆瀬川さん（simulacra-inc）の [chibi-asr](https://github.com/simulacra-inc/chibi-asr) と、nnn112358 さんの [C++ 移植](https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X) をもとにしています。[学習元と変更点](licenses/chibi-asr-NOTICE.md) と Apache-2.0 の全文は ZIP 内の licenses/ に同梱しています。
+- 音声認識は逆瀬川さん（simulacra-inc）の [chibi-asr](https://github.com/simulacra-inc/chibi-asr) と、nnn112358 さんの [C++ 移植](https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X) をもとにしています。[学習元と変更点](https://github.com/ochisamu/stackchan-offline-talk/blob/v0.8.1/licenses/chibi-asr-NOTICE.md) と Apache-2.0 の全文は ZIP 内の licenses/ に同梱しています。
 - 対話モデル v5 追加学習版（model.bin、内蔵のBPE語彙と先読み用の候補表を含む）は CC BY-SA 4.0 です。[RealPersonaChat ほか学習元の作者と加工内容](training/SLM-LICENSE.md)
-- 再配布時は LICENSE、licenses/、training/、dependencies.lock とこの説明を同梱してください。
+- v0.8.1 をそのまま再配布する場合は、公開 ZIP を使うと必要な表示をまとめて渡せます。
+- main から新しくビルドして配布する場合は、ルートの `LICENSE` と `NOTICE`、使用したコードやモデルのライセンスと出典を同梱してください。変更したファイルには変更した旨を明記します。[利用と再配布](https://github.com/ochisamu/stackchan-offline-talk/blob/main/README.md#ライセンスと音声クレジット)

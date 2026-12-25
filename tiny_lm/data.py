@@ -2,7 +2,7 @@
 
 Split by independently authored question wording, not by random augmented rows.
 Validation answers are intentionally shared: this tests paraphrases within known
-intents, not unseen knowledge or open-domain conversation. MIT, like lab code.
+intents, not unseen knowledge or open-domain conversation. The original examples are MIT-licensed (licenses/MIT-ikai.txt).
 """
 import unicodedata
 

@@ -2,7 +2,7 @@
 
 **v0.8.1** で、会話中に「読み上げを中止しました」と表示され、短い返事も再生できなくなる不具合を修正しました。公開版の v0.8.0 をお使いの場合はアプリだけで更新できます。
 
-**[v0.8.1 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.8.1/stackchan-k151-offline-talk-v0.8.1.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md)
+**[v0.8.1 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.8.1/stackchan-k151-offline-talk-v0.8.1.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md) ｜ [利用と再配布](#ライセンスと音声クレジット)
 
 頭にそっと触れて「こんにちは」。スタックチャンがこちらを向いて、日本語で返事をします。M5Stack StackChan K151 の内蔵マイクとスピーカーを使い、聞き取りから返事の生成、読み上げまで ESP32-S3 上で動きます。書き込みが済めば、Wi-Fi・APIキー・PCは不要です。
 
@@ -111,20 +111,33 @@ idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON -DK151_STREAM_MODEL
 
 ## ライセンスと音声クレジット
 
-音声認識には逆瀬川さん（simulacra-inc）の [chibi-asr](https://github.com/simulacra-inc/chibi-asr) を使い、nnn112358 さんの [Chibi-ASR_for_M5CoreP4X](https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X) の C++ 推論コードをもとに ESP32-S3 に移植しました。[出典と変更点（Apache-2.0）](licenses/chibi-asr-NOTICE.md)
+**自作コードは [Apache-2.0](LICENSE) です。** 商用利用、改変、自分のアプリへの組み込みができます。Apache-2.0 は組み込み先のソース公開や、同じライセンスの採用を求めません。
 
-読み上げの抑揚と区切りには、sizumita さんの [LexiBit-Yomi Fast](https://huggingface.co/sizumita/lexibit-yomi) から蒸留したモデルを使っています。蒸留後の重みと字幕の音高・区切りラベルは [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) です。[出典・変更点](licenses/LexiBit-Yomi.md) ｜ [原著者の NOTICE](licenses/LexiBit-Yomi-NOTICE.txt)
+| やりたいこと | 手順 |
+| --- | --- |
+| 自分のスタックチャンで遊ぶ | [配布版](stackchan/FIRMWARE_RELEASE.md)を書き込めば使えます。起動画面にクレジットを追加する作業はありません。 |
+| コードを自分の製品やアプリに入れて配る | [LICENSE](LICENSE) と [NOTICE](NOTICE) を添えると簡単です。元の権利表示を残し、変更したファイルには変更した旨を明記してください。第三者のコードには各ライセンスが適用されます。 |
+| ファームをそのまま配る | 公開 ZIP をそのまま渡すと、モデルやライブラリの権利表示も一緒に渡せます。 |
+| モデルやデータを改変して配る | 下表の対象ごとに出典、ライセンス、変更点を示してください。CC BY-SA 4.0 の素材を翻案して共有する場合、翻案部分にも原則として同じ条件が適用されます。 |
 
-音声合成には、逆瀬川さんの [chibi-tts](https://github.com/simulacra-inc/chibi-tts) と、あいろぐさんの [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) を使用しています。移植部分は [Apache-2.0](stackchan/chibi/student/LICENSE) です。[原著者の NOTICE](stackchan/chibi/student/NOTICE) ｜ [変更内容とモデルの出典](stackchan/chibi/student/)
+[v0.8.1 時点の自作コード](https://github.com/ochisamu/stackchan-offline-talk/tree/v0.8.1)は引き続き [当時の MIT ライセンス](https://github.com/ochisamu/stackchan-offline-talk/blob/v0.8.1/LICENSE) で使えます。MIT と明記した自作の学習例や返答例のテキストも [MIT](licenses/MIT-ikai.txt) のままです。
 
-認識候補の採点に使う統計表は、[Google FLEURS](https://huggingface.co/datasets/google/fleurs) の日本語版を加工したものです。[出典と加工内容（CC BY 4.0）](licenses/FLEURS.md)
+### モデルと第三者の著作物
 
-独自のソースコードは MIT、対話モデル v5 と内蔵の BPE 語彙は CC BY-SA 4.0 です。v5の学習には山下紗苗ほかによるRealPersonaChat等を使用しました。ファームに含まれる第三者のライセンス本文と著作権表示は配布ZIPの `licenses/` に収録しています。[コードのライセンス](LICENSE)・[対話モデルの作者・学習元・加工内容](stackchan/training/SLM-LICENSE.md)・[旧版の Ralomi](licenses/Ralomi-NOTICE.md)
+| 対象 | ライセンスと出典 |
+| --- | --- |
+| 音声認識 | Apache-2.0。逆瀬川さん（simulacra-inc）の [chibi-asr](https://github.com/simulacra-inc/chibi-asr) と nnn112358 さんの [C++ 移植](https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X) を使用。[変更点](licenses/chibi-asr-NOTICE.md) |
+| かな候補の採点表 | CC BY 4.0。[Google FLEURS 日本語版の出典と加工内容](licenses/FLEURS.md) |
+| 対話モデル v5・BPE 語彙・先読み候補表 | CC BY-SA 4.0。山下紗苗ほかの RealPersonaChat などを使用。[作者・学習元・加工内容](stackchan/training/SLM-LICENSE.md) |
+| かなの抑揚と区切り | CC BY-SA 4.0。sizumita さんの [LexiBit-Yomi Fast](https://huggingface.co/sizumita/lexibit-yomi) から蒸留した重みとラベル。[変更点](licenses/LexiBit-Yomi.md)・[原著者の NOTICE](licenses/LexiBit-Yomi-NOTICE.txt)・[更新版の NOTICE](licenses/LexiBit-Yomi-20261222-NOTICE.txt) |
+| 音声合成 | 逆瀬川さんの [chibi-tts](https://github.com/simulacra-inc/chibi-tts) と あいろぐさんの [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) を使用。移植コードは [Apache-2.0](stackchan/chibi/student/LICENSE)。[原著者の NOTICE](stackchan/chibi/student/NOTICE)・[mio の蒸留と変更点](stackchan/chibi/student/)・[chibi-runtime などの出典](licenses/chibi-NOTICE.md) |
 
-[旧版 v0.1.0](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.1.0) の sanoTTS-jp 標準音声には、フリー素材キャラクター「つくよみちゃん」（© Rei Yumesaki）の音声データが使用されています（つくよみちゃんコーパス、CV：夢前黎）。この声を含む会話の録画・録音の公開、および出力音声から作った音声合成ソフトやその出力音声の公開はできません。[音声の利用条件](licenses/VOICE_TERMS.md)・[つくよみちゃんコーパス](https://tyc.rei-yumesaki.net/material/corpus/)
+その他の出典は [NOTICE](NOTICE) と [licenses/](licenses/) にまとめています。旧版の音声認識は [Ralomi の出典](licenses/Ralomi-NOTICE.md) を参照してください。
 
-[chibi-tts・chibi-yomi・chibi-runtime の出典と変更点](licenses/chibi-NOTICE.md)（Apache-2.0）
-
-動画のコハク音声の追加学習についてのクレジットは以下のとおりです。コハク版は本プロジェクトで制作したもので、あみたろ氏本人の制作物ではありません。コハクの音声モデルは配布していません。[動画の音声について](stackchan/chibi/README.md#音声の帰属)
+### 動画のコハク音声と旧版の音声
 
 **学習データ：あみたろの声素材工房（https://amitaro.net/）**
+
+動画のコハク音声は本プロジェクトで追加学習したものです。あみたろ氏本人の制作物ではありません。[コハクの音声モデル](stackchan/chibi/README.md#音声の帰属)は配布していません。v0.8.1 の配布版は標準話者 mio を使います。
+
+[旧版 v0.1.0](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.1.0) の sanoTTS-jp 標準音声には、フリー素材キャラクター「つくよみちゃん」（© Rei Yumesaki）の音声データが使用されています（つくよみちゃんコーパス、CV：夢前黎）。この声を含む会話の録画・録音の公開、および出力音声から作った音声合成ソフトやその出力音声の公開はできません。[音声の利用条件](licenses/VOICE_TERMS.md)・[つくよみちゃんコーパス](https://tyc.rei-yumesaki.net/material/corpus/)

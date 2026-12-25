@@ -1,0 +1,56 @@
+StackChan Offline Talk
+Copyright (c) 2026 ikai (ochisamu)
+https://github.com/ochisamu/stackchan-offline-talk
+
+Original project code is licensed under the Apache License, Version 2.0.
+See LICENSE. Existing third-party notices and separate terms for models,
+data and media remain in effect. This file provides attribution only.
+
+音声認識
+  chibi-asr / simulacra-inc
+  Chibi-ASR_for_M5CoreP4X / nnn112358
+  Copyright 2026 Sakasegawa
+  K151 向けに推論処理を移植し、重みの量子化、分割配置、録音中の先読みと
+  かな候補の探索を変更しました。
+  https://github.com/simulacra-inc/chibi-asr
+  https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X
+  詳細は licenses/chibi-asr-NOTICE.md を参照してください。
+
+音声合成
+  chibi-tts / chibi-yomi / chibi-runtime — simulacra-inc
+  Copyright 2026 Sakasegawa
+  tiny-voca — Muhammed Nazeem (n4ze3m)
+  chibi-tts-esp32 — あいろぐ (ailog)
+  K151 向けに音声合成の演算とメモリ管理を変更し、あいろぐさんの手法で
+  標準話者 mio のモデルを蒸留しました。
+  https://github.com/simulacra-inc/chibi-runtime
+  https://github.com/Corvelis/chibi-tts-esp32
+  出典と変更点は licenses/chibi-NOTICE.md を参照してください。
+  あいろぐさんの原文はソースの stackchan/chibi/student/NOTICE、
+  配布 ZIP の licenses/chibi-tts-esp32-NOTICE.txt にあります。
+
+その他のコード
+  sanoTTS-jp の内積演算を利用しています。
+  Copyright (c) 2026 yousan — licenses/sanoTTS-jp-MIT.txt
+  WebRTC VAD / libfvad
+  Copyright (c) 2011, The WebRTC project authors. All rights reserved.
+  Copyright (c) 2016 Daniel Pirch — stackchan/components/fvad/LICENSE
+  旧版の Ralomi
+  Copyright 2026 ayousanz — licenses/Ralomi-NOTICE.md
+
+モデルとデータ
+  StackChan 日本語対話モデル v5 / ikai — CC BY-SA 4.0
+  山下紗苗ほかの RealPersonaChat 等を使い、読みの変換、語彙学習、
+  追加学習、量子化を行いました。ソースの stackchan/training/SLM-LICENSE.md
+  または配布 ZIP の training/SLM-LICENSE.md に学習元を記載しています。
+  LexiBit-Yomi Fast / sizumita — CC BY-SA 4.0
+  かな用に蒸留した重みと音高・区切りラベルの出典は licenses/LexiBit-Yomi.md、
+  原文は同じディレクトリの LexiBit-Yomi-NOTICE.txt と
+  LexiBit-Yomi-20261222-NOTICE.txt です。
+  Google FLEURS / Conneau ほか (2022) — CC BY 4.0
+  日本語データからかな候補の採点表を作成しました。詳細は licenses/FLEURS.md
+  を参照してください。
+
+コハク音声を使ったデモ動画
+  学習データ：あみたろの声素材工房（https://amitaro.net/）
+  コハクの追加学習は本プロジェクトで行いました。配布版の話者は mio です。
