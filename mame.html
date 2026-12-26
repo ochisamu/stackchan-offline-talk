@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>スタックチャンの声を聴き比べる ｜ mame-tts × chibi-tts</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#fff9e9;color:#182126;font:1rem/1.8 system-ui,sans-serif}
+main{margin:auto;max-width:980px;display:grid;grid-template-columns: minmax(280px,42%) 1fr;gap:clamp(20px,5vw,64px);align-items:center;padding:32px 24px}
+video{display:block;width:100%;max-width:48vh;max-width:48svh;aspect-ratio:9/16;margin:auto;background:#182126;border-radius:16px}
+h1{font-size:clamp(1.6rem,3.7vw,2.4rem);line-height:1.35;letter-spacing:-.04em;margin:.25em 0 .65em;text-wrap:balance}
+strong{color:#006456}
+a{color:#00594f;text-underline-offset:.22em}
+nav{display:flex;gap:.55em;flex-wrap:wrap}
+button{font:inherit;font-weight:700;color:#fff9e9;background:#182126;border:0;border-radius:8px;cursor:pointer;padding:.48em .85em}
+button:last-child{background:#ffde4a;color:#182126}
+button:hover{box-shadow:0 0 0 2px #007867}
+footer{border-top:1px solid #b9b8a9;padding-top:1em;font-size:.84rem;color:#414b4e}
+@media(max-width:720px){main{display:block;padding:14px 18px}video{max-width:36vh;max-width:36svh;margin-bottom:18px}h1{font-size:1.52rem}button{font-size:.92rem}}
+</style>
+</head>
+<body>
+<main>
+<video id="demo" controls playsinline preload="metadata" poster="media/stackchan-mame-hybrid-090.jpg" aria-label="スタックチャンの実機映像と3方式の日本語音声合成の比較">
+<source src="media/stackchan-mame-hybrid-090.mp4" type="video/mp4">
+<track kind="captions" srclang="ja" label="日本語" src="media/stackchan-mame-hybrid-090.vtt">
+</video>
+<section>
+<strong>StackChan K151　／　ESP32-S3</strong>
+<h1>スタックチャンの声を<br>聴き比べる</h1>
+<nav aria-label="再生位置">
+<button type="button" data-time="0">最初から再生</button>
+<button type="button" data-time="20.1">聴き比べから再生</button>
+</nav>
+<p>「歩けないけど、首は動くよ。」</p>
+<p>20秒から、同じセリフを chibi-tts 蒸留版、mame-tts 移植版、ハイブリッド版の順に再生します。実機で合成した音声の音量をそろえました。</p>
+<p>動画は試作時の音声と測定結果です。配布ファーム v0.9.0 は同じ構成を mio で再学習しています。</p>
+<p><a href="https://github.com/ochisamu/stackchan-offline-talk/tree/main/stackchan/chibi/mame">ソースと実測値</a>　<a href="https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.9.0">配布ファーム</a>　<a href="media/stackchan-mame-hybrid-090.mp4" download>MP4を保存</a></p>
+<footer>学習データ：<a href="https://amitaro.net/">あみたろの声素材工房</a>（https://amitaro.net/）<br>本動画は実機の動作紹介用です。音声素材としての再利用はできません。</footer>
+</section>
+</main>
+<script>
+const demo=document.getElementById("demo");
+function cue() { demo.currentTime=location.hash==="#listen" ? 20.1 : 0; }
+if (demo.readyState>=1) cue(); else demo.addEventListener("loadedmetadata",cue,{once:true});
+window.addEventListener("hashchange",cue);
+for (const item of document.querySelectorAll("button[data-time]")) {
+  item.addEventListener("click",()=>{
+    demo.currentTime=Number(item.dataset.time);
+    demo.play().catch(()=>demo.focus());
+  });
+}
+</script>
+</body>
+</html>
