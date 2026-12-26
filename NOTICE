@@ -17,6 +17,12 @@ data and media remain in effect. This file provides attribution only.
   詳細は licenses/chibi-asr-NOTICE.md を参照してください。
 
 音声合成
+  mame-tts — shunmoridev
+  Copyright 2026 shunmoridev
+  https://github.com/shunmoridev/mame-tts
+  Apache License 2.0。オプションのハイブリッド版で畳み込みエンコーダーを
+  K151 向けに移植し、重みの独立化、位置特徴、192 次元への射影と
+  蒸留版デコーダーを使った学習を追加しました。
   chibi-tts / chibi-yomi / chibi-runtime — simulacra-inc
   Copyright 2026 Sakasegawa
   tiny-voca — Muhammed Nazeem (n4ze3m)

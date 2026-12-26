@@ -10,6 +10,12 @@
 
 [▶ 音付き実機デモを再生（12秒）](https://ochisamu.github.io/stackchan-offline-talk/)　「こんにちは」と話しかけると、スタックチャンが「こんにちは。きょうもよろしくね」と返します。
 
+## mame-tts を使った音声合成の実験
+
+[mame-tts](https://github.com/shunmoridev/mame-tts) のエンコーダーと、[あいろぐさんの蒸留版](https://github.com/Corvelis/chibi-tts-esp32)を基にしたデコーダーを組み合わせました。ESP32-S3 で同じ12文を合成したところ、従来版に比べて音響モデルの重みは **2,248 kB → 845 kB**、平均合成時間は **477 ms → 385 ms** になりました。
+
+[3方式の実測値・再蒸留のコード・ビルド手順](stackchan/chibi/mame/README.md) を公開しています。実験用の構成で、配布中の v0.8.1 は従来の蒸留版です。
+
 ## 12層の chibi-asr で会話してみた（69秒）
 
 [![スタックチャンに「おなかがすきました」と話しかけたときの返事。動画を再生](media/stackchan-voice-070.jpg)](https://raw.githubusercontent.com/ochisamu/stackchan-offline-talk/main/media/stackchan-voice-070.mp4)

@@ -39,6 +39,10 @@ bool verifyWeights() {
     if (ready) return true;
     for (int i=0; i<3; ++i) {
         Region r=regions[i];
+#ifdef K151_MAME_HYBRID
+        // Keep the release decoder and front end. Only the encoder is replaced.
+        if (i == 0) r = {r.address, 469840u, K151_MAME_CRC};
+#endif
 #ifdef ESP_PLATFORM
         // The paired ASR model occupies the old 0x833000 region.
         if (r.address == 0x833000) r.address = 0xe10000;

@@ -63,6 +63,20 @@ using Head = HeadRows<F>;
 // Only encoder, duration and distilled heads run before waveform generation.
 // Reuse their scratch for the two audio streams. Nothing aliases live coefficients.
 struct alignas(128) Scratch {
+#ifdef K151_MAME_HYBRID
+    // Keep phone activations separate from the two decoder banks.
+    union {
+        struct {
+            HeadRows<(MaxTokens + 31) & ~31> externalHeads[2];
+            float state[MaxTokens*C], tmp[MaxTokens*256+6*C], y[MaxTokens*C];
+            float enc[MaxTokens*C];
+            uint16_t indices[MaxTokens][640];
+        };
+        float wave[F * Hop];
+    };
+    float *audio[2], *source[2], *wide;
+    int16_t *pcm;
+#else
     union {
         struct {
             Head externalHeads[2];
@@ -80,25 +94,51 @@ struct alignas(128) Scratch {
             };
         };
     };
+#endif
 #ifdef K151_LEXIBIT
     float rot[MaxTokens][48];
 #else
     float rot[F][48], orig[F][48];
 #endif
 #ifdef K151_LEXIBIT
-    // A live mic turn can leave only 2.75 MiB contiguous even with
-    // 3.7 MiB free. Allocate the coefficients separately from the arena.
     float *h, *g, *pitch;
 #else
     float h[F * 98], g[F * 36], pitch[F];
 #endif
     uint16_t center[F],neighbor[F+6];
 };
+#ifdef K151_MAME_HYBRID
+// Encoder/decoder finish before either vocoder starts. Reuse their two
+// widest activations for excitation and noise, then source[0] for PCM.
+constexpr int bankFloats = F * 288;
+static_assert(bankFloats >= F * Hop + 1024 && bankFloats >= MaxTokens * 640);
+static_assert(sizeof(Scratch) <= bankFloats * sizeof(float));
+Scratch *s;
+constexpr int coefficientCount = F * (98 + 36 + 1);
+static bool initBanks() {
+    auto bank = [](size_t n) {
+#ifdef ESP_PLATFORM
+        return static_cast<float *>(heap_caps_aligned_alloc(128, n * sizeof(float), MALLOC_CAP_SPIRAM));
+#else
+        return new float[n];
+#endif
+    };
+    s->audio[0] = s->wave;
+    s->source[0] = bank(bankFloats);
+    s->source[1] = bank(bankFloats);
+    s->audio[1] = bank(F * Hop);
+    s->h = bank(coefficientCount);
+    s->wide = s->source[0];
+    s->pcm = reinterpret_cast<int16_t *>(s->source[0]);
+    return s->source[0] && s->source[1] && s->audio[1] && s->h;
+}
+#else
 #ifdef K151_LEXIBIT
 static_assert(sizeof(Scratch) <= 2400 * 1024, "Keep room for caller PCM after mic capture");
 constexpr int coefficientCount = F * (98 + 36 + 1);
 #endif
 Scratch *s;
+#endif
 Result stats;
 // Shared scratch in internal SRAM. Reused between the attention and projection passes.
 // Size the pair for internal SRAM alongside the display and speaker.
@@ -506,6 +546,9 @@ void stack(int n, const Block (&blocks)[Count], Pair finalNorm, bool sparse = fa
     rows(n, [&](int t) { norm<C>(x + t * C, s->state + t * C, finalNorm); });
 }
 static float rate = 1.f;
+#if defined(K151_MAME_TEACHER) && !defined(ESP_PLATFORM)
+static float durationTargets[MaxTokens][2];
+#endif
 int durations(int n, const int *id, int *counts) {
     memcpy(s->enc, s->state, n * C * sizeof(float));
     // Use 3 consecutive rows as the input of each duration convolution.
@@ -537,6 +580,9 @@ int durations(int n, const int *id, int *counts) {
     for (int i = 0; i < n; i++) {
         float d[2];
         small(s->y + i * 128, d, duration_out, 128, 2);
+#if defined(K151_MAME_TEACHER) && !defined(ESP_PLATFORM)
+        memcpy(durationTargets[i], d, sizeof(d));
+#endif
         bool keep = id[i] == 1 || id[i] == 2 || id[i] == 4 || id[i] >= 8 || d[1] > 0;
         counts[i] = keep ? std::max(1, nearest(expm1f(std::clamp(d[0], 0.f, 5.993961f)))) : 0;
         if (rate < .99f && counts[i]) counts[i] = nearest(counts[i] / rate);
@@ -583,6 +629,7 @@ extern "C" void student_prepare(){
         float x = (i - 512) * .01f;
         gelus[i] = .5f * x * (1 + erff(x * .70710678f));
     }
+#ifndef K151_MAME_HYBRID
 #ifdef ESP_PLATFORM
     fixedRotation = static_cast<RotationRow *>(heap_caps_malloc(sizeof(RotationRow)*MaxTokens,MALLOC_CAP_SPIRAM));
 #else
@@ -590,6 +637,7 @@ extern "C" void student_prepare(){
     fixedRotation = cache;
 #endif
     if (fixedRotation) makeRotation(fixedRotation);
+#endif
 #endif
     prepared=true;
 }
@@ -602,7 +650,9 @@ bool init(const void *weights) {
 #endif
     s = (Scratch *)heap_caps_aligned_alloc(128, sizeof(Scratch), MALLOC_CAP_SPIRAM);
     if (!s) return false;
-#ifdef K151_LEXIBIT
+#ifdef K151_MAME_HYBRID
+    if (!initBanks()) return false;
+#elif defined(K151_LEXIBIT)
     s->h = static_cast<float *>(heap_caps_aligned_alloc(128, coefficientCount * sizeof(float), MALLOC_CAP_SPIRAM));
     if (!s->h) return false;
 #endif
@@ -617,7 +667,9 @@ bool init(const void *weights) {
     auto p = new int8_t[modelBytes];
 #endif
     s = new Scratch;
-#ifdef K151_LEXIBIT
+#ifdef K151_MAME_HYBRID
+    if (!initBanks()) return false;
+#elif defined(K151_LEXIBIT)
     s->h = new float[coefficientCount];
 #endif
 #endif
@@ -717,8 +769,10 @@ bool init(const void *weights) {
 #endif
 #ifdef K151_LEXIBIT
     student_prepare();
+#ifndef K151_MAME_HYBRID
     if (fixedRotation) memcpy(s->rot, fixedRotation, sizeof s->rot);
     else makeRotation(s->rot);
+#endif
 #else
     for (int i = 0; i < 1025; i++) {
         float x = (i - 512) * .01f;
@@ -737,6 +791,9 @@ bool init(const void *weights) {
     return true;
 }
 
+#ifdef K151_MAME_HYBRID
+#include "../mame/encoder.inc"
+#endif
 static Result render(const char *line, bool fast, bool distilled, int16_t *callerPcm, int callerCapacity) {
     if (!distilled) return {};
     if (distilled && !CHIBI_DISTILL) return {};
@@ -764,20 +821,35 @@ static Result render(const char *line, bool fast, bool distilled, int16_t *calle
         if (id[t] >= 53 || !id[t] || (id[t] == 1) != (t == 0) || (id[t] == 2) != (t == n - 1))
             return {};
         phone |= id[t] >= 8;
+#ifndef K151_MAME_HYBRID
         for (int i = 0; i < C; i++)
             s->state[t * C + i] = fp(tokens)[id[t] * C + i] + fp(stress)[(v & 3) * C + i] + fp(voices)[C + i];
+#endif
     }
     if (!phone)
         return {};
 #ifndef K151_LEXIBIT
     memcpy(s->rot, s->orig, n * sizeof s->rot[0]);
 #endif
+#ifdef K151_MAME_HYBRID
+    int frames = encodeMame(line, n, id, counts);
+#else
     stack(n, encoder, encoder_norm);
     int frames = durations(n, id, counts);
+#endif
     if (frames < 1 || frames > F)
         return {};
 #ifdef CHIBI_TEACHER
     memcpy(teacherCounts, counts, n * sizeof(int));
+#endif
+#if defined(K151_MAME_TEACHER) && !defined(ESP_PLATFORM)
+    // Host-only teacher records consumed by prepare.py. No audio is needed.
+    fwrite(&n, sizeof(int), 1, stdout);
+    fwrite(line, 2, n, stdout);
+    fwrite(counts, sizeof(int), n, stdout);
+    fwrite(durationTargets, sizeof(durationTargets[0]), n, stdout);
+    fwrite(s->enc, sizeof(float) * C, n, stdout);
+    return {};
 #endif
     auto encoded = now();
     const int outputFrames = frames;
@@ -1005,13 +1077,27 @@ static void finishTurn() {
     for (auto &tile : local) { free(tile); tile = nullptr; }
     for (auto &buf : extra) { free(buf); buf = nullptr; }
 #ifdef K151_LEXIBIT
-    if (s) free(s->h);
+    if (s) {
+#ifdef K151_MAME_HYBRID
+        free(s->source[0]);
+        free(s->source[1]);
+        free(s->audio[1]);
+#endif
+        free(s->h);
+    }
 #endif
     free(s); s = nullptr;
 #else
     for (auto &tile : local) { delete tile; tile = nullptr; }
 #ifdef K151_LEXIBIT
-    if (s) delete[] s->h;
+    if (s) {
+#ifdef K151_MAME_HYBRID
+        delete[] s->source[0];
+        delete[] s->source[1];
+        delete[] s->audio[1];
+#endif
+        delete[] s->h;
+    }
 #endif
     delete s; s = nullptr;
 #endif

@@ -1,5 +1,16 @@
 cmake_minimum_required(VERSION 3.16)
 option(K151_LEXIBIT "Use the v0.4.0 kana model and distilled mio" ON)
+set(K151_MAME_ENCODER "" CACHE FILEPATH "Optional 469840-byte mame hybrid encoder paired with the mio decoder")
+if(K151_MAME_ENCODER)
+    if(NOT K151_LEXIBIT OR NOT K151_STREAM_MODEL)
+        message(FATAL_ERROR "The hybrid build needs K151_LEXIBIT and K151_STREAM_MODEL")
+    endif()
+    file(SIZE "${K151_MAME_ENCODER}" enc_bytes)
+    if(NOT enc_bytes EQUAL 469840)
+        message(FATAL_ERROR "Expected the exported 469840-byte hybrid encoder")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${K151_MAME_ENCODER}")
+endif()
 set(EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_LIST_DIR}/asr_s3"
     "${CMAKE_CURRENT_LIST_DIR}/../third_party/sanoTTS-jp/esp32/components")
@@ -21,7 +32,22 @@ if(K151_STREAM_MODEL)
 else()
     set(PROJECT_VER "0.6.0-asr6")
 endif()
+if(K151_MAME_ENCODER)
+    set(PROJECT_VER "mame-hybrid")
+endif()
 project(stackchan_offline_voice)
+if(K151_MAME_ENCODER)
+    idf_build_get_property(python PYTHON)
+    execute_process(COMMAND "${python}" -c
+        "import pathlib,sys,zlib;print(zlib.crc32(pathlib.Path(sys.argv[1]).read_bytes()))"
+        "${K151_MAME_ENCODER}" OUTPUT_VARIABLE enc_crc OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE crc_result)
+    if(NOT crc_result EQUAL 0 OR NOT enc_crc MATCHES "^[0-9]+$")
+        message(FATAL_ERROR "Cannot compute hybrid encoder CRC")
+    endif()
+    idf_component_get_property(main_lib main COMPONENT_LIB)
+    target_compile_definitions(${main_lib} PRIVATE K151_MAME_HYBRID=1 K151_MAME_CRC=${enc_crc}u)
+endif()
 
 # The nominal 4 MiB app partition also holds a chibi weight region.
 add_custom_target(check_stackchan_app

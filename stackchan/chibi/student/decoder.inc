@@ -17,12 +17,16 @@ alignas(128) int8_t chibi_decoder[after(f0Out)];
 #endif
 
 // Contextual phone features are computed once per invocation. The wide
-// decoder ping-pongs between two halves of the existing 640-channel scratch.
+// decoder alternates between two buffers, at most 288 channels apiece.
 void decode(int n, const int *id, const int *counts, int *reduced, int &frames, int64_t &predicted) {
     auto saved = model;
     constexpr int current = 128, side = 64, width = current + 2 * side;
     float *input = s->wide;
+#ifdef K151_MAME_HYBRID
+    float *next = s->source[1];
+#else
     float *next = s->wide + F * 320;
+#endif
     static_assert(MaxTokens * width <= (F + 6) * C);
 #ifdef CHIBI_MAPPED
     model = chibi_decoder;
