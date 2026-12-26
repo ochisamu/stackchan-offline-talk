@@ -13,7 +13,11 @@
 #include "chibi_profile.hpp"
 #ifdef K151_LEXIBIT
 #undef CHIBI_PROFILE
+#ifdef K151_MAME_HYBRID
+#define CHIBI_PROFILE "MIO_MAME_HYBRID_LEX"
+#else
 #define CHIBI_PROFILE "MIO_DISTILL_LEX"
+#endif
 static_assert(distilledVoice && !enableSano);
 #endif
 extern "C" {

@@ -2,7 +2,7 @@
 
 [shunmoridev さんの mame-tts](https://github.com/shunmoridev/mame-tts) のエンコーダーを、[あいろぐさんの chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32) を基にしたデコーダーに接続しました。StackChan K151 の ESP32-S3 上で、日本語の返事をその場で合成します。
 
-ここで公開しているのは実験用ソースです。標準ビルドと[配布ファーム v0.8.1](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.8.1) は従来の蒸留版で、以下の手順は公開話者 mio を使う例です。動画と同じ話者の学習済み重み、録音、学習用の会話は含みません。
+[配布ファーム v0.9.0](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.9.0) は公開話者 **mio** を使います。ZIP 内の 210000.bin は再蒸留済みのエンコーダーです。[通常のビルド手順](../../README.md)では学習を省略できます。動画の試作音声の重みや録音、学習用の会話は含みません。
 
 ## 実機での比較
 
@@ -24,16 +24,20 @@
 - [train.py](train.py) では最初に2個のブロックを2周し、次に4個を独立に学習します。従来版から音素の長さと中間表現を学び、固定したデコーダーを通した音響特徴の差も損失に加えます。144次元から192次元へ変換して従来のデコーダーにつなぎます。
 - [pack.py](pack.py) は行列を出力チャネルごとに量子化し、[layout.inc](layout.inc) のオフセット順に書き出します。[合成処理](../student/tts.cpp) は作業領域を分割し、処理が終わったバッファを波形生成や PCM に再利用します。
 
+## 配布した mio 版
+
+mame-tts の公開音響モデルを初期値にして、v0.8.1 の mio から音素長と中間表現を取り出しました。39,654 文で学習し、512 文で検証しました。v0.8.1 から更新する場合は、[アプリと 210000.bin を同時に書き込みます](../../FIRMWARE_RELEASE.md)。次の学習手順では教師に旧版の 210000.bin を使うため、v0.8.1 の ZIP が必要です。
+
 ## PC で試す
 
-Linux、Bash、C++20、zlib 開発用ヘッダー、Python 3、NumPy、PyTorch を使用。学習は BF16 と CUDA Graphs を使える NVIDIA GPU が必要です。リポジトリのルートから始めます。[ビルド手順](../../README.md) に沿って v0.8.1 の配布 ZIP を .cache/k151.zip に保存してください。
+Linux、Bash、C++20、zlib 開発用ヘッダー、Python 3、NumPy、PyTorch を使用。学習は BF16 と CUDA Graphs を使える NVIDIA GPU が必要です。リポジトリのルートから始めます。[ビルド手順](../../README.md) に沿って v0.8.1 の[配布 ZIP](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.8.1/stackchan-k151-offline-talk-v0.8.1.zip) を .cache/teacher-081.zip に保存してください。
 
 ```bash
 root=$PWD
 tools="$root/stackchan/chibi/mame"
 mkdir -p .cache/mame-mio
 cd .cache/mame-mio
-unzip -n ../k151.zip 210000.bin e10000.bin 9b0000.bin
+unzip -n ../teacher-081.zip 210000.bin e10000.bin 9b0000.bin
 # ホスト版では、移動前のアドレスがファイル名になる
 cp e10000.bin 833000.bin
 git clone https://github.com/shunmoridev/mame-tts.git upstream
