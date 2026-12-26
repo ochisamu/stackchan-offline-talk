@@ -12,9 +12,15 @@
 
 ## mame-tts と chibi-tts を組み合わせた音声合成
 
-[mame-tts](https://github.com/shunmoridev/mame-tts) のエンコーダーと、[あいろぐさんの蒸留版](https://github.com/Corvelis/chibi-tts-esp32)を基にしたデコーダーを組み合わせました。ESP32-S3 で動画用の試作音声を使って同じ12文を合成したところ、従来版に比べて音響モデルの重みは **2,248 kB → 845 kB**、平均合成時間は **477 ms → 385 ms** になりました。
+[![スタックチャンの実機映像と、ハイブリッド版のサイズ・合成時間の比較。タップして音付き動画を再生](media/stackchan-mame-hybrid-090.gif)](https://ochisamu.github.io/stackchan-offline-talk/mame.html)
 
-[3方式の実測値・再蒸留のコード・ビルド手順](stackchan/chibi/mame/README.md) を公開しています。配布版は同じ構成を mio で再学習しています。動画の時間は試作時の計測値です。
+[▶ 音付き動画を再生（50秒）](https://ochisamu.github.io/stackchan-offline-talk/mame.html) ｜ [20秒から3方式を聴き比べる](https://ochisamu.github.io/stackchan-offline-talk/mame.html#listen) ｜ [日本語字幕](media/stackchan-mame-hybrid-090.vtt)
+
+「歩けないけど、首は動くよ。」同じセリフを、chibi-tts 蒸留版、mame-tts 移植版、ハイブリッド版の順に聴き比べられます。
+
+[shunmoridev さんの mame-tts](https://github.com/shunmoridev/mame-tts) のエンコーダーと、[あいろぐさんの蒸留版](https://github.com/Corvelis/chibi-tts-esp32)を基にしたデコーダーを組み合わせました。動画の試作版では、従来版に比べて音響モデルの重みが **2,248 kB → 845 kB** に、平均合成時間が **477 ms → 385 ms** になりました。合成時間は ESP32-S3 で同じ12文を各2回測った平均です。
+
+配布版 v0.9.0 は同じ構成を **mio** で再学習しています。[3方式の実測値・再蒸留のコード・ビルド手順](stackchan/chibi/mame/README.md)
 
 ## 12層の chibi-asr で会話してみた（69秒）
 
