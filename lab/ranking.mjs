@@ -5,10 +5,11 @@ import {referenceButton} from './references.mjs'
 import {release} from './releases.mjs'
 import {glyph,icon} from './marks.mjs'
 
-const symbols={'12':'stack',ralomi:'ralomi','9':'mix','6':'chibi','4':'mame','49':'kome','46':'awa'}
-export const recognizers=Object.entries(ASR).map(([id,v])=>({
- ...v,id,name:(id==='ralomi'?'':'chibi-asr ')+v.name,speaker:v.note,icon:symbols[id]
-}))
+// ASR rows share the icon of their model family. Depth and precision are labels.
+export const recognizers=Object.entries(ASR).map(([id,v])=>{
+ const ralomi=id==='ralomi'
+ return {...v,id,name:ralomi?v.name:'chibi-asr '+v.name,speaker:v.note,icon:ralomi?'ralomi':'chibi'}
+})
 export const metrics={date:'公開日',size:'サイズ',ms:'速度',memory:'メモリ'}
 export const unitTime=n=>(n<10?n.toFixed(2):n.toFixed(1))+' ms'
 export const mib=n=>(n/1048576).toFixed(2)+' MiB'

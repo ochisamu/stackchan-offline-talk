@@ -109,6 +109,15 @@ async function main(){
   await click('[data-key="stack"] .m');await wait('[data-mode=talk]')
   assert(!await p.isVisible('#sanoCredit'))
   await click('#toAsr');await wait('#a12 .answer')
+  const icons=await p.locator('#asrRows .modelRow').evaluateAll(rows=>{
+   const chibi=document.querySelector('#voices [data-id="chibi"] .glyph').innerHTML
+   return rows.map(row=>[row.dataset.id,row.dataset.key,row.querySelector('.glyph').innerHTML===chibi])
+  })
+  assert.equal(icons.length,7)
+  for(const [id,key,matchesChibi] of icons){
+   assert.equal(key,id==='ralomi'?'ralomi':'chibi')
+   assert.equal(matchesChibi,id!=='ralomi')
+  }
   assert(!await p.isVisible('#sanoCredit'))
   console.log('Recognized',await p.innerText('#a12 .answer'))
   assert.match(await p.innerText('#a12 .answer'),/全文一致/)
