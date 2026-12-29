@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>スタックチャンと話そう ｜ 実機とWeb版の紹介動画 v0.10.0</title>
+<meta name="description" content="「面白いこと教えて」にどう答える？ スタックチャン単体での日本語会話、音声合成の聴き比べ、ブラウザでの会話を52.5秒で紹介します。">
+<meta property="og:title" content="スタックチャンと話そう ｜ StackChan Offline Talk v0.10.0">
+<meta property="og:image" content="https://ochisamu.github.io/stackchan-offline-talk/media/stackchan-offline-0100.jpg">
+<meta property="og:image:alt" content="「面白いこと教えて」と話しかけたときのスタックチャン">
+<meta name="theme-color" content="#fff9ec">
+<link rel="icon" href="demo/icon-192.png">
+<style>
+*{box-sizing:border-box}
+:root{--ink:#103c36;--mint:#81ebc9;--paper:#fff9ec;--line:#c5d2c7}
+body{margin:0;background:var(--paper);color:var(--ink);font:1rem/1.75 system-ui,sans-serif}
+main{width:min(100% - 48px,1024px,calc(127svh + 80px));margin:auto;padding:clamp(18px,4vh,46px) 0 30px}
+header,footer,nav,.row{display:flex;gap:16px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+header{margin-bottom:21px}
+h1{font-size:clamp(1.55rem,3.2vw,2.3rem);margin:4px 0 0;line-height:1.3;letter-spacing:-.04em}
+.label{font-size:.81rem;font-weight:750;letter-spacing:.045em;display:flex;align-items:center;gap:10px}
+.mark{width:32px;height:23px;display:block;border-radius:8px;background:var(--ink);position:relative}
+.mark:before{content:"";position:absolute;left:7px;top:6px;width:4px;height:7px;border-radius:5px;background:var(--paper);box-shadow:14px 0 var(--paper)}
+.mark:after{content:"";position:absolute;left:13px;top:13px;width:6px;height:3px;background:var(--mint);border-radius:0 0 6px 6px}
+a{color:inherit;text-underline-offset:.25em}
+.try{display:inline-flex;align-items:center;gap:1em;text-decoration:none;background:var(--ink);color:white;font-weight:700;padding:.69em 1.25em;border-radius:2em}
+.try:hover{background:#155c4f}
+.try span{color:var(--mint)}
+video{display:block;width:100%;aspect-ratio:16/9;max-height:78svh;border-radius:16px;background:#0d2926;box-shadow:0 8px 24px #142e2414}
+nav{margin:15px 0 17px;gap:8px}
+button{color:var(--ink);border:1px solid var(--line);background:transparent;border-radius:11px;font:inherit;font-weight:680;display:flex;justify-content:center;flex:1 1 21%;align-items:center;gap:10px;min-height:48px;cursor:pointer}
+button time{font-variant-numeric:tabular-nums;font-size:.85em;font-weight:620}
+button:hover{border-color:var(--ink)}
+button[aria-current]{background:var(--mint);border-color:#5fd7b0}
+a:focus-visible,button:focus-visible,video:focus-visible{outline:3px solid #b44619;outline-offset:3px}
+p{margin:12px 0;line-break:strict}
+footer{border-top:1px solid var(--line);padding:16px 0 0;margin-top:21px;align-items:flex-start;gap:13px;font-size:.89rem}
+footer p{margin:0;color:#39534b}
+.row{gap:12px 24px;font-weight:680}
+@media(max-width:745px){
+ main{width:calc(100% - 28px);padding:20px 0 24px}
+ header{margin-bottom:16px;gap:12px}
+ .try{font-size:.94rem;padding:.5em 1.14em}
+ nav{gap:6px;margin-top:12px}
+ button{flex-basis:46%;gap:6px;font-size:.92rem;min-height:44px}
+ video{border-radius:10px}
+ .row{gap:8px 16px}
+}
+@media(max-width:365px){button{font-size:.8rem;gap:4px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><div class="label"><i class="mark" aria-hidden="true"></i>StackChan Offline Talk　v0.10.0</div>
+<h1>スタックチャンと話そう</h1></div>
+<a class="try" href="demo/">ブラウザで話してみる <span aria-hidden="true">→</span></a>
+</header>
+<video controls playsinline preload="metadata" width="1920" height="1080" style="height:auto" poster="media/stackchan-offline-0100.jpg" aria-label="スタックチャンの実機とWeb版の紹介動画、52.5秒">
+<source src="media/stackchan-offline-0100.mp4" type="video/mp4">
+<track kind="captions" srclang="ja" label="日本語" src="media/stackchan-offline-0100.vtt">
+<a href="media/stackchan-offline-0100.mp4">MP4を開く</a>
+</video>
+<nav aria-label="見たいところから再生">
+<button type="button" data-chapter="start" data-time="0" aria-current="true"><time>0:00</time>実機の会話</button>
+<button type="button" data-chapter="voice" data-time="14.5"><time>0:14</time>声の聴き比べ</button>
+<button type="button" data-chapter="slm" data-time="26.5"><time>0:26</time>会話モデル</button>
+<button type="button" data-chapter="web" data-time="34.5"><time>0:34</time>Web版の会話</button>
+</nav>
+<p>「スタックちゃん、面白いこと教えて」。冒頭は実機の返事を待つ時間も含めて等速です。後半は、ブラウザでスタックチャンに面接官をお願いしてみました。</p>
+<p>実機の声は開発用のコハクです。公開ファームとWeb版では mio が話します。</p>
+<div class="row">
+<a href="https://github.com/ochisamu/stackchan-offline-talk">ソースと使い方</a>
+<a href="https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.10.0">ファーム v0.10.0</a>
+<a href="media/stackchan-offline-0100.mp4" download>MP4を保存</a>
+<a href="media/stackchan-offline-0100.vtt" download>日本語字幕</a>
+</div>
+<footer>
+<p>学習データ：<a href="https://amitaro.net/">あみたろの声素材工房</a>（https://amitaro.net/）<br>本動画は動作紹介用です。音声素材としての再利用はできません。</p>
+<a href="demo/credits.html">モデルと実装のクレジット</a>
+</footer>
+</main>
+<script>
+const player = document.querySelector("video");
+const chapters = [...document.querySelectorAll("button[data-chapter]")];
+function highlight() {
+  const active = chapters.filter(b => Number(b.dataset.time) <= player.currentTime).pop();
+  for (const b of chapters) {
+    if (active === b) b.setAttribute("aria-current","true");
+    else b.removeAttribute("aria-current");
+  }
+}
+function fromLink() {
+  const b = chapters.find(b => b.dataset.chapter === location.hash.slice(1));
+  if (b) player.currentTime = Number(b.dataset.time);
+  highlight();
+}
+if (player.readyState) fromLink();
+else player.addEventListener("loadedmetadata", fromLink, {once:true});
+window.addEventListener("hashchange", fromLink);
+player.addEventListener("timeupdate", highlight);
+for (const b of chapters) {
+  b.addEventListener("click", () => {
+    history.replaceState(null, "", "#" + b.dataset.chapter);
+    player.currentTime = Number(b.dataset.time);
+    player.play().catch(() => player.focus());
+  });
+}
+</script>
+</body>
+</html>

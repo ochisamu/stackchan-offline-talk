@@ -1,6 +1,12 @@
 # スタックチャンと話そう
 
-「スタックちゃん」と呼んで、左右の LED が点いたら「こんにちは」。**v0.10.0** から、手がふさがっていても話しかけられます。音声認識、返事の生成、読み上げは M5Stack StackChan K151 の中で完結します。Wi-Fi は不要です。
+M5Stack StackChan K151（ESP32-S3）だけで日本語の会話ができます。声を聞き取り、返事を考え、読み上げるところまで本体で動きます。Wi-Fi は不要です。
+
+[![「スタックちゃん、面白いこと教えて」と話しかけたときの実機映像。クリックで音付きの紹介動画を再生](media/stackchan-offline-0100.gif)](https://ochisamu.github.io/stackchan-offline-talk/kome.html)
+
+**[▶ v0.10.0 の紹介動画を見る（音声付き・52.5秒）](https://ochisamu.github.io/stackchan-offline-talk/kome.html)** ｜ [声を聴き比べる](https://ochisamu.github.io/stackchan-offline-talk/kome.html#voice) ｜ [Web版の会話を見る](https://ochisamu.github.io/stackchan-offline-talk/kome.html#web)
+
+実機でのやりとりは待ち時間も含めて等速です。後半はブラウザで「面接が不安」と話したあと、「うん、お願い」だけで話が続くか試しています。
 
 **[ファーム v0.10.0 をダウンロード（mio・ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.10.0/stackchan-k151-offline-talk-v0.10.0.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md) ｜ [ブラウザで話してみる](https://ochisamu.github.io/stackchan-offline-talk/demo/)
 
@@ -12,9 +18,9 @@
 - 読み上げには [kome-tts](https://github.com/satoru-net/kome-tts) の kome-30k を採用し、chibi-tts の標準話者 **mio** を教師に再学習しました。音響モデルは 844,944 バイトから 97,952 バイトになりました。
 - 返事の生成に使う重みを話題に合わせて切り替えます。総パラメータ数は v0.9.0 の約297万から約684万へ。96の話題について453例を追加学習し、直前のやり取りを最長60秒引き継ぎます。
 
-たとえば「面接が不安」に「ぼくが面接官やろっか」と返したあと、「うん、お願い」だけで「では、自己紹介をお願いします」と話が続きます。[スタックチャンの部屋](https://ochisamu.github.io/stackchan-offline-talk/demo/)では、実機がなくてもマイクや文字入力で試せます。Web 版で呼びかけを使うときは耳のボタンを押してください。
+[スタックチャンの部屋](https://ochisamu.github.io/stackchan-offline-talk/demo/)では、実機がなくてもマイクや文字入力で試せます。Web 版で呼びかけを使うときは耳のボタンを押してください。
 
-## タップで始める実機デモ
+## 以前の実機デモ（タップで開始）
 
 [![頭をタップしてからスタックチャンが返事をするまでの実機GIF](media/stackchan-conversation.gif)](https://ochisamu.github.io/stackchan-offline-talk/)
 
