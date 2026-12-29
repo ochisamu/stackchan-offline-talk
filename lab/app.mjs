@@ -87,7 +87,7 @@ function metrics(){
  $('metrics').innerHTML=block('認識の速さ','ASR · 18本',metric('平均処理時間',group(asr,'ms'),' ms',2)+metric('RTF',group(asr,'rtf'),'',4),'同じ合成音声を認識。RTF は音声の長さに対する処理時間の比です。')+
  block('合成の速さ','TTS · 6文',metric('平均処理時間',group(tts,'ms'),' ms',2)+metric('RTF',group(tts,'rtf'),'',4),'かなを渡してから波形完成まで。文と声は共通でも、音声の長さは少し変わります。')+
  block('認識の正確さ','mio · 合成音声',metric('全文一致',group(asr,'matches'),' / 18',0,18,' 本')+metric('文字誤り率',asr.map(stat),'%',2,0,' pt'),'3種類の合成で各6文。実際の人の声での過去の評価は「実機の記録」へ。')+
- block('メモリ','WebAssembly',metric('音声認識',asr.map(x=>x.extent/unit),' MiB',2)+metric('音声合成',tts.map(x=>x.extent/unit),' MiB',2),'各モデルの Wasm メモリの使用範囲。実機の PSRAM 空き容量は「実機の記録」へ。')
+ block('Wasm メモリ','処理別',metric('認識用（ASR）',asr.map(x=>x.extent/unit),' MiB',2)+metric('合成用（TTS）',tts.map(x=>x.extent/unit),' MiB',2),'認識用と合成用を別々に測った値です。音声ラボのメモリ増加量とは測定範囲が異なります。実機の空き容量は「実機の記録」へ。')
 }
 function grid(){
  const mode=$('gridType').value
@@ -95,7 +95,7 @@ function grid(){
  const [calc,u,d,note]={
   flash:[(a,t)=>total([a,t])/unit,'MiB',2,'比較結果の容量設定を反映しています。赤いマスは16 MiBを超える構成です。'],
   weights:[(a,t)=>(ASR[a].bytes+TTS[t].bytes)/unit,'MiB',2,'認識モデルと音響モデルの重みのみ。読み・補助表は除きます。'],
-  memory:[(a,t)=>(stats[a].extent+stats[t].extent)/unit,'MiB',2,'別々に測った Wasm メモリの単純合計です。同時実行のピークや実機の値とは異なります。'],
+  memory:[(a,t)=>(stats[a].extent+stats[t].extent)/unit,'MiB',2,'認識用と合成用の Wasm メモリを別々に測って足した値です。同時実行のピークや実機の値とは異なります。'],
   time:[(a,t)=>stats[a].ms+stats[t].ms,'ms',2,'認識18本の平均と合成6文の平均を合算。会話の待ち時間や対話モデルの処理は含みません。'],
   match:[(a,t)=>stats[a].records.filter(r=>r.voice===t&&!r.errors).length,'/ 6',0,'各列の合成モデルが発音した6文のうち、行の認識モデルが正しく聞き取った本数です。']
  }[mode]
@@ -139,7 +139,7 @@ const historyData=[
 ]
 function board(){
  const mark=k=>ASR[k].name+pair.map(([a],i)=>a===k?tag(i):'').join('')
- function reading(v,ram,err){return v.toLocaleString('ja')+' ms<small>空き '+mib(ram)+' MiB</small>'+(err?'<small class="error">かれれたべたい</small>':'')}
+ function reading(v,ram,err){return v.toLocaleString('ja')+' ms<small>PSRAM 最小空き '+mib(ram)+' MiB</small>'+(err?'<small class="error">かれれたべたい</small>':'')}
  $('historical').innerHTML=table(['ASR','カレー食べたい','おなかがすきました'],historyData.map(([k,u,v,x,y])=>[mark(k),reading(u,x,k==='9'),reading(v,y)]))
  $('fleurs').innerHTML=table(['ASR','読み上げの文字誤り率','短文の全文一致'],historyData.map(([k,,,,,cer,n])=>[mark(k),format(cer)+'%',n+' / 382']))
 }

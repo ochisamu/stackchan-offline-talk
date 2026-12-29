@@ -16,7 +16,6 @@ export const valueLabel=(key,n)=>{
  if(!Number.isFinite(n))return '未計測'
  return key==='size'?bytes(n):key==='ms'?unitTime(n):key==='memory'?mib(n):n.toFixed(5)
 }
-const sizes={size:'音響データ',memory:'処理後のメモリ増分',ms:'処理時間'}
 export function ordered(items,metric,desc,read){
  return [...items].sort((a,b)=>{
   const x=read(a,metric),y=read(b,metric)
@@ -47,7 +46,6 @@ export function ranking({mic=false,activate,reorder,initial,reverse}){
  })
  const info=document.createElement('span'),basis=document.createElement('button')
  const methods=document.createElement('a')
- methods.href='conditions.html#ranking'
  methods.textContent='見方'
  methods.setAttribute('aria-label','公開日と計測方法を確認')
  basis.onclick=()=>{device=!device;draw();reorder()}
@@ -92,18 +90,21 @@ export function ranking({mic=false,activate,reorder,initial,reverse}){
   }
   basis.hidden=metric!=='ms'||!local||!reference
   basis.textContent=device?'参考値に戻す':'端末の結果を使う'
-  let note=dated?(desc?'新しい順':'古い順')+' · 日本時間':
-   sizes[metric]+' · '+(desc?'大きい順':'小さい順')+(log?'（対数）':'')
-  if(metric==='ms')note=(device?'この端末':'Chrome 参考値')+' · '+(desc?'遅い順':'速い順')
-  if(metric==='memory')note='Chrome 参考値 · 処理後の増分'
-  info.textContent=note
+  const memory=metric==='memory',size=metric==='size'
+  const storage=mic?'認識モデル':'音響データ'
+  const usage='Chromeで'+(mic?'認識':'合成')+'後に増えたメモリ'
+  methods.href=memory?'conditions.html#memory':'conditions.html#ranking'
+  info.textContent=dated?(desc?'新しい順':'古い順')+' · 日本時間':
+   size?storage+'の容量 · '+(desc?'大きい順':'小さい順')+(log?'（対数）':''):
+   memory?usage+'（参考値）':
+   (device?'この端末':'Chrome 参考値')+' · '+(desc?'遅い順':'速い順')
   for(const [i,v] of order.entries()){
    const r=rows.get(v.id),key=read(v,metric)
    const date=release(v.id)
-   r.querySelector('.meta').textContent=v.speaker+(metric==='size'?'':' · '+bytes(v.bytes))
+   r.querySelector('.meta').textContent=v.speaker+(size||memory?'':' · '+(mic?'モデル ':'データ ')+bytes(v.bytes))
    const value=r.querySelector('.rankValue')
    value.textContent=dated?date.date.replaceAll('-','.'):valueLabel(metric,key)
-   value.title=dated?date.label:metric==='size'?v.bytes.toLocaleString('ja-JP')+' B':value.textContent
+   value.title=dated?date.label:size?storage+' '+v.bytes.toLocaleString('ja-JP')+' B':memory?usage+' '+value.textContent:value.textContent
    const bar=r.querySelector('.meter')
    bar.hidden=dated||!Number.isFinite(key)||!max
    if(!bar.hidden){

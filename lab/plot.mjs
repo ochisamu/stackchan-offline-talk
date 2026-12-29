@@ -9,7 +9,7 @@ const short={
  min:'kome min',k30:'kome 30k',full:'kome 標準',tsubu:'tsubu',awa:'awa 2 KB',awa754:'awa 754',
  awa500:'awa 500',awa252:'awa 252',sano:'sanoTTS',nano:'Nano',pico:'Pico',zero:'Zero'
 }
-const axisName={ms:'処理時間',memory:'メモリ増分',rtf:'RTF'}
+const axisName={ms:'処理時間',memory:'メモリ増加量',rtf:'RTF'}
 const unit={ms:'ms',memory:'MiB',rtf:''}
 function scale(max){
  const rough=(max||1)/5,power=10**Math.floor(Math.log10(rough))
@@ -88,7 +88,7 @@ export function showPlot(rank,mic,hasInput,axis,play){
   picker.value=focus.id
   $('plotRef').replaceChildren(referenceLink(sourceFor(focus.id).original),referenceButton(focus.id,'出典の詳細'))
   $('figures').replaceChildren()
-  for(const [k,label] of [['size','サイズ'],['ms','処理時間'],['rtf','RTF'],['memory','メモリ増分']]){
+  for(const [k,label] of [['size',mic?'認識モデルの容量':'音響データの容量'],['ms','処理時間'],['rtf','RTF'],['memory','メモリ増加量']]){
    const card=document.createElement('div'),title=document.createElement('small'),value=document.createElement('strong')
    title.textContent=label+(rank.device&&k==='memory'?'（参考）':rank.device&&['ms','rtf'].includes(k)?'（端末）':'')
    value.textContent=valueLabel(k,rank.read(focus,k))
@@ -97,8 +97,9 @@ export function showPlot(rank,mic,hasInput,axis,play){
    $('figures').append(card)
   }
   const local=rank.device&&key!=='memory'
+  dialog.querySelector('.plotOptions a').href=key==='memory'?'conditions.html#memory':'conditions.html#ranking'
   $('sourceText').textContent=(local?'この端末で計測した '+visible.length+' 種':'Chrome 参考値')+' · '+
-   (key==='memory'?'処理後の増分です。実機の RAM とは異なります。':key==='rtf'?'処理時間 ÷ 音声の長さ。小さいほど高速です。':'左下ほど小さく、短時間で処理できます。')
+   (key==='memory'?'横軸は保存時の容量、縦軸は'+(mic?'認識':'合成')+'後に増えたメモリです。':key==='rtf'?'処理時間 ÷ 音声の長さ。小さいほど高速です。':'左下ほど小さく、短時間で処理できます。')
   points=layout(area,visible,mic,key,rank.read,focus)
  }
  const draw=()=>{

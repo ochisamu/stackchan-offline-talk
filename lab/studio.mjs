@@ -106,7 +106,7 @@ function state(key,text){
  voiceRank.playing(current.id,key!=='idle'&&!asr)
  $('conditions').hidden=current.icon!=='koyori'
  $('title').textContent=asr?(input?.name||'声を聞かせてね'):current.name
- $('spec').textContent=asr?(input?'音声認識用 · 16 kHz':'録音またはファイルを選択'):current.speaker+'　·　'+bytes(current.bytes)+(clip?'　·　'+unitTime(clip.ms):'')
+ $('spec').textContent=asr?(input?'音声認識用 · 16 kHz':'録音またはファイルを選択'):current.speaker+' · 音響データ '+bytes(current.bytes)+(clip?' · 合成 '+unitTime(clip.ms):'')
  $('play').disabled=asr&&!input&&key==='idle'
  $('timer').textContent=duration().toFixed(2)+' s'
  const separate=separateVoice()
@@ -512,7 +512,7 @@ $('record').onclick=async()=>{
 
 let running=false,scores=[],last=''
 let scoreMetric='ms',scoreDesc=false
-const columns={date:'モデル（公開順）',size:'サイズ',ms:'合成時間',rtf:'RTF',memory:'メモリ¹'}
+const columns={date:'モデル（公開順）',size:'音響データ',ms:'合成時間',rtf:'RTF',memory:'メモリ増加量'}
 const scoreValue=(v,key)=>key==='date'?release(v.id).epoch:key==='size'?v.bytes:key==='memory'?reference?.[v.id]?.memory:v[key]
 const sortedScores=()=>ordered(scores,scoreMetric,scoreDesc,scoreValue)
 for(const [key,label] of Object.entries(columns)){
