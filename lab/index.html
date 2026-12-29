@@ -29,10 +29,6 @@
    <div class="screen" id="screen">
     <div class="standby" aria-hidden="true"><div class="face"><span>︶</span></div></div>
     <canvas id="room" role="img" aria-label="声に合わせて動くスタックチャン"></canvas>
-    <div id="sanoPlayer" hidden>
-     <div id="soundBars" aria-hidden="true"></div>
-     <strong>つくよみちゃん</strong><small>CV. 夢前黎　·　sanoTTS-jp v4</small>
-    </div>
     <span id="flag"><b></b><span id="state" role="status">スタンバイ</span></span>
     <button class="round" id="lamp" aria-label="昼と夜を切り替える" title="昼と夜を切り替える"><i data-i="moon"></i></button>
    </div>
@@ -43,6 +39,11 @@
      <div class="skip"><button id="prev" aria-label="前のモデル"><i data-i="prev"></i></button><button id="next" aria-label="次のモデル"><i data-i="next"></i></button></div>
     </div>
     <div id="scrub"><canvas id="wave" role="img" aria-label="合成した音声の波形"></canvas><span id="timer">0.00 s</span></div>
+    <div id="sanoCredit" class="voiceCredit" hidden>
+     <span>学習音声　つくよみちゃんコーパス（© 夢前黎）</span>
+     <a href="https://tyc.rei-yumesaki.net/material/corpus/" target="_blank" rel="noopener"><span class="protocol">https://</span>tyc.rei-yumesaki.net/material/corpus/</a>
+     <a href="conditions.html#sano" target="_blank" rel="noopener">利用条件 ↗</a>
+    </div>
    </div>
   </article>
   <div id="tts">
@@ -61,7 +62,6 @@
    <div id="heardNow" hidden aria-live="polite"></div>
    <label class="truth">正解の読み <small>任意</small><input id="answer" placeholder="ひらがな・カタカナで入力" autocomplete="off" maxlength="100"></label>
   </div>
-  <div class="condition" id="sanoCredit" hidden>つくよみちゃんコーパス（© 夢前黎）　<a href="conditions.html#sano" target="_blank" rel="noopener">声の利用条件 ↗</a></div>
   <div id="error" role="alert" hidden></div>
  </div>
  <div class="shelf">

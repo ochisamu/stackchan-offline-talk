@@ -46,13 +46,10 @@ $('sanoGo').onclick=()=>{
  $('sanoTerms').close()
  next?.()
 }
-const separateVoice=()=>asr?!!input?.sano:current.id==='sano'
-const bars=Array.from({length:25},(_,i)=>{
- const bar=document.createElement('i')
- bar.style.setProperty('--size',(.11+.89*Math.sin((i+1)*Math.PI/26)**2)*(.43+.57*Math.cos(i*1.24)**2))
- $('soundBars').append(bar)
- return bar
-})
+const isSano=()=>asr?!!input?.sano:current.id==='sano'
+const miniCredit=$('sanoCredit').cloneNode(true)
+miniCredit.id='miniCredit'
+$('mini').append(miniCredit)
 function audio(){
  context??=new AudioContext()
  if(context.state==='suspended'||context.state==='interrupted')context.resume().catch(()=>{})
@@ -90,7 +87,7 @@ function compact(){
  $('mini').hidden=!show
  $('smallNext').hidden=asr
  $('smallPlay').disabled=$('play').disabled
- $('peek').hidden=separateVoice()||$('room').hidden
+ $('peek').hidden=$('room').hidden
 }
 window.addEventListener('scroll',compact,{passive:true})
 window.addEventListener('resize',compact)
@@ -106,14 +103,18 @@ function state(key,text){
  voiceRank.playing(current.id,key!=='idle'&&!asr)
  $('conditions').hidden=current.icon!=='koyori'
  $('title').textContent=asr?(input?.name||'声を聞かせてね'):current.name
- $('spec').textContent=asr?(input?'音声認識用 · 16 kHz':'録音またはファイルを選択'):current.speaker+' · 音響データ '+bytes(current.bytes)+(clip?' · 合成 '+unitTime(clip.ms):'')
+ const details=asr?[input?'音声認識用 · 16 kHz':'録音またはファイルを選択']:[current.speaker,'音響データ '+bytes(current.bytes)]
+ if(!asr&&clip)details.push('合成 '+unitTime(clip.ms))
+ $('spec').replaceChildren(...details.map(label=>{
+  const part=document.createElement('span')
+  part.textContent=label
+  return part
+ }))
  $('play').disabled=asr&&!input&&key==='idle'
  $('timer').textContent=duration().toFixed(2)+' s'
- const separate=separateVoice()
- $('sanoPlayer').hidden=$('sanoCredit').hidden=!separate
- $('screen').classList.toggle('separate',separate)
- $('shortName').textContent=separate?'つくよみちゃん':$('title').textContent
- $('shortState').textContent=text==='スタンバイ'?$('spec').textContent:text
+ $('sanoCredit').hidden=miniCredit.hidden=!isSano()
+ $('shortName').textContent=$('title').textContent
+ $('shortState').textContent=text===idle?details.join(' · '):text
  $('smallPlay').innerHTML=icon(key==='idle'?'play':'stop')
  compact()
  paintWave(0)
@@ -155,7 +156,7 @@ function start(x,token,then){
   then?.()
  }
  source=node;node.at=c.currentTime;node.start()
- if(!separateVoice())scene?.express(x.kana||'')
+ if(!isSano())scene?.express(x.kana||'')
  state('talk',sequence?(queue.indexOf(current)+1)+' / '+queue.length+'　再生中':'再生中')
 }
 function choose(v){
@@ -296,7 +297,7 @@ async function room(){
   scene=room($('room'),toggle,nightLight,()=>(asr?$('answer'):$('line')).focus())
   $('room').onwheel=null
   scene.lighting(night)
- }catch{ $('room').hidden=true;$('lamp').hidden=true }
+ }catch{ $('room').hidden=true;$('lamp').hidden=true;compact() }
  let last=0
  function frame(ms){
   requestAnimationFrame(frame)
@@ -319,18 +320,11 @@ async function room(){
    const buf=new Float32Array(128);meter.getFloatTimeDomainData(buf)
    volume=Math.min(1,8*Math.max(...buf.map(Math.abs)))
   }
-  if(separateVoice()){
-   if(!active&&$('soundBars').dataset.resting)return
-   if(active)delete $('soundBars').dataset.resting
-   else $('soundBars').dataset.resting='true'
-   for(const [i,bar] of bars.entries()){
-    const height=.31+volume*(.55+.4*Math.sin(i*.62+ms*.015))
-    bar.style.transform='scaleY('+height+')'
-   }
-   return
-  }
   if(scene&&($('screen').getBoundingClientRect().bottom>0||!$('mini').hidden)){
-   scene.frame(ms/1000,mode,volume,'',volume)
+   // Preview Tsukuyomi-chan as a guest voice. The device listens to the
+   // synthesized samples, without lip-sync or opening the microphone.
+   const action=mode==='talk'&&isSano()?'listen':mode
+   scene.frame(ms/1000,action,volume,'',volume)
    if(!$('mini').hidden){
     const c=$('room'),g=$('peek').getContext('2d')
     const width=Math.min(c.width,c.height*1.55)
