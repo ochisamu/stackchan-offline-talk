@@ -1,0 +1,6 @@
+set -e
+dir="$1"
+node_modules/.bin/esbuild main.js worker.js --bundle --target=es2022 --minify --format=esm --external:./voice.mjs --outdir="$dir"
+cp index.html style.css mic.js credits.html "$dir"
+cp node_modules/three/LICENSE "$dir/licenses/three.txt"
+cp "$(dirname "$(command -v emcc)")"/cache/ports/zlib/zlib-*/LICENSE "$dir/licenses/zlib.txt"
