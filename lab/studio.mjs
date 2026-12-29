@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 import {ASR,edit,normalize} from './core.mjs'
-import {groups,voices,lookup,bytes,phrases} from './catalog.mjs'
-import {icon,glyph} from './marks.mjs'
+import {voices,lookup,bytes,phrases} from './catalog.mjs'
+import {icon} from './marks.mjs'
+import {ranking,ordered,mib,unitTime} from './ranking.mjs'
+import {release} from './releases.mjs'
+import {showPlot} from './plot.mjs'
 
 const $=name=>document.getElementById(name)
 const nodes=(q,r=document)=>[...r.querySelectorAll(q)]
 for(const i of nodes('[data-i]'))i.innerHTML=icon(i.dataset.i)
 const profiles=['12','ralomi','9','6','4','49','46']
-const selected=new Map(groups.map(([k,,,,v])=>[k,v[0][0]]))
-let current=lookup(new URLSearchParams(location.search).get('voice'))||voices[0]
-selected.set(current.icon,current.id)
+const params=new URLSearchParams(location.search)
+let current=lookup(params.get('voice'))||voices[0]
+let reference,queue=[]
 let context,source,scene,night=false,mode='idle',job=0,task,asr=false,clip,input,sequence=false
-let recorder,meter,runId,results={},autoTimer
+let recorder,meter,runId,results={},autoTimer,nextProfile
 const idle='スタンバイ'
 const coef=()=>context?context.currentTime:0
-const unitTime=x=>(x<10?x.toFixed(2):x.toFixed(1))+' ms'
 const error=message=>{$('error').hidden=!message;$('error').textContent=message||''}
 const isCancel=e=>e.name==='AbortError'
 const cancelError=()=>new DOMException('中止','AbortError')
@@ -28,12 +30,15 @@ function showTerms(action,bench=false){
  dialog.showModal()
  dialog.scrollTop=0
 }
-function closeTerms(){$('sanoTerms').close();afterTerms=null}
+function closeTerms(){
+ $('sanoTerms').close();afterTerms=null
+ if(sequence)stop()
+}
 $('sanoBack').onclick=()=>{
  closeTerms()
  if($('sheet').open)measure(voices.filter(v=>v.id!=='sano'))
 }
-$('sanoTerms').oncancel=()=>{afterTerms=null}
+$('sanoTerms').oncancel=()=>{afterTerms=null;if(sequence)stop()}
 $('sanoGo').onclick=()=>{
  const next=afterTerms
  understood=true;afterTerms=null
@@ -71,6 +76,7 @@ function stop(){
  sequence=false
  $('auto').setAttribute('aria-pressed','false')
  $('auto').querySelector('span').textContent='順番に聴く'
+ asrRank.playing(null,false)
  $('runAsr').innerHTML=icon('chart')+'一括認識'
  error()
  state('idle',idle)
@@ -96,15 +102,7 @@ function state(key,text){
  $('screen').dataset.mode=key
  $('play').innerHTML=icon(key==='idle'?'play':'stop')
  $('play').setAttribute('aria-label',key==='idle'?'再生':'停止')
- for(const el of nodes('.v[data-key]')){
-  const active=el.dataset.key===current.icon
-  el.classList.toggle('active',active)
-  const v=lookup(selected.get(el.dataset.key))
-  el.querySelector('.speaker').textContent=v.speaker+'　·　'+bytes(v.bytes)
-  for(const b of nodes('[data-pick]',el))b.setAttribute('aria-pressed',b.dataset.pick===v.id)
-  el.querySelector('.playRow').innerHTML=icon(active&&key!=='idle'&&!asr?'stop':'play')
-  el.querySelector('.playRow').setAttribute('aria-label',v.name+(active&&key!=='idle'?'を停止':'を再生'))
- }
+ voiceRank.playing(current.id,key!=='idle'&&!asr)
  $('conditions').hidden=current.icon!=='koyori'
  $('title').textContent=asr?(input?.name||'声を聞かせてね'):current.name
  $('spec').textContent=asr?(input?'音声認識用 · 16 kHz':'録音またはファイルを選択'):current.speaker+'　·　'+bytes(current.bytes)+(clip?'　·　'+unitTime(clip.ms):'')
@@ -157,20 +155,20 @@ function start(x,token,then){
  }
  source=node;node.at=c.currentTime;node.start()
  if(!separateVoice())scene?.express(x.kana||'')
- state('talk',sequence?(voices.indexOf(current)+1)+' / '+voices.length+'　再生中':'再生中')
+ state('talk',sequence?(queue.indexOf(current)+1)+' / '+queue.length+'　再生中':'再生中')
 }
 function choose(v){
- selected.set(v.icon,v.id);current=v
+ current=v
  if(clip?.id!==v.id)clip=null
- history.replaceState(null,'','?voice='+v.id+(asr?'#mic':''))
+ updateLink()
 }
 async function speak(id=current.id,chain=false){
  if(asr)return
  const text=$('line').value.trim()
  if(!text){error('読み上げる文章を入力してください。');$('line').focus();return}
  if(id==='sano'&&!understood){
-  stop()
-  showTerms(()=>speak(id))
+  if(!chain)stop()
+  showTerms(()=>speak(id,chain))
   return
  }
  if(!chain)stop()
@@ -188,7 +186,7 @@ async function speak(id=current.id,chain=false){
   $('reading').textContent='読み　'+clip.kana
   start(clip,token,()=>{
    if(sequence){
-    const next=voices[voices.indexOf(current)+1]
+    const next=queue[queue.indexOf(current)+1]
     if(next)autoTimer=setTimeout(()=>speak(next.id,true),300)
     else stop()
    }
@@ -196,7 +194,7 @@ async function speak(id=current.id,chain=false){
  }catch(e){
   if(token!==job||isCancel(e))return
   if(chain){
-   const next=voices[voices.indexOf(current)+1]
+   const next=queue[queue.indexOf(current)+1]
    if(next){state('idle',current.name+' をスキップ');autoTimer=setTimeout(()=>speak(next.id,true),900);return}
   }
   fail(e)
@@ -207,28 +205,67 @@ function toggle(){
  if(!asr)speak()
  else if(input)start(input,job)
 }
-function initVoices(){
- for(const [k,name,note,speaker,vs] of groups){
-  const row=document.createElement('div')
-  row.className='v'+(vs.length>1?' multi':'')
-  row.dataset.key=k
-  const variants=vs.length===1?'':'<div class="choices">'+vs.map(([id,label])=>'<button class="choose" data-pick="'+id+'" aria-label="'+name+' '+label+'">'+label+'</button>').join('')+'</div>'
-  row.innerHTML='<button class="m">'+glyph(k)+'<span><strong>'+name+(note?'<small>'+note+'</small>':'')+'</strong><span class="meta"><span class="speaker"></span></span></span></button><div class="right">'+variants+'<button class="playRow"></button></div>'
-  row.onclick=e=>{
-   const id=e.target.closest('[data-pick]')?.dataset.pick||selected.get(k)
-   if(current.id===id&&mode!=='idle')stop()
-   else speak(id)
-  }
-  $('voices').append(row)
+function updateLink(){
+ const query=new URLSearchParams({voice:current.id})
+ const rank=asr?asrRank:voiceRank
+ if(rank.metric!=='date')query.set('sort',rank.metric)
+ if(rank.desc!==(rank.metric==='date'))query.set('reverse','1')
+ history.replaceState(null,'','?'+query+(asr?'#mic':''))
+}
+function afterSort(){
+ if(sequence)stop()
+ updateLink()
+}
+function playVoice(id){
+ if(current.id===id&&mode!=='idle')stop()
+ else speak(id)
+}
+const micStart=location.hash==='#mic'
+const initial=params.get('sort')
+const reverse=params.get('reverse')==='1'
+const voiceRank=ranking({initial:!micStart&&initial,reverse:!micStart&&reverse,activate:playVoice,reorder:afterSort})
+const asrRank=ranking({initial:micStart&&initial,reverse:micStart&&reverse,mic:true,activate:id=>{
+ if(runId===id){stop();drawResults()}else recognize([id])
+},reorder:afterSort})
+function graph(axis){
+ const rank=asr?asrRank:voiceRank
+ stop()
+ if(asr)drawResults()
+ showPlot(rank,asr,!!input,axis,id=>{
+  if(!asr)return speak(id)
+  if(input)return recognize([id])
+  nextProfile=id
+  drawResults()
+  $('record').focus()
+ })
+}
+for(const btn of nodes('.plotBtn'))btn.onclick=()=>graph()
+async function loadReference(){
+ const startJob=job
+ try{
+  const res=await fetch('./profiles.json')
+  if(!res.ok)throw Error('profiles')
+  const data=await res.json()
+  if([...voices,...asrRank.items].some(v=>!data.results[v.id]?.memory))throw Error()
+  reference=data.results
+  for(const rank of [voiceRank,asrRank])rank.receive(reference)
+  for(const btn of nodes('.plotBtn'))btn.disabled=false
+  if($('sheet').open)chart()
+ }catch{
+  for(const rank of [voiceRank,asrRank])rank.unavailable()
+  error('参考値を取得できません。再読み込みするとグラフを再試行できます。')
+  return
  }
+ if(job===startJob&&['ms','rtf','memory'].includes(params.get('plot')))graph(params.get('plot'))
 }
 $('play').onclick=toggle
 for(const direction of ['prev','next'])$(direction).onclick=()=>{
- speak(voices[(voices.indexOf(current)+(direction==='prev'?-1:1)+voices.length)%voices.length].id)
+ const list=voiceRank.order
+ speak(list[(list.indexOf(current)+(direction==='prev'?-1:1)+list.length)%list.length].id)
 }
 $('sentenceForm').onsubmit=e=>{e.preventDefault();speak()}
 $('line').oninput=()=>{
- stop();clip=null;state('idle',idle);$('reading').textContent='読みが違うときは、かなに書き換えてね。'
+ stop();clip=null;voiceRank.update(null);state('idle',idle);$('reading').textContent='読みが違うときは、かなに書き換えてね。'
 }
 $('example').onclick=()=>{
  const line=$('line')
@@ -243,7 +280,8 @@ $('auto').onclick=()=>{
  sequence=true
  $('auto').setAttribute('aria-pressed','true')
  $('auto').querySelector('span').textContent='連続再生を止める'
- speak(voices[0].id,true)
+ queue=voiceRank.order
+ speak(queue[0].id,true)
 }
 function nightLight(){
  night=!night
@@ -261,7 +299,7 @@ async function room(){
  let last=0
  function frame(ms){
   requestAnimationFrame(frame)
-  if(document.hidden||$('sheet').open)return
+  if(document.hidden||$('sheet').open||$('plot').open)return
   const active=!!source||!!meter
   if(ms-last<(active?28:75))return
   last=ms
@@ -341,32 +379,35 @@ $('toAsr').onclick=async()=>{
 function drawResults(){
  $('delete').hidden=!input
  $('runAsr').disabled=!input
- $('clipLabel').textContent=input?'再生ボタンで元の音を確認できます。':'録音は12秒まで。合成した声も「この声を認識」から試せます。'
+ const quick=$('heardNow')
+ quick.hidden=!input
+ quick.replaceChildren()
+ $('clipLabel').hidden=!!input
+ $('clipLabel').textContent=nextProfile?'次の音声を '+ASR[nextProfile].name+' で認識します。':'録音は12秒まで。合成した声も「この声を認識」から試せます。'
+ for(const id of input?.first||[]){
+  const jump=document.createElement('button')
+  const tag=document.createElement('b'),transcript=document.createElement('span')
+  tag.textContent=ASR[id].name
+  transcript.textContent=results[id]?(results[id].heard||'聞き取れませんでした'):runId===id?'認識中…':runId?'待機中':'未認識'
+  jump.append(tag,transcript)
+  jump.onclick=()=>$('a'+id).scrollIntoView({block:'center'})
+  quick.append(jump)
+ }
+ asrRank.playing(runId,!!runId)
  $('delete').textContent=input?.origin?'音声を外す':'録音を消す'
  for(const id of profiles){
   const item=$('a'+id)
   const x=results[id],line=item.querySelector('.answer')
   item.querySelector('button').disabled=!input
-  item.classList.toggle('active',runId===id)
-  item.querySelector('.right').textContent=runId===id?'認識中…':x?unitTime(x.ms):'認識する'
+  item.querySelector('button').setAttribute('aria-label',ASR[id].name+(runId===id?'の認識を停止':'で認識'))
   line.hidden=!x
   if(!x)continue
   line.replaceChildren(x.heard||'（聞き取れませんでした）')
   const caption=document.createElement('small')
   const raw=$('answer').value.normalize('NFKC').trim(),answer=normalize(raw)
   const errors=edit(answer,normalize(x.heard))
-  caption.textContent='RTF '+x.rtf.toFixed(3)+(raw?(!answer||/[^ぁ-ゖァ-ヶー、。！？!?・\s]/u.test(raw)?'　正解はかなで入力してください。':errors?'　誤り '+errors+' 字　CER '+(100*errors/answer.length).toFixed(1)+'%':'　全文一致'):'')
+  caption.textContent=unitTime(x.ms)+'　RTF '+x.rtf.toFixed(3)+(raw?(!answer||/[^ぁ-ゖァ-ヶー、。！？!?・\s]/u.test(raw)?'　正解はかなで入力してください。':errors?'　誤り '+errors+' 字　CER '+(100*errors/answer.length).toFixed(1)+'%':'　全文一致'):'')
   line.append(caption)
- }
-}
-function initProfiles(){
- const symbols={'12':'stack',ralomi:'ralomi','9':'mix','6':'chibi','4':'mame','49':'kome','46':'awa'}
- for(const k of profiles){
-  const row=document.createElement('div'),a=ASR[k]
-  row.className='v listenRow';row.id='a'+k
-  row.innerHTML='<button class="m">'+glyph(symbols[k])+'<span><strong>'+a.name+'</strong><span class="meta">'+a.note+' · '+bytes(a.bytes)+'</span></span><span class="right"></span></button><div class="answer"></div>'
-  row.querySelector('button').onclick=()=>recognize([k])
-  $('asrRows').append(row)
  }
 }
 async function recognize(ids){
@@ -381,20 +422,23 @@ async function recognize(ids){
    if(token!==job)return
    results[id]=r
   }
-  stop();drawResults()
+  asrRank.update(results,ids.length===profiles.length)
+  stop();drawResults();updateLink()
  }catch(e){if(!isCancel(e)){fail(e);drawResults()}}
 }
-$('runAsr').onclick=()=>{if(runId){stop();drawResults()}else recognize(profiles)}
+$('runAsr').onclick=()=>{if(runId){stop();drawResults()}else recognize(asrRank.order.map(v=>v.id))}
 $('answer').oninput=drawResults
 function accept(samples,name,truth=''){
  stop()
- input={samples,rate:16000,name,origin:!!truth,sano:!!truth&&current.id==='sano'}
+ const first=[...new Set([nextProfile,'12','ralomi'].filter(Boolean))]
+ nextProfile=null
+ input={samples,rate:16000,name,origin:!!truth,sano:!!truth&&current.id==='sano',first}
  $('answer').value=truth
- results={};state('idle',idle);drawResults()
- recognize(['12','ralomi'])
+ results={};asrRank.update(null);state('idle',idle);drawResults()
+ recognize(first)
 }
 $('delete').onclick=()=>{
- stop();input=null;results={};$('answer').value='';state('idle',idle);drawResults()
+ stop();input=null;results={};asrRank.update(null);$('answer').value='';state('idle',idle);drawResults()
 }
 async function mono(buffer){
  if(buffer.duration>12.001||buffer.duration<.15)throw Error('0.15〜12秒の音声を選んでください。')
@@ -466,11 +510,26 @@ $('record').onclick=async()=>{
 }
 
 let running=false,scores=[],last=''
+let scoreMetric='ms',scoreDesc=false
+const columns={date:'モデル（公開順）',size:'サイズ',ms:'合成時間',rtf:'RTF',memory:'メモリ¹'}
+const scoreValue=(v,key)=>key==='date'?release(v.id).epoch:key==='size'?v.bytes:key==='memory'?reference?.[v.id]?.memory:v[key]
+const sortedScores=()=>ordered(scores,scoreMetric,scoreDesc,scoreValue)
+for(const [key,label] of Object.entries(columns)){
+ const th=document.createElement('th'),button=document.createElement('button')
+ th.dataset.sort=key;button.title=key==='date'?'公開日順':label+'順'
+ button.onclick=()=>{scoreDesc=scoreMetric===key?!scoreDesc:key==='date';scoreMetric=key;chart()}
+ th.append(button);$('scoreHead').append(th)
+}
 function chart(){
+ for(const th of nodes('th',$('scoreHead'))){
+  const key=th.dataset.sort,active=scoreMetric===key
+  th.setAttribute('aria-sort',active?(scoreDesc?'descending':'ascending'):'none')
+  th.firstChild.textContent=columns[key]+(active?(scoreDesc?' ↓':' ↑'):'')
+ }
  $('scores').replaceChildren()
- for(const r of scores){
+ for(const r of sortedScores()){
   const tr=document.createElement('tr')
-  for(const v of [r.name,bytes(r.bytes),r.error?'未計測':unitTime(r.ms),r.error?'—':r.rtf.toFixed(4)]){
+  for(const v of [r.name,bytes(r.bytes),r.error?'未計測':unitTime(r.ms),r.error?'—':r.rtf.toFixed(4),reference?mib(reference[r.id].memory):'—']){
    const td=document.createElement('td');td.textContent=v;tr.append(td)
   }
   $('scores').append(tr)
@@ -494,7 +553,13 @@ function finish(){
  $('measure').textContent='計測を始める'
  chart()
 }
-$('sheet').onclose=finish
+$('sheet').onclose=()=>{
+ finish()
+ if(scores.some(v=>!v.error)){
+  voiceRank.update(Object.fromEntries(scores.filter(v=>!v.error).map(v=>[v.id,v])),true)
+  updateLink()
+ }
+}
 $('measure').onclick=async()=>{
  if(running){finish();$('msg').textContent='中止しました。';return}
  if(!understood){showTerms(()=>measure(voices),true);return}
@@ -520,7 +585,7 @@ async function measure(list){
  }finally{if(token===job)finish()}
 }
 $('csv').onclick=()=>{
- const rows=[['engine','speaker','acoustic_data_B','synthesis_ms','RTF','rate_Hz'],...scores.map(v=>[v.name,v.speaker,v.bytes,v.ms?.toFixed(3),v.rtf?.toFixed(5),v.rate])]
+ const rows=[['engine','speaker','acoustic_data_B','synthesis_ms','RTF','rate_Hz','released_JST','reference_worker_B'],...sortedScores().map(v=>[v.name,v.speaker,v.bytes,v.ms?.toFixed(3),v.rtf?.toFixed(5),v.rate,release(v.id).date,reference?.[v.id]?.memory])]
  const a=document.createElement('a')
  a.href=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}))
  a.download='stackchan-voices.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000)
@@ -528,4 +593,4 @@ $('csv').onclick=()=>{
 function leave(){if($('sanoTerms').open)closeTerms();if(running)finish();else stop();drawResults()}
 window.addEventListener('pagehide',leave)
 document.addEventListener('visibilitychange',()=>{if(document.hidden)leave()})
-initVoices();initProfiles();tab(location.hash==='#mic');room()
+tab(micStart);room();loadReference()

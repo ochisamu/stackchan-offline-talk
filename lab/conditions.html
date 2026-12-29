@@ -6,13 +6,42 @@
 <link rel="stylesheet" href="studio.css">
 <style>
 main.terms{max-width:780px;width:90%;margin:2rem auto;line-height:1.9}section{margin:20px 0;background:white;padding:clamp(1rem,4vw,2rem);border-radius:18px;border:1px solid var(--line)}h2{margin-bottom:10px}p+p,dd{margin-top:8px}dt{font-weight:bold;margin-top:16px}dd{margin-left:0}main a{color:var(--teal)}ul{padding-left:1.4em}
-</style></head>
+#ranking td,#ranking th{font-size:clamp(11px,2.8vw,14px);line-height:1.6}
+#ranking td:nth-child(2){white-space:nowrap}
+#ranking h3{margin:1.2em 0 .25em}
+#ranking details{margin-top:1em}
+#ranking summary{cursor:pointer;color:var(--teal);font-weight:600}
+</style><script type="module" src="src/reading-guide.mjs"></script></head>
 <body><main class="terms">
 <a href="./">← 音声ラボに戻る</a>
 <section>
 <h1>音声モデルと利用条件</h1>
 <p>入力した文章をブラウザでかなに変換し、各エンジンで波形を作ります。音声の再生には、極端な音量差を抑えるため文ごとに一定のゲインをかけています。録音や入力文をサーバーに送信する機能はありません。</p>
 <p>サイズは音響データのバイト数です。1 KB は1,000バイトです。形式や圧縮方法、収録話者数が異なり、読みモデルやプログラムの容量は含みません。一括計測は各エンジンに同じかなを渡してから波形ができるまでの処理です。初回のモデル取得、漢字からの読み変換、再生は含みません。</p>
+</section>
+<section id="ranking">
+<h2>一覧とグラフの見方</h2>
+<p>一覧の見出しをもう一度押すと、並びが逆になります。グラフの点を選ぶと、そのモデルの数値を確認できます。点が重なるときは下のメニューからも選べます。</p>
+<dl>
+<dt>公開日</dt>
+<dd>このラボで試せる構成が登場した日を日本時間で表示します。正式なリリースがないものは配布ファイルの収録日、ここで分離したモデルや試作版はこのプロジェクトで公開した日を使っています。日付が同じ場合は公開時刻順です。</dd>
+<dt>サイズ</dt>
+<dd>音声合成は配布時の音響データ、音声認識はモデルファイルの大きさです。音声合成は数百バイトから数 MB まで幅があるため、100 B を起点に、10 倍になるたび同じ長さだけ進む対数目盛にしました。音声認識は 0 からの等間隔です。</dd>
+<dt>処理時間と RTF</dt>
+<dd>小さいほど高速です。RTF は処理時間を音声の長さで割った値です。話速が違うと同じ文でも音声の長さが変わります。端末やブラウザによっても数値は変わります。</dd>
+<dd>参考値は Linux x64 上の Chrome 137 で測りました。合成は「きょうわいいてんきだね」、認識はその文を実機版 kome-30k で合成した同じ波形を使用。初回読み込みと再生を除き、各モデルを1回動かしてから3回測った中央値を、独立した3回の実行でさらに中央値にしています。</dd>
+<dd>一括計測や一括認識の後は、速度の欄でこの端末の結果と参考値を切り替えられます。合成は入力した文で3回の中央値、認識はその音声を1回処理した値です。未計測のモデルは端末の散布図から外しています。</dd>
+<dt>メモリ</dt>
+<dd>Chrome で測った参考値です。モデルごとに専用の Web Worker を開き、初期化前と処理後の差を取りました。処理後はモデルを保持し、一時データの回収後に JavaScript ヒープとバッファ（WebAssembly の線形メモリを含む）の増分を合計しました。1 MiB は 1,048,576 バイトです。</dd>
+<dd>確保済みの空き領域も含まれます。処理中のピークや端末全体の消費量、ESP32-S3 の RAM 使用量は分かりません。<a href="compare.html#summary">実機向けの詳細比較</a>の Wasm メモリはヒープ終端までを数えているため、集計範囲が異なります。</dd>
+</dl>
+<p><a href="profiles.json">測定データ</a>　<a href="https://github.com/ochisamu/stackchan-offline-talk/blob/gh-pages/lab/src/profile.cjs">測定コード</a></p>
+<details open><summary>公開日と出典</summary>
+<h3>音声合成</h3>
+<table><thead><tr><th>モデル</th><th>公開日</th><th>出典</th></tr></thead><tbody id="ttsDates"></tbody></table>
+<h3>音声認識</h3>
+<table><thead><tr><th>モデル</th><th>公開日</th><th>出典</th></tr></thead><tbody id="asrDates"></tbody></table>
+</details>
 </section>
 <section id="sano">
 <h2>sanoTTS-jp v4 · つくよみちゃん</h2>

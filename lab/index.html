@@ -5,7 +5,7 @@
  <meta name="viewport" content="width=device-width,initial-scale=1">
  <title>スタックチャンの音声ラボ</title>
  <meta name="theme-color" content="#f7f7f1">
- <meta name="description" content="スタックチャンに好きな一文を話してもらおう。ブラウザだけで17種類の軽量音声合成と7種類の音声認識を試せます。">
+ <meta name="description" content="スタックチャンに好きな一文を話してもらおう。17種類の音声合成と7種類の音声認識をブラウザで試し、サイズ・速度・メモリをグラフで比べられます。">
  <link rel="icon" href="../demo/src/icon-192.png">
  <link rel="stylesheet" href="studio.css">
  <script>if(new URLSearchParams(location.search).has('A')||['#detail','#summary','#all','#board','#try'].includes(location.hash))location.replace('compare.html'+location.search+location.hash)</script>
@@ -57,6 +57,7 @@
    <div class="row"><h2>認識に使う音声</h2><button id="delete" hidden>録音を消す</button></div>
    <div class="options row"><button id="record"><i data-i="mic"></i><span>録音する</span></button><button id="fileBtn"><i data-i="upload"></i>音声を開く</button><input id="file" type="file" accept="audio/*" hidden></div>
    <p class="reading" id="clipLabel"></p>
+   <div id="heardNow" hidden aria-live="polite"></div>
    <label class="truth">正解の読み <small>任意</small><input id="answer" placeholder="ひらがな・カタカナで入力" autocomplete="off" maxlength="100"></label>
   </div>
   <div class="condition" id="sanoCredit" hidden>つくよみちゃんコーパス（© 夢前黎）　<a href="conditions.html#sano" target="_blank" rel="noopener">声の利用条件 ↗</a></div>
@@ -64,14 +65,16 @@
  </div>
  <div class="shelf">
   <div id="library">
-   <div class="row"><h1>声を選ぶ <small>17 種類</small></h1><button class="run" id="run"><i data-i="chart"></i>一括計測</button></div>
-   <div class="guide">モデルを押すと、同じ文をその声で読み上げます。</div>
+   <div class="row"><h1>声を選ぶ <small>17 種類</small></h1><div class="rankActions"><button class="plotBtn" disabled><i data-i="scatter"></i>グラフ</button><button class="run" id="run"><i data-i="chart"></i>一括計測</button></div></div>
+   <div class="sorting" role="group" aria-label="並べ替え"></div>
+   <div class="guide" aria-live="polite"></div>
    <div class="voices" id="voices"></div>
    <div class="under">音響データの<a href="conditions.html">サイズと出典</a>　·　<a href="conditions.html#koyori">Koyori</a>・<a href="conditions.html#sano" target="_blank" rel="noopener">sanoTTSの利用条件</a></div>
   </div>
   <div id="recognizers" hidden>
-   <div class="row"><h1>聞き取り結果 <small>7 種類</small></h1><button class="run" id="runAsr"><i data-i="chart"></i>一括認識</button></div>
-   <div class="guide">まず chibi-asr 12層と Ralomi で認識します。ほかのモデルは押してお試しください。</div>
+   <div class="row"><h1>聞き取り結果 <small>7 種類</small></h1><div class="rankActions"><button class="plotBtn" disabled><i data-i="scatter"></i>グラフ</button><button class="run" id="runAsr"><i data-i="chart"></i>一括認識</button></div></div>
+   <div class="sorting" role="group" aria-label="並べ替え"></div>
+   <div class="guide" aria-live="polite"></div>
    <div class="voices" id="asrRows"></div>
    <div class="under">録音は12秒まで。音声は端末の外に送信しません。</div>
   </div>
@@ -96,13 +99,22 @@
  <a href="conditions.html#sano" target="_blank" rel="noopener">モデルの出典・利用条件 ↗</a>
  <div class="row"><button id="sanoBack">閉じる</button><button class="run" id="sanoGo">この条件で試す</button></div>
 </dialog>
+<dialog id="plot" aria-labelledby="plotTitle">
+ <div class="row"><h2 id="plotTitle"></h2><button id="plotClose" aria-label="グラフを閉じる"><i data-i="close"></i></button></div>
+ <div class="row plotOptions"><div id="axis" role="group" aria-label="縦軸"><button data-y="ms">処理時間</button><button data-y="rtf">RTF</button><button data-y="memory">メモリ</button></div><a href="conditions.html#ranking">計測方法</a></div>
+ <p id="sourceText"></p>
+ <div id="scatter"></div>
+ <div class="plotPicker"><button id="plotPrev" aria-label="前の点"><i data-i="prev"></i></button><select id="point" aria-label="モデルを選択"></select><button id="plotNext" aria-label="次の点"><i data-i="next"></i></button><button id="tryPoint"></button></div>
+ <div id="figures"></div>
+</dialog>
 <dialog id="sheet">
  <div class="row"><h2>同じ文で17種類を測る</h2><button id="close" aria-label="閉じる"><i data-i="close"></i></button></div>
  <p id="benchText"></p>
  <p class="reading">この端末で各モデルを1回動かしたあと、3回の合成時間の中央値を測ります。初回の読み込みと再生時間は除きます。RTF は合成時間 ÷ 音声の長さです。</p>
  <div class="row"><button id="measure">計測を始める</button><button id="csv" disabled>CSVを保存</button></div>
  <progress id="progress" max="17" value="0"></progress><div id="msg" role="status"></div>
- <table><thead><tr><th>モデル</th><th>声のデータ</th><th>合成時間</th><th>RTF</th></tr></thead><tbody id="scores"></tbody></table>
+ <div class="scoreTable"><table><thead><tr id="scoreHead"></tr></thead><tbody id="scores"></tbody></table></div>
+ <p class="reading">¹ メモリは Chrome で測った参考値です。列名を押すと並べ替えられます。</p>
  <p class="reading">話者や音声の長さ、実装が異なります。実機の待ち時間は<a href="compare.html#board">実機の記録</a>で確認できます。<a href="conditions.html#koyori" target="_blank" rel="noopener">Koyori</a>・<a href="conditions.html#sano" target="_blank" rel="noopener">sanoTTSの利用条件</a></p>
 </dialog>
 <noscript>音声ラボにはJavaScriptが必要です。</noscript>

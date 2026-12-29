@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 const icons={
+ scatter:'<path d="M3 3v18h18"/><circle cx="8" cy="14" r="1.6"/><circle cx="12" cy="7" r="1.6"/><circle cx="18" cy="12" r="1.6"/>',
  play:'<path fill="currentColor" d="M6.5 4.8Q6.5 2.3 9 3.6L21 11q1.6 1 0 2L9 20.4q-2.5 1.3-2.5-1.2z" stroke="none"/>',
  stop:'<rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor" stroke="none"/>',
  prev:'<path d="M5 5v14M19 5 8 12l11 7Z" fill="currentColor"/>',

@@ -121,16 +121,18 @@ async function engine(id){
  }
  throw Error('未対応のモデルです。')
 }
+export const prepare=id=>ASR[id]||TTS[id]?create(id):engine(id)
+export const sampleRate=id=>id==='zero'?16000:id==='sano'?22050:24000
 async function render({id,text,pcm,bench}){
  if(ASR[id]){
-  const run=await create(id)
+  const run=await prepare(id)
   const {value,ms,rtf,extent}=run(pcm)
   return {heard:value,ms,rtf,extent}
  }
  const kana=await reading(text)
- const rate=id==='zero'?16000:id==='sano'?22050:24000
+ const rate=sampleRate(id)
  let ms,raw,extent
- const run=TTS[id]?await create(id):await engine(id)
+ const run=await prepare(id)
  const once=()=>{
   if(TTS[id]){
    const result=run(kana)

@@ -2,9 +2,19 @@
 
 [声を聴く](https://ochisamu.github.io/stackchan-offline-talk/lab/) · [入力と認識](https://ochisamu.github.io/stackchan-offline-talk/lab/#mic) · [モデルと権利表示](https://ochisamu.github.io/stackchan-offline-talk/lab/conditions.html)
 
-最初の画面は試聴用です。行のモデル名やサイズを押すと、その場で音声を合成します。「順番に聴く」はリストの先頭から次のモデルに切り替えます。今のモデルで同じ文をもう一度再生するときだけ、直前の波形を再利用します。別の音声を生成するとき、再生を中止するときは前の Worker を破棄します。録音、合成音声、入力文、認識結果は保存も送信もしません。アドレスに残るのは選んだモデルと画面です。
+最初の画面は試聴用です。行のモデル名やサイズを押すと、その場で音声を合成します。「順番に聴く」はリストの先頭から次のモデルに切り替えます。今のモデルで同じ文をもう一度再生するときだけ、直前の波形を再利用します。別の音声を生成するとき、再生を中止するときは前の Worker を破棄します。録音、合成音声、入力文、認識結果は保存も送信もしません。アドレスには選んだモデルと画面、並べ替えの項目と向きが入ります。
 
 旧来の A/B テストは[実機向けの比較](https://ochisamu.github.io/stackchan-offline-talk/lab/compare.html)に移動しました。以前の構成リンクは引き続き利用できます。追加したブラウザ用のモデルを実機に移植したという意味ではありません。
+
+## 公開順・並べ替えとグラフ
+
+初期表示は構成ごとの公開日時が新しい順です。[公開日と根拠](../conditions.html#ranking)は [releases.mjs](../releases.mjs) を参照してください。同じ項目を押すと逆順になり、プレーヤーの前後移動と連続再生にも反映されます。
+
+[サイズと処理時間の散布図](https://ochisamu.github.io/stackchan-offline-talk/lab/?plot=ms)では、点や下のプルダウンからモデルを選べます。[音声認識のメモリ](https://ochisamu.github.io/stackchan-offline-talk/lab/?plot=memory#mic)も表示できます。声のデータと認識モデルは同じ単位で比較できるよう、1 MB を 1,000,000 B としています。音声合成のサイズだけ対数目盛です。
+
+[一覧の参考値](../profiles.json) は、同じ短文とその実機版 kome-30k の出力に前後 240 ms の無音を追加した波形で測っています。合成・認識ともに1回の予備実行後に3回の中央値を取り、別々の Worker で3セット繰り返した中央値を掲載します。実機向け詳細比較の18本平均とは条件が異なります。
+
+メモリは Chrome DevTools Protocol の Runtime.getHeapUsage が返す usedSize と backingStorageSize の合計の増分です。Worker の共通コード読み込み後と、同一入力の処理後に推論関数を保持した状態で、それぞれ HeapProfiler.collectGarbage を2回行ってから取得します。各セットの内訳は js と buffers に記録しています。Wasm が確保したメモリの未使用部分も含みます。ブラウザの全メモリ、ピーク、ESP32 の使用量は測りません。端末で一括計測する時もメモリ列は参考値を使います。時間と RTF は計測済みのモデルだけを切り替え、参考値で穴埋めしません。
 
 ## 波形と計測
 
@@ -48,6 +58,7 @@
 README の静的サーバーと Playwright の設定を使い、lab から実行します。
 
 ~~~sh
+node src/profile.cjs http://127.0.0.1:8047/lab/ /tmp/profiles.json
 node src/studio-test.cjs
 node src/smoke.cjs
 sha256sum -c SHA256SUMS

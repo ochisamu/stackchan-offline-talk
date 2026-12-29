@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import {ASR,TTS,cases} from './core.mjs'
+import {release} from './releases.mjs'
 import {initAudio} from './audio.mjs'
 const $=id=>document.getElementById(id)
 const all=q=>[...document.querySelectorAll(q)]
-const keys=['12','ralomi','49','9','46','6','4'], voices=Object.keys(TTS)
+const recent=(a,b)=>release(b).epoch-release(a).epoch
+const keys=Object.keys(ASR).sort(recent), voices=Object.keys(TTS).sort(recent)
 const format=(n,d=2)=>n.toFixed(d)
 const unit=1048576,limit=16*unit,mib=x=>format(x/unit)
 const delta=(n,d=2)=>Math.abs(n)<.5*10**-d?'±0':(n<0?'−':'+')+format(Math.abs(n),d)
