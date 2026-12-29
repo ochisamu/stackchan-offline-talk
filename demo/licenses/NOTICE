@@ -60,3 +60,8 @@ data and media remain in effect. This file provides attribution only.
 コハク音声を使ったデモ動画
   学習データ：あみたろの声素材工房（https://amitaro.net/）
   コハクの追加学習は本プロジェクトで行いました。配布版の話者は mio です。
+
+StackChan room / WebAssembly demo, prototype 113
+  Browser adaptation and mio re-distillation by ikai (ochisamu).
+  kome-tts / satoru-net, Apache License 2.0. See kome-NOTICE.txt.
+  See CHANGES-113.md and SLM-LICENSE.md for changes and model attribution.

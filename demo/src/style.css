@@ -61,3 +61,25 @@ a{color:#16635b}
 }
 @media(max-width:370px){.logo svg{display:none}.logo h1{font-size:13px}nav button{width:32px;height:32px}}
 @media(max-height:580px){header{top:10px}nav button{width:36px;height:36px}main{bottom:10px;gap:6px}#talk,.actions button{height:42px}.actions button{width:42px}#words{font-size:14px;padding:6px 12px}#hint{font-size:12px}#user{display:none}}
+#talk.active{box-shadow:0 0 0 calc(3px + var(--level,0)*8px) #fffc,0 7px 24px #10332d66}
+body[data-state=listen] #talk{background:#087362}
+.actions #hands[aria-pressed=true]{outline:3px solid #b6ffde;outline-offset:2px}
+#choices{position:absolute;bottom:calc(100% + 10px);left:0;right:0;display:flex;gap:8px;overflow:auto;padding:5px 2px 7px;scrollbar-width:none;touch-action:pan-x}
+#choices button{font-size:14px;font-weight:600;padding:0 16px;height:38px;white-space:nowrap;width:auto;background:#fffaf2}
+form{position:relative}
+main:has(form:not([hidden])) #hint{margin-bottom:53px}
+#notebook{max-height:87dvh;padding-bottom:12px}
+#notebook .row button:not(#closeLog){width:auto;height:auto;font-size:14px;font-weight:700;min-height:40px}
+#erase{color:#805a4c}
+#try{background:#18655b;color:white;padding:0 14px}
+#transcript{display:flex;flex-direction:column;align-items:start;gap:9px;max-height:49dvh;overflow:auto;padding:10px 4px;margin:10px 0 14px;overscroll-behavior:contain;font-size:15px}
+#transcript div{padding:10px 15px;background:#efebdf;border-radius:2px 15px 15px;max-width:86%;line-height:1.55}
+#transcript div:nth-child(odd){align-self:end;background:#d7ebe4;border-radius:15px 2px 15px 15px}
+#transcript small{display:block;color:#456359;font-size:11px;font-weight:600}
+@media(max-width:480px){.logo{padding:5px 7px}h1{font-size:13px}.logo svg{width:23px}header{left:10px;right:10px}}
+@media(max-width:376px){.logo svg{display:none}.logo h1{font-size:12px}nav{gap:5px}nav button{width:32px;height:32px}#hint{font-size:12px}}
+@media(prefers-reduced-motion:no-preference){dialog[open],#user:not([hidden]),#words:not([hidden]),form:not([hidden]){animation:arrive .22s ease-out}@keyframes arrive{from{opacity:0;transform:translateY(5px)}}}
+
+main:has(form:not([hidden])){bottom:calc(var(--keyboard,0px) + max(10px,env(safe-area-inset-bottom)))}
+#choices{mask-image:linear-gradient(to right,#000 93%,transparent);padding-right:32px;overscroll-behavior-x:contain}
+#choices:focus-within{mask-image:none}

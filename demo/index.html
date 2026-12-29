@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#f4e6cf">
 <meta name="description" content="机の上のスタックチャンと日本語でおしゃべり。声の認識から返事の生成、音声合成まで、ブラウザの中で動きます。">
@@ -14,7 +14,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <title>スタックチャンの部屋 · StackChan Offline Talk</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%23233738'/%3E%3Cpath d='M11 16v5M29 16v5' stroke='white' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M16 25Q20 30 24 25' stroke='white' fill='none' stroke-width='2'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="r113/style.css">
 </head>
 <body>
 <canvas id="space" aria-label="机の上のスタックチャン。ドラッグで視点を変更できます。"></canvas>
@@ -24,6 +24,7 @@
  <nav>
   <button id="lights" aria-label="夜にする" title="照明を変える"></button>
   <button id="home" aria-label="視点を戻す" title="視点を戻す"></button>
+  <button id="history" aria-label="おしゃべりノート" title="おしゃべりノート"></button>
   <button id="prefs" aria-label="設定としくみ" title="設定としくみ"></button>
  </nav>
 </header>
@@ -36,6 +37,7 @@
   <button id="hands" disabled title="呼びかけ待ち" aria-label="呼びかけ待ち" aria-pressed="false"></button>
  </div>
  <form hidden>
+  <div id="choices"></div>
   <button type="button" id="back" aria-label="閉じる"></button>
   <input placeholder="ひらがなで話しかけてね" aria-label="ひらがなで話しかける" enterkeyhint="send" autocomplete="off" maxlength="80" required>
   <button type="submit" id="send" disabled aria-label="送信"></button>
@@ -48,16 +50,22 @@
  <div class="row choice"><label for="speed">返事の速さ</label><select id="speed"><option value="device">実機に近いテンポ</option><option value="fast">ブラウザ最速</option></select></div>
  <p>実機に近いテンポでは、ESP32-S3 の計測値をもとに返事までの間を再現します。端末によって時間は変わります。</p>
  <h3>話しかけ方</h3>
- <p>頭をタップしてひとこと話すか、左のキーボードで入力できます。右の耳のボタンで呼びかけ待ちにすると「スタックちゃん」と呼んでから話せます。もう一度押すとマイクが切れます。</p>
- <p>音声と入力した文字は、このブラウザ内で処理します。マイクを使うには許可が必要です。</p>
+ <p>頭をタップして話しかけてみてください。長押しでなでることもできます。左のキーボードからは、かなで入力したり、話題を選んだりできます。右の耳のボタンで呼びかけ待ちにすると「スタックちゃん」と呼んでから話せます。もう一度押すとマイクが切れます。</p>
+ <p>音声と入力した文字は、このブラウザ内で処理します。ライトをタップすると昼夜が切り替わり、机のノートをタップすると会話を振り返れます。マイクを使うには許可が必要です。</p>
  <details><summary>中で動いているもの</summary>
- <p>公開版 v0.9.0 と同じ chibi-asr 12層、対話モデル、LexiBit-Yomi と mame / chibi ハイブリッド音声（mio）を WebAssembly で実行。短い日常会話向けで、聞き間違いや不思議な返事もあります。呼びかけはブラウザ版では音声認識を使います。</p>
+ <p>実機の試作113に合わせた専用の呼びかけ検出、12層の chibi-asr、短期記憶つき対話モデル、LexiBit-Yomi と純kome-30k（mio）を使います。話題は約1分間覚えます。短い日常会話向けで、聞き間違いもあります。</p>
  <div id="stats">まだ会話の記録がありません。</div>
  <p>表示はこの端末での処理時間です。マイク待ちと演出の時間は含みません。</p>
  </details>
  <div class="links"><a href="../">実機の動画</a><a href="https://github.com/ochisamu/stackchan-offline-talk">GitHub</a><a href="credits.html">クレジット</a></div>
 </dialog>
+<dialog id="notebook" aria-labelledby="noteTitle">
+ <div class="row"><h2 id="noteTitle">おしゃべりノート</h2><button id="closeLog" aria-label="ノートを閉じる"></button></div>
+ <p>話題を覚えているのは約1分。ノートには直近20件が残り、ページを読み直すと消えます。</p>
+ <div id="transcript"></div>
+ <div class="row"><button id="erase">記憶と履歴を消す</button><button id="try">話題を選ぶ</button></div>
+</dialog>
 <noscript>このお部屋を開くには JavaScript が必要です。</noscript>
-<script type="module" src="main.js"></script>
+<script type="module" src="r113/main.js"></script>
 </body>
 </html>

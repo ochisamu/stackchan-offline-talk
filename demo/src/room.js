@@ -41,9 +41,31 @@ function backdrop(night){
   rect(x,y,r,r,night?'#09234044':['#bad97e55','#80a95633','#faffc599'][i%3],r/2)
  }
  for(let i=0;i<50;i++){const a=rand()*20+2;rect(rand()*925,rand()*800,a,a,night?'#fff5dfbb':'#ffffffcc',a/2)}
+ // Tree silhouettes in the garden, out of focus behind the window.
+ for(let i=0;i<10;i++){
+  let cx=rand()*760,y=575+rand()*210,r=70+rand()*200
+  for(let j=0;j<65;j++){
+   let u=rand()*pi*2,d=rand()*r,x=cx+Math.cos(u)*d,b=y+Math.sin(u)*d
+   let radius=9+rand()*33
+   rect(x,b,radius,radius,night?'#10243b88':['#a5c56780','#96b36370','#35785555','#f4ec9180','#fffac450'][j%5],radius)
+  }
+ }
+ if(night){
+  for(let i=0;i<60;i++){
+   const a=rand()*9+4;rect(rand()*850,528+rand()*230,a,a,i%2?'#ffd790':'#b6f1fb',a)
+  }
+ }
  const frame=night?'#34354a':'#fff6df'
  for(let x of [120,490,864])rect(x,-10,48,830,frame)
  rect(0,413,880,29,frame);rect(0,799,939,55,frame)
+ for(let i=0;i<4;i++){
+  const x=190+i*148
+  rect(x,709,78,90,night?'#3b3442':i%2?'#c2804b':'#b86948',15)
+  for(let j=0;j<11;j++){
+   c.fillStyle=night?'#13273a':['#458157','#609d58','#659245'][j%3]
+   c.beginPath();c.ellipse(x+38+Math.sin(j)*30,700+Math.cos(j)*22,13,44,j,0,2*pi);c.fill()
+  }
+ }
  // Translucent curtain folds
  for(let i=0;i<5;i++){
   c.beginPath();c.moveTo(732+i*40,0);c.quadraticCurveTo(720+i*45,480,903+i*30,899)
@@ -64,7 +86,23 @@ function backdrop(night){
    }
    rect(1346,y,664,44,night?'#342937':'#d09a67')
  }
- c.restore();c.filter='blur(6px)';c.drawImage(c.canvas,0,0);c.filter='none'
+ c.restore()
+ // Wall garland and pool of light around each bulb.
+ c.strokeStyle=night?'#392a27':'#9e7759';c.lineWidth=3
+ c.beginPath()
+ for(let x=850;x<2010;x+=2)c.lineTo(x,245+88*Math.sin((x-850)*.0065))
+ c.stroke()
+ for(let x=881;x<1970;x+=84){
+  const y=245+88*Math.sin((x-850)*.0065)
+  rect(x-4,y-3,8,20,'#63544c')
+  rect(x-10,y+10,20,22,night?'#fffad0':'#fff9dc',10)
+  if(night){
+   const a=c.createRadialGradient(x,y+20,4,x,y+20,70)
+   a.addColorStop(0,'#ffdd91ef');a.addColorStop(.3,'#ffb45188');a.addColorStop(1,'#ff8b3f00')
+   rect(x-72,y-52,144,144,a)
+  }
+ }
+ c.filter='blur(5px)';c.drawImage(c.canvas,0,0);c.filter='none'
  if(!night){
   c.fillStyle='#ffeabc33'
   for(let y=0;y<970;y+=133){c.beginPath();c.moveTo(900,y);c.lineTo(1390,y+218);c.lineTo(1390,y+310);c.lineTo(900,y+92);c.fill()}
@@ -72,14 +110,14 @@ function backdrop(night){
  }else rect(0,0,w,h,'#1f1d3538')
  })
 }
-export function room(canvas,tap){
+export function room(canvas,tap,lightSwitch,openBook){
  const r=new T.WebGLRenderer({canvas,antialias:true,alpha:false,powerPreference:'low-power'})
  r.shadowMap.enabled=true;r.shadowMap.type=T.PCFShadowMap
  const slow=/swiftshader|llvmpipe/i.test(String(r.getContext().getParameter(r.getContext().getExtension("WEBGL_debug_renderer_info")?.UNMASKED_RENDERER_WEBGL||7937)));r.shadowMap.autoUpdate=false;r.shadowMap.needsUpdate=true;
  const scene=new T.Scene(),cam=new T.PerspectiveCamera(33,1,.04,55)
  const mat=(color,roughness=.72,extra={})=>new T.MeshStandardMaterial({color,roughness,...extra})
  const basic=(color,map)=>new T.MeshBasicMaterial({color,map:map||null})
- const white=mat(0xfff7e9,.42),black=mat(0x222428,.41),steel=mat(0x9a948d,.34,{metalness:.29})
+ const white=mat(0xfff9ee,.34),black=mat(0x222428,.41),steel=mat(0x9a948d,.34,{metalness:.29})
  const material=m=>m?.isMaterial?m:mat(m)
  function group(parent,x=0,y=0,z=0){let g=new T.Group();parent.add(g);g.position.set(x,y,z);return g}
  function mesh(p,geo,m,x,y,z,shadow=true){
@@ -100,7 +138,7 @@ export function room(canvas,tap){
  sun.position.set(-4,6,-3);sun.castShadow=true
  Object.assign(sun.shadow.camera,{left:-4,right:4,top:4,bottom:-4,near:.05,far:18})
  sun.shadow.mapSize.set(slow?512:1024,slow?512:1024);sun.shadow.normalBias=.008;sun.shadow.bias=-.00045;sun.shadow.radius=4
- const front=new T.DirectionalLight(0xfff7ef,1.13);front.position.set(2,3,5)
+ const front=new T.DirectionalLight(0xfff7ef,1.08);front.position.set(2,3,5)
  scene.add(sun,front,sky)
  const oak=texture(2048,1024,wood)
  const surface=mat(0xffffff,.82,{map:oak})
@@ -125,6 +163,8 @@ export function room(canvas,tap){
   for(let a of [0,pi/2])box(base,black,x,.189,z,.052,.002,.009).rotation.y=a+.38
  }
  box(base,black,0,.083,.558,.19,.097,.01,.004)
+ box(base,steel,0,.083,.564,.128,.038,.005,.002)
+ box(base,black,0,.083,.567,.092,.017,.004,.002)
  cyl(base,black,0,.186,0,.483,.49,.048,64)
  cyl(base,white,0,.231,0,.473,.475,.065,64)
  const swivel=group(base,0,.255,0)
@@ -152,12 +192,16 @@ export function room(canvas,tap){
   box(head,led,s*.559,.678,-.036,.071,.018,.477,.008)
  }
  for(let x of [-.33,.33])ball(head,0x7e7770,x,.682,.169,.022,.008,.022)
- const ring=mesh(head,new T.TorusGeometry(.036,.004,8,32),basic(0x74ffc2),0,-.541,.6,false)
+ for(let i=0;i<3;i++){
+   const f=box(head,mat(0xdbd6ce,.76),-.24+i*.21,.68,-.088,.092,.002,.154,.001)
+   f.castShadow=false
+  }
+  const ring=mesh(head,new T.TorusGeometry(.036,.004,8,32),basic(0x74ffc2),0,-.541,.6,false)
  const glow=new T.PointLight(0x40ffbd,0,1.4);head.add(glow);glow.position.set(-.51,.736,0)
  for(let x of [-.38,.38])for(let y of [-.4,.4]){const o=cyl(head,steel,x,y,-.532,.038,.038,.014);o.rotation.x=pi/2}
  for(let x=-3;x<=3;x++)for(let y=-2;y<=2;y++)if(x*x+y*y<12)ball(head,0x615e58,x*.074,y*.074,-.53,.021,.021,.007)
  // A reading lamp, linen-bound books and a pencil
- const lamp=group(scene,-2.34,0,-1.29), enamel=mat(0x477d77,.33),brass=mat(0xc79451,.34,{metalness:.27})
+ const lamp=group(scene,-2.34,0,-1.29), enamel=mat(0x397571,.28),brass=mat(0xc79451,.34,{metalness:.27})
  ao(lamp,0,.006,0,1.8,1.4)
  cyl(lamp,enamel,0,.07,0,.49,.57,.124)
  cyl(lamp,brass,0,.142,0,.124,.144,.06)
@@ -189,6 +233,19 @@ export function room(canvas,tap){
  cyl(mug,0x4d281b,0,.623,0,.317,.317,.008,64)
  mesh(mug,new T.TorusGeometry(.332,.014,8,64),ceramic,0,.62,0).rotation.x=pi/2
  tube(mug,ceramic,[[.31,.505,0],[.54,.49,0],[.535,.244,0],[.299,.12,0]],.052)
+ const foam=texture(256,256,(c,w,h)=>{
+  const g=c.createRadialGradient(120,130,0,128,128,128)
+  g.addColorStop(0,'#c9955c');g.addColorStop(.84,'#a36137');g.addColorStop(.94,'#edbe86');g.addColorStop(1,'#713919')
+  c.fillStyle=g;c.fillRect(0,0,w,h)
+  for(let n=0;n<5;n++){
+   const size=1-n*.14
+   c.save();c.translate(128,128-10*n);c.scale(size,size)
+   c.fillStyle=n%2?'#bc7b49':'#fff3d5';c.beginPath()
+   c.moveTo(0,88);c.bezierCurveTo(-184,-28,-52,-107,0,-32)
+   c.bezierCurveTo(52,-107,184,-28,0,88);c.fill();c.restore()
+  }
+ })
+ mesh(mug,new T.CircleGeometry(.308,64),mat(0xffffff,.37,{map:foam}),0,.628,0,false).rotation.x=-pi/2
  const logo=group(mug);logo.rotation.y=-.42
  for(let x of [-.065,.065])ball(logo,0x5c4234,x,.352,.326,.021,.033,.01)
  tube(logo,0x5c4234,[[-.043,.307,.328],[0,.284,.33],[.043,.307,.328]],.009)
@@ -198,20 +255,31 @@ export function room(canvas,tap){
  cyl(plant,0xd27950,0,.47,0,.51,.394,.78)
  cyl(plant,0xe59365,0,.813,0,.55,.548,.174)
  cyl(plant,0x4b3424,0,.904,0,.513,.51,.01)
- for(let i=0;i<17;i++){
-  const a=i*2.4, len=.44+rand()*.52
-  const l=group(plant,0,.89,0);l.rotation.y=a
-  let height=.36+rand()*.72, reach=.11+rand()*.59
-  if(i<4){height+=.49;reach*=.58}
+ const leafMap=texture(128,256,(c,w,h)=>{
+  let g=c.createLinearGradient(0,0,128,0)
+  g.addColorStop(0,'#8a944b');g.addColorStop(.48,'#d5e695');g.addColorStop(.5,'#f1f7b2')
+  g.addColorStop(.52,'#b5cb78');g.addColorStop(1,'#e2ed9d')
+  c.fillStyle=g;c.fillRect(0,0,w,h)
+  for(let y=32;y<274;y+=23)for(let d of [-1,1]){
+   c.beginPath();c.moveTo(64,y);c.quadraticCurveTo(64+d*15,y-24,64+70*d,y-29)
+   c.lineWidth=2;c.strokeStyle='#fffca940';c.stroke()
+  }
+ })
+ const fronds=[]
+ for(let i=0;i<18;i++){
+  const a=i*2.4, len=.48+rand()*.43
+  const l=group(plant,0,.89,0);l.rotation.y=a;fronds.push(l)
+  let height=.19+rand()*.61, reach=.12+rand()*.35
+  if(i<4){height+=.55;reach*=.45}
   tube(l,0x558039,[[0,0,0],[reach*.25,height*.52,.01],[reach,height,0]],.012)
-  const leaf=group(l,reach,height,0);leaf.rotation.z=.4+rand()*.84;leaf.rotation.x=(rand()-.5)*1.55
-  const geo=new T.PlaneGeometry(len*.49,len,8,16),attr=geo.attributes.position
+  const leaf=group(l,reach,height,0);leaf.rotation.z=-(i<4?.12+rand()*.71:.53+rand()*1.42);leaf.rotation.x=(rand()-.5)*.98
+  const geo=new T.PlaneGeometry(len*.52,len,10,20),attr=geo.attributes.position
   for(let k=0;k<attr.count;k++){
    const x=attr.getX(k),y=attr.getY(k),s=y/len+.5
-   attr.setXYZ(k,x*Math.max(0,Math.sin(s*pi))**.66,len*s,.105*Math.sin(s*pi)-Math.abs(x)*.38)
+   attr.setXYZ(k,x*Math.max(0,Math.sin(s*pi))**.66,len*s,.138*Math.sin(s*pi)-Math.abs(x)*.57)
   }
   geo.computeVertexNormals()
-  mesh(leaf,geo,mat([0x42653a,0x699249,0x93ad51,0x335c40][i%4],.59,{side:T.DoubleSide}),0,0,0)
+  mesh(leaf,geo,mat([0x518953,0x73a267,0xb0c776,0x477554][i%4],.6,{map:leafMap,side:T.DoubleSide}),0,0,0)
  }
  const notebook=group(scene,-1.92,.015,1.1);notebook.rotation.y=.37
  ao(notebook,0,-.01,0,2.7,1.85)
@@ -225,6 +293,18 @@ export function room(canvas,tap){
  cyl(pencil,black,0,.752,0,.001,.012,.04,6)
  cyl(pencil,brass,0,-.565,0,.042,.042,.091)
  cyl(pencil,0xde7e65,0,-.648,0,.041,.041,.072)
+ const doodle=texture(512,300,c=>{
+  c.save();c.translate(178,98);c.rotate(-.12)
+  c.lineWidth=5;c.strokeStyle='#335260d9';c.lineJoin=c.lineCap='round'
+  c.beginPath();c.roundRect(-79,-65,143,118,14);c.roundRect(-67,-53,119,94,8);c.stroke()
+  c.beginPath();c.moveTo(-36,64);c.lineTo(-36,53);c.moveTo(22,53);c.lineTo(22,64)
+  c.moveTo(-58,63);c.lineTo(39,63);c.lineTo(47,80);c.lineTo(-63,80);c.closePath();c.stroke()
+  for(let x of [-35,18]){c.beginPath();c.moveTo(x,-16);c.lineTo(x,-1);c.stroke()}
+  c.beginPath();c.moveTo(-19,12);c.quadraticCurveTo(-9,23,2,12);c.stroke()
+  c.restore()
+  c.lineWidth=4;c.strokeStyle='#bc4e38';c.beginPath();c.moveTo(257,68);c.bezierCurveTo(229,34,264,27,263,45);c.bezierCurveTo(281,16,301,56,257,68);c.stroke()
+ })
+ plane(notebook,new T.MeshBasicMaterial({map:doodle,transparent:true,depthWrite:false}),0,.11,.05,1.5,.93).rotation.x=-pi/2
  const sunDust=[]
  for(let i=0;i<55;i++)sunDust.push(rand()*7-3.5,rand()*3,-rand()*3)
  const motes=new T.Points(new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute(sunDust,3)),new T.PointsMaterial({size:.014,transparent:true,opacity:.62,color:0xfff8d0,depthWrite:false}))
@@ -246,18 +326,24 @@ export function room(canvas,tap){
  let night=false
  function lighting(n){
   bloom.material.opacity=n?.67:.18;night=n;wall.material.map=n?dark:day;rays.visible=motes.visible=!n
-  sky.color.set(n?0xbcc9ff:0xfff8ec);sky.intensity=n?.58:1.76
+  sky.color.set(n?0xbcc9ff:0xfff8ec);sky.intensity=n?.68:1.76
   sun.color.set(n?0x96bfff:0xffedd0);sun.intensity=n?.64:2.15
-  front.intensity=n?.43:1.13;reading.intensity=n?4.7:.86
+  front.intensity=n?.56:1.08;reading.intensity=n?4.7:.86
   screen.material.color.setScalar(n?.88:1)
  }
- let last='',blinkTime=2.3,dir=0,blink=1,smile=0
+ let last='',blinkTime=2.3,dir=0,blink=1,smile=0,soft=0,tilt=0,signal=0,pet=0
+ function express(answer){
+  const now=clock()
+  if(/ありがとう|やった|いいね|うれし|すごい|よろしく|よかった|たのし|いっしょ/.test(answer))smile=now+.76
+  else if(/つかれ|やす|だいじょ|そば|ゆっくり|むりし|いたい/.test(answer))soft=now+1.46
+  if(/かな|どお|みよ|きかせて|やろっか|なあに|なに/.test(answer))tilt=now+1.2
+ }
  function paint(t,action,opening,gaze,up,heard){
   if(t>blinkTime+.176)blinkTime=t+2.7+rand()*3
   blink=t<blinkTime?1:Math.min(1,Math.abs(t-blinkTime-.088)/.08)
   const talk=action==='talk',busy=action==='think',live=action==='listen'
-  const step=Math.floor(t*3)%3,joy=smile>t
-  const key=[action,Math.round(blink*15),Math.round(opening*16),gaze,up,joy,heard,busy||live?step:0].join()
+  const step=Math.floor(t*3)%3,joy=smile>t,calm=soft>t
+  const key=[action,Math.round(blink*15),Math.round(opening*16),gaze,up,joy,calm,live?Math.floor(signal*6):0,heard,busy||live?step:0].join()
   if(key===last)return;last=key
   let c=ctx
   c.clearRect(0,0,768,768)
@@ -275,8 +361,9 @@ export function room(canvas,tap){
   for(let s of [-1,1]){
     let x=384+s*132+gaze,y=cy+up
     if(joy)curve(x,y+8,28,-56,ink,14)
+    else if(calm)curve(x,y-5,23,26,ink,13)
     else oval(x,y,25,Math.max(4,(live?46:41)*blink),ink)
-    oval(384+193*s,410,21,8,coral)
+    oval(384+193*s,410,joy?28:21,joy?11:8,coral)
   }
   if(talk&&opening>.06){
     oval(384,455,32,11+opening*39,ink)
@@ -287,7 +374,11 @@ export function room(canvas,tap){
   if(busy||live){
     c.fillStyle='#b1f9e6';c.textAlign='center';c.font='bold 26px sans-serif'
     c.fillText(live?'聞いてるよ':(heard||'考え中'),384,212,580)
-    for(let i=0;i<3;i++)oval(351+i*33,550,7,i===step?10:6,i===step?'#94f7df':'#476979')
+    if(live)for(let i=-7;i<=7;i++){
+     const h=4+signal*(28-2*Math.abs(i))*(.68+.32*Math.cos(i*4+t*19))
+     fillRect(379+i*19,551-h,10,h*2,5,'#8af8d3')
+    }
+    else for(let i=0;i<3;i++)oval(351+i*33,550,7,i===step?10:6,i===step?'#94f7df':'#476979')
   }
   c.strokeStyle='#665554';c.lineWidth=5;c.beginPath();c.arc(384,703,21,0,2*pi);c.stroke()
   g=c.createLinearGradient(56,142,620,386)
@@ -301,7 +392,13 @@ export function room(canvas,tap){
   const b=canvas.getBoundingClientRect()
   point.set((e.clientX-b.left)/b.width*2-1,1-(e.clientY-b.top)/b.height*2)
   ray.setFromCamera(point,cam)
-  inside=ray.intersectObject(base,true).length>0
+  const hit=ray.intersectObjects([base,lamp,notebook,books],true).find(h=>!h.object.material.transparent)
+  inside=null
+  for(let o=hit?.object;o;o=o.parent){
+   if(o===base)inside=tap
+   if(o===lamp)inside=lightSwitch
+   if(o===notebook||o===books)inside=openBook
+  }
   canvas.style.cursor=drag?'grabbing':inside?'pointer':'grab'
  }
  let pointers=new Map(),pinch=0
@@ -309,7 +406,7 @@ export function room(canvas,tap){
  canvas.onpointerdown=e=>{
   cursor(e);canvas.setPointerCapture(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
   if(pointers.size===2){pinch=dist();drag=null;return}
-  drag={x:e.clientX,y:e.clientY,yaw:targetYaw,pitch:targetPitch,inside}
+  drag={stamp:clock(),x:e.clientX,y:e.clientY,yaw:targetYaw,pitch:targetPitch,inside}
  }
  canvas.onpointermove=e=>{
   if(pointers.has(e.pointerId))pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
@@ -322,7 +419,11 @@ export function room(canvas,tap){
  }
  canvas.onpointerup=e=>{
   pointers.delete(e.pointerId)
-  if(drag?.inside&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<9){smile=clock()+.6;tap()}
+  if(drag?.inside&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<9){
+   if(drag.inside===tap&&clock()-drag.stamp>.62&&state==='idle'){smile=pet=clock()+1.18;drag=null;return}
+   if(drag.inside===tap)smile=clock()+.46
+   drag.inside()
+  }
   drag=null
  }
  canvas.onpointercancel=e=>{pointers.delete(e.pointerId);drag=null}
@@ -334,13 +435,13 @@ export function room(canvas,tap){
   r.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix()
   // Keep the cup and lamp in the portrait composition without shrinking the robot.
   const narrow=clamp((1.2-w/h)/.68,0,1)
-  plant.position.x=2.35-.89*narrow
+  plant.position.x=2.58-1.12*narrow
   plant.position.y=0
   lamp.position.x=-2.34+.62*narrow;lamp.position.y=0
   lamp.scale.setScalar(1+.089*narrow)
   mug.position.x=1.79-.65*narrow;mug.position.z=.405+.33*narrow
   books.position.x=-1.79+.32*narrow
-  notebook.position.x=-1.92+.59*narrow;notebook.position.z=1.1+.31*narrow
+  notebook.position.x=-1.76+.43*narrow;notebook.position.z=1.1+.31*narrow
   wall.scale.setScalar(Math.max(1,cam.aspect*.61))
   r.shadowMap.needsUpdate=true
  }
@@ -348,7 +449,8 @@ export function room(canvas,tap){
  const clock=()=>performance.now()/1000
  let prev=0,state='',changed=0,openness=0,filled=0
  const reduced=matchMedia('(prefers-reduced-motion: reduce)')
- function frame(t,action,volume,heard){
+ function frame(t,action,volume,heard,level=0){
+  signal=level
   let delta=Math.min(.12,t-prev);prev=t
   if(state!==action){state=action;changed=t}
   const elapsed=t-changed,live=action==='listen',thinking=action==='think',speaking=action==='talk'
@@ -361,10 +463,13 @@ export function room(canvas,tap){
   // Keep the wall beyond the desk throughout the viewing arc.
   wall.rotation.y=yaw*.83
   wall.position.set(-Math.sin(yaw*.83)*5.6,2.08,-Math.cos(yaw*.83)*5.6)
-  const nod=speaking&&elapsed<.71?Math.sin(elapsed*pi/.71)*.115:0
+  const nod=(speaking&&elapsed<.71?Math.sin(elapsed*pi/.71)*.115:0)+(live&&elapsed<.43?.084*Math.sin(elapsed*pi/.43):0)
+  const petAngle=pet>t?.175*Math.sin((pet-t)*13)*Math.min(1,(pet-t)*2):0
   if(t>filled){dir=rand()-.5;filled=t+1.8+rand()*2.7}
   let y=live||speaking?clamp(yaw-.12,-.5,.5):thinking?.14:idle*(dir*.151+.038*Math.sin(t*1.21))
-  let p=live?-.185:thinking?-.22:-.132+idle*(.017*Math.sin(t*1.58)+nod)
+  y+=idle*(petAngle+(t<tilt?.148:0))
+  let p=(live?-.204:thinking?-.26:-.132)+idle*(.012*Math.sin(t*1.58)+nod+(pet>t?-.11:0)+(speaking?openness*.043:0))
+  for(let j=0;j<fronds.length;j++)fronds[j].rotation.z=idle*.022*Math.cos(.78*t+j*.82)
   swivel.rotation.y+=(y-swivel.rotation.y)*f*.63;neck.rotation.x+=(p-neck.rotation.x)*f*.65
   if(elapsed<.72&&!slow)r.shadowMap.needsUpdate=true
   ring.visible=live;led.color.set(live?0x55ffbf:0xd9dcd5);glow.intensity=live?.23:0
@@ -379,5 +484,5 @@ export function room(canvas,tap){
   motes.position.set(.08*Math.sin(t*.2),.075*Math.sin(t*.44),0)
   r.render(scene,cam)
  }
- return {frame,reset,lighting,smile:()=>{smile=clock()+.7}}
+ return {frame,reset,lighting,express,smile:()=>{smile=clock()+.7}}
 }

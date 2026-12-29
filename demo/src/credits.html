@@ -6,15 +6,18 @@
 <style>body{max-width:42rem;margin:5vh auto;padding:0 1.5rem 2rem;color:#233834;background:#fffbf1;font:16px/1.8 system-ui,sans-serif}h1{font-size:1.6rem}h2{font-size:1.15rem;margin:1.6rem 0 .3rem}p{margin:.4rem 0}a{color:#00665c;text-underline-offset:4px}</style>
 <a href="./">← 部屋に戻る</a>
 <h1>スタックチャンの部屋</h1>
-<p><a href="https://github.com/ochisamu/stackchan-offline-talk">StackChan Offline Talk</a> のブラウザ版。公開ファーム v0.9.0 の日本語モデルをそのまま使い、推論処理を WebAssembly に移植しました。3Dの部屋と本体は実機を参考に制作しました。</p>
+<p><a href="https://github.com/ochisamu/stackchan-offline-talk">StackChan Offline Talk</a> のブラウザ版。試作113の呼びかけ、認識、対話、音声合成を WebAssembly に移植しました。<a href="licenses/CHANGES-113.md">モデルの変更点</a>をまとめています。3Dの部屋と本体は実機を参考に制作しました。</p>
 <h2>音声認識と対話</h2>
 <p><a href="https://github.com/simulacra-inc/chibi-asr">chibi-asr</a> · simulacra-inc<br>
 <a href="https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X">Chibi-ASR for M5CoreP4X</a> · nnn112358<br>
 <a href="licenses/libfvad-LICENSE.txt">libfvad / WebRTC VAD</a> · <a href="licenses/libfvad-PATENTS.txt">PATENTS</a><br>
 <a href="licenses/chibi-asr-NOTICE.md">認識モデルの出典</a> · <a href="licenses/dialogue-data-NOTICE.md">対話データの出典</a></p>
+<p>StackChan 日本語対話モデル v5 派生版（ikai） · <a href="licenses/CC-BY-SA-4.0.txt">CC BY-SA 4.0</a><br>山下紗苗ほかの RealPersonaChat を使い、読みへの変換、語彙学習、追加学習と量子化を行いました。<a href="licenses/SLM-LICENSE.md">出典とライセンス</a></p>
 <h2>読みと音声合成</h2>
-<p>話者は mio です。実機紹介動画で使用した別の声の学習データは<a href="https://amitaro.net/">あみたろの声素材工房</a>です。<br>
+<p>公開版の mio を純 kome-30k に再蒸留しました。実機紹介動画で使用した別の声の学習データは<a href="https://amitaro.net/">あみたろの声素材工房</a>です。<br>
 <a href="https://huggingface.co/sizumita/lexibit-yomi">LexiBit-Yomi</a> · sizumita<br>
+<a href="https://github.com/satoru-net/kome-tts">kome-tts</a> · satoru-net · <a href="licenses/kome-NOTICE.txt">NOTICE</a><br>
+<a href="https://github.com/kyoro/kome-tts-esp32">kome-tts-esp32</a> · <a href="https://github.com/kyoro/awa-tts-esp32">awa-tts-esp32</a> · kyoro（移植の参考）<br>
 <a href="https://github.com/shunmoridev/mame-tts">mame-tts</a> · shunmoridev<br>
 <a href="https://github.com/simulacra-inc/chibi-tts">chibi-tts</a> · <a href="https://github.com/simulacra-inc/chibi-runtime">chibi-runtime</a> · simulacra-inc<br>
 <a href="https://github.com/Corvelis/chibi-tts-esp32">chibi-tts-esp32</a> · あいろぐさん（ailog）<br>

@@ -1,35 +1,49 @@
 # スタックチャンの部屋
 
-[体験版を開く](https://ochisamu.github.io/stackchan-offline-talk/demo/)
+[部屋を開く](https://ochisamu.github.io/stackchan-offline-talk/demo/?v=113) · [クレジット](../credits.html) · [モデルの出典と変更点](../licenses/CHANGES-113.md)
 
-頭をタップするか、マイクボタンから話しかけてください。耳のボタンは「スタックちゃん」の呼びかけ待ちです。マイクを許可しなくてもキーボードからかなで会話できます。ドラッグで視点移動、ピンチまたはホイールで拡大、月のボタンで夜になります。
+頭をタップして話しかけてください。耳のボタンを押すと「スタックちゃん」で呼びかけ待ちができます。マイクなしでも、キーボードから「めんせつがふあん」「うんおねがい」と続けて入力すると、前の会話がどうつながるか試せます。机のノートから記憶を消せます。
 
-## 処理と実機との差
+## 試作113から移植したもの
 
-- 公開ファーム v0.9.0 のモデルを利用。音声入力を 16 kHz、20 ms にそろえ、WebRTC VAD と端末側の改良版の終端検出器で区切ります。12層の chibi-asr、対話モデル、LexiBit-Yomi、mame / chibi ハイブリッドの mio 合成を単一の Web Worker 内で実行します。Web Speech API、録音済み返答、外部推論サーバーは使いません。
-- 呼びかけは ASR のかな出力でチェック。実験中の専用ウェイクモデルは含みません。権限の許可後、通常の会話では発話の処理後にマイクを解放し、呼びかけ待ちではボタン解除または非表示まで維持します。
-- 実機に近いテンポは、短文での端末計測を参考にした演出です。マイク発話の長さは認識後の文字数から概算しています。ブラウザ最速では追加の待機はありません。音声は24 kHzで全文合成してから再生します。WebAssembly SIMD、WebGL 2、マイクには HTTPS か localhost が必要です。
-- 音量と口の開きは再生中の波形に同期。顔の寸法やまばたきのタイミングは実機版を参考にしました。本体と部屋は Three.js の形状と手続き的テクスチャで描画します。
+| 処理 | ブラウザで使用するもの |
+| --- | --- |
+| 呼びかけと発話区間 | 16 kHz、20 ms ごとの入力。専用の検出モデルと話速を変えた再判定、ASR の途中層と最終結果を使う確認、WebRTC VAD と末尾判定 |
+| 音声認識 | chibi-asr 12層、3 bit、かな CTC。発話末の候補を先に認識し、続きがあれば更新 |
+| 返事 | 実機の日本語対話モデル v5 派生版、追加の話題判定・対話用重み、短期記憶。話題を引き継ぐ目安は約1分 |
+| 音声 | LexiBit-Yomi、純 kome-30k に再蒸留した mio、24 kHz の波形を順次再生。口の動きは再生中の音量に同期 |
 
-## ビルド
+6個のモデルファイルは合計約14.8 MB。Wasm SIMD 対応のブラウザで動きます。音声、テキスト、ノートの内容を外部へ送信せず、保存用ストレージにも書き込みません。ノートは直近20件の表示用です。モデルに全履歴が渡るわけではありません。通常は認識結果が確定したとき、呼びかけ待ちは解除時、どちらもページを隠したときにマイクを解放します。
 
-1. [アプリ本体](https://github.com/ochisamu/stackchan-offline-talk/tree/bb71e304aaf14ae8cb0a3e30790ba10c8556437c) のルートに、このディレクトリを browser として置きます。Node.js 22、Emscripten 7.0.5、libfvad v1.0 を使用。libfvad は stackchan/CMakeLists.txt と同じ版です。
-2. v0.9.0 のファーム ZIP を展開。以下の RELEASE は SHA256SUMS と model.bin があるディレクトリです。公開用に生成した領域のみを読み込みます。認識モデルは4領域を元の順番で連結し、読み領域のファイル名をPC用ローダーに合わせます。
-3. emsdk_env.sh を読み込んだシェルで以下を実行します。出力先を既存の Pages の demo にすれば上位の動画ページに戻れます。
+ESP32-S3 の2コア上の処理を Web Worker 上に移しています。ブラウザではマイクの前処理、呼びかけ判定のスケジューリング、対話の逐次デコード、浮動小数点演算などが異なります。声は公開用の mio です。「実機に近いテンポ」は発話の長さを認識後の文字数から概算して間を加えます。「ブラウザ最速」ではこの待ちを入れません。設定内の測定値は現在の端末のもので、RTF は波形の合成時間を出力音声の長さで割った値です。
 
-```sh
-cd browser
+## 動かす
+
+gh-pages ブランチにビルド成果物とモデルを同梱しています。リポジトリのルートで次を実行し、http://127.0.0.1:8000/demo/ を開きます。マイクには localhost、ループバックまたは HTTPS が必要です。
+
+~~~sh
+bash demo/src/package-models.sh
+python3 -m http.server --bind 127.0.0.1
+~~~
+
+## 再ビルド
+
+Node.js 22、Emscripten 7.0.5、[libfvad v1.0](https://github.com/dpirch/libfvad/tree/v1.0) の展開済みソースを使います。Emscripten の環境を有効にして実行します。初回は zlib ポートと npm 依存関係の取得にネットワークが必要です。モデルは demo/r113 の配布ファイルをそのまま使います。package-models.sh は配布時のチェックサムを検証するスクリプトです。
+
+~~~sh
+cd demo/src
 npm ci
 export FVAD=/absolute/path/to/libfvad-1.0
-export RELEASE=/absolute/path/to/v0.9.0
-export OUT=/absolute/path/to/pages/demo
-mkdir -p "$OUT"
-bash package-models.sh "$RELEASE" "$OUT"
-bash build.sh "$OUT"
-bash bundle "$OUT"
-python3 -m http.server --bind 127.0.0.1 --directory "$OUT"
-```
+bash build.sh ../r113
+bash bundle ..
+~~~
 
-モデルと関連する表記は公開版 ZIP の LICENSE、NOTICE、licenses を参照。ブラウザ版の追加コードは Apache-2.0。Three.js と zlib の表示も同梱しています。
+上記のサーバーを起動したまま demo/src で次を実行すると、Chrome の仮想マイクを使って、マイク拒否時の文字入力、停止、呼びかけ待ち、音声出力、外部へのリクエストがないことを確認できます。
 
-ブラウザでの回帰試験は上記サーバーを起動した状態で、別のシェルから browser で `CHROME=/usr/bin/google-chrome node smoke.cjs` を実行してください。テスト用の仮想マイクを使います。
+~~~sh
+ROOM_URL=http://127.0.0.1:8000/demo/ CHROME=/usr/bin/google-chrome node smoke.cjs
+~~~
+
+ブラウザ用の追加コードは [Apache-2.0](../licenses/LICENSE)。対話モデルの権利と帰属は [SLM-LICENSE.md](../licenses/SLM-LICENSE.md)、各要素は [NOTICE](../licenses/NOTICE) と付属文書を参照してください。
+
+旧版を開いたままの端末用に demo 直下の旧スクリプトと models も残しています。現在のエントリーポイントが推論用に読み込むのは r113 のみです。

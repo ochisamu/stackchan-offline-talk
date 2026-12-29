@@ -2,6 +2,8 @@
 import {room} from './room'
 const $=s=>document.querySelector(s)
 const icons={
+ history:'M5 4h13q2 0 2 2v14H6a3 3 0 0 1-3-3V6a2 2 0 0 1 2-2ZM7 4v16m4-11h5m-5 4h3',
+ closeLog:'M6 6l12 12M18 6 6 18',
  lights:'M21 14a9 9 0 0 1-11-11 9.4 9.4 0 1 0 11 11Z',
  sun:'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5',
  home:'M3 4v6h6M3.5 10a8.6 8.6 0 1 1 1.7 8',
@@ -12,13 +14,59 @@ const icons={
  back:'M15 5 8 12l7 7',send:'M12 20V4M5 11l7-7 7 7',stop:'M6 6h12v12H6Z',close:'M6 6l12 12M18 6 6 18'
 }
 const icon=id=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="'+(id==='stop'?'currentColor':'none')+'" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[id]+'"/></svg>'
-for(let b of document.querySelectorAll('button[id]'))b.innerHTML=icon(b.id)
+for(let b of document.querySelectorAll('button[id]'))if(icons[b.id])b.innerHTML=icon(b.id)
 let view,night=false,ready=false,session=0,action='idle',hands=false,ac,stream,mic,source,playing,gain,worklet,analyser,clearing,spoken='',last=0
 const talk=$('#talk'),hint=$('#hint'),form=$('form'),field=$('form input'),ear=$('#hands')
 const worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'})
 const delay=n=>new Promise(ok=>setTimeout(ok,n))
 const mono=new Float32Array(512)
-let audioDenied=false
+let audioDenied=false,level=0,current=null,renderTimer=0
+const notebook=$('#notebook')
+const exchanges=[]
+const examples=['めんせつがふあん','あめがふってる','ねこがすき','なんかはなして','きょうはつかれた']
+function suggest(){
+ let choices=examples
+ const turn=exchanges.at(-1)
+ if(turn&&Date.now()-turn.time<59000){
+  let quick=['ほかには','どうして','うん','ありがとう']
+  if(/めんせつ/.test(turn.a))quick=['うんおねがい','いやだ']
+  else if(/ねこ|いぬ/.test(turn.q))quick=['ぼくのすきなどうぶつは','きみはどう']
+  else if(/あめ/.test(turn.q))quick=['おすすめは','ありがとう']
+  else if(/まくら/.test(turn.a))quick=['まるかな','ほかには']
+  choices=quick.concat(examples)
+ }
+ $('#choices').replaceChildren(...choices.map(q=>{
+  const b=document.createElement('button')
+  b.type='button';b.textContent=q
+  b.onclick=()=>{field.value=q;form.requestSubmit()}
+  return b
+ }))
+}
+function remember(q,a){
+ exchanges.push({q,a,time:Date.now()})
+ if(exchanges.length>20)exchanges.shift()
+}
+function logbook(){
+ cancel()
+ hideTyping()
+ const list=$('#transcript')
+ list.replaceChildren()
+ for(let turn of exchanges){
+  for(let [who,msg] of [['あなた',turn.q],['スタックチャン',turn.a]]){
+   const entry=document.createElement('div'),tag=document.createElement('small')
+   tag.textContent=who;entry.append(tag,document.createTextNode(msg));list.append(entry)
+  }
+ }
+ if(!exchanges.length)list.textContent='まだお話ししていません。'
+ $('#erase').disabled=!ready
+ notebook.showModal()
+ list.scrollTop=list.scrollHeight
+}
+$('#history').onclick=logbook
+$('#closeLog').onclick=()=>notebook.close()
+$('#erase').onclick=()=>{exchanges.length=0;field.value='';$('#choices').replaceChildren();send('forget');bubble();notebook.close();$('#stats').textContent='履歴と会話の記憶を消しました'}
+$('#try').onclick=()=>{notebook.close();typing()}
+
 function draw(now){
  if(view&&document.visibilityState==='visible'&&now-last>=1000/34){
   let rms=0
@@ -26,7 +74,9 @@ function draw(now){
    analyser.getFloatTimeDomainData(mono)
    for(const v of mono)rms+=v*v
   }
-  view.frame(now/1000,action,Math.min(1,Math.sqrt(rms/512)*10),spoken)
+  level*=.89
+  view.frame(now/1000,action,Math.min(1,Math.sqrt(rms/512)*10),spoken,level)
+  if(action==='listen')talk.style.setProperty('--level',Math.min(1,level).toFixed(2))
   last=now
  }
  requestAnimationFrame(draw)
@@ -61,7 +111,7 @@ function release(){
 }
 function cancel(){
  session++;clearTimeout(clearing);hands=false;release()
- if(playing){playing.onended=null;playing.stop();playing=null}
+ hush()
  send('stop');spoken='';bubble();state('idle')
 }
 function settle(msg=''){
@@ -71,13 +121,20 @@ function settle(msg=''){
  clearing=setTimeout(()=>{bubble();hint.textContent=hands?'「スタックちゃん」と呼んでみて':''},5400)
 }
 function typing(msg){
- cancel();form.hidden=false;$('.actions').hidden=true
- hint.textContent=msg||'例　おはよう　／　きょうはつかれた'
- field.focus()
+ cancel();suggest();form.hidden=false;$('.actions').hidden=true
+ hint.textContent=msg||''
+ field.focus({preventScroll:true});$('#choices').scrollLeft=0;keepAboveKeyboard()
 }
-function hideTyping(){form.hidden=true;$('.actions').hidden=false;field.blur();hint.textContent=''}
+function keepAboveKeyboard(){
+ const visible=window.visualViewport
+ const gap=visible&&!form.hidden?Math.max(0,innerHeight-visible.height-visible.offsetTop):0
+ $('main').style.setProperty('--keyboard',gap+'px')
+}
+window.visualViewport?.addEventListener('resize',keepAboveKeyboard)
+window.visualViewport?.addEventListener('scroll',keepAboveKeyboard)
+function hideTyping(){form.hidden=true;keepAboveKeyboard();$('.actions').hidden=false;field.blur();hint.textContent=''}
 async function listen(wake=false){
- if(!ready||$('dialog').open)return
+ if(!ready||$('dialog[open]'))return
  hideTyping();cancel()
  const run=session
  state('request','マイクを準備しています')
@@ -87,13 +144,14 @@ async function listen(wake=false){
   const capture=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}})
   if(run!==session){capture.getTracks().forEach(t=>t.stop());return}
   stream=capture
-  if(!worklet)worklet=ac.audioWorklet.addModule('./mic.js')
+  if(!worklet)worklet=ac.audioWorklet.addModule(new URL('./mic.js',import.meta.url))
   await worklet
   if(run!==session)return
   await ac.resume()
   if(run!==session)return
   mic=new AudioWorkletNode(ac,'stack-mic',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1]})
   mic.port.onmessage=({data})=>{
+    if(action==='listen'){let sum=0;for(let x of data)sum+=x*x;level=Math.max(level*.76,Math.min(1,Math.sqrt(sum/data.length)*10))}
     if(run===session&&(action==='listen'||action==='wake'))worker.postMessage({cmd:'frame',id:session,pcm:data},[data.buffer])
   }
   source=ac.createMediaStreamSource(stream)
@@ -107,7 +165,7 @@ async function listen(wake=false){
  }
 }
 function tap(){
- if(!ready)return
+ if(!ready||$('dialog[open]'))return
  if(action==='wake'){clearTimeout(clearing);bubble();state('listen','どうぞ、話してね');send('listen');return}
  if(action==='idle')listen()
  else cancel()
@@ -119,7 +177,7 @@ $('#back').onclick=()=>{hideTyping();cancel()}
 form.onsubmit=e=>{
  e.preventDefault()
  if(!ready)return
- const q=field.value.normalize('NFKC').replace(/[、。！!？?….,\s]+/gu,'')
+ const q=field.value.normalize('NFKC').replace(/[ァ-ヶ]/g,x=>String.fromCharCode(x.charCodeAt(0)-96)).replace(/[、。！!？?….,\s]+/gu,'')
  if(!/^[ぁ-ゖァ-ヶー]{1,80}$/u.test(q)){hint.textContent='ひらがな・カタカナで入力してね';return}
  try{audio()}catch{audioDenied=true}
  field.value='';hideTyping();cancel();state('think');send('text',q)
@@ -131,7 +189,7 @@ function failed(){
 }
 worker.onerror=failed
 worker.onmessage=async({data:d})=>{
- if(d.type==='progress'){hint.textContent='声の準備中　'+(d.n/1000000).toFixed(1)+' / 12.9 MB';return}
+ if(d.type==='progress'){hint.textContent='声の準備中　'+(d.n/1000000).toFixed(1)+' / 14.8 MB';return}
  if(d.type==='fatal'){console.warn(d.message);failed();return}
  if(d.type==='ready'){
   ready=true;state('idle',view?'頭をタップで会話　耳のボタンで呼びかけ待ち':'文字か声で話しかけてね')
@@ -145,32 +203,61 @@ worker.onmessage=async({data:d})=>{
  case 'wake':clearTimeout(clearing);bubble();state('listen','どうぞ、話してね');break
  case 'timeout':settle('もう一度、話しかけてね');break
  case 'invalid':case 'error':
-  if(d.answer)bubble(spoken,d.answer)
+  hush();if(d.answer)bubble(spoken,d.answer)
   settle(d.answer?'声を出せませんでした':'もう少し短く話してみてね');break
  case 'heard':
   clearTimeout(clearing)
   if(!hands)release()
   spoken=d.q;bubble(d.q);state('think');break
- case 'voice':{
-  $('#stats').textContent=(d.asr===null?'文字入力':'認識 '+d.asr+' ms')+'　対話 '+d.lm+' ms　合成 '+d.tts+' ms　RTF '+(d.tts/d.ms).toFixed(3)
-  // Simulated device pacing, anchored to the end of VAD, not raw microphone time.
-  if(d.mode==='device')await delay(Math.max(0,(d.asr===null?0:Math.min(4100,370+180*d.q.length))+430-d.tts-d.lm))
-  if(d.id!==session||document.hidden)return
-  bubble(d.q,d.answer)
-  if(audioDenied||!ac||ac.state!=='running'){settle('音声を再生できませんでした');return}
-  const data=new Int16Array(d.buffer),buffer=ac.createBuffer(1,data.length,24000)
-  const f=buffer.getChannelData(0);for(let i=0;i<data.length;i++)f[i]=data[i]/32768
-  const s=ac.createBufferSource();s.buffer=buffer;s.connect(analyser);playing=s
-  state('talk')
+ case 'stats':{
+  const desc=d.asr===null?'文字入力':'認識 '+d.asr+' ms'
+  $('#stats').textContent=(d.route?d.route+'　':'')+desc+'　対話 '+d.lm+' ms　合成 '+d.tts+' ms　最初の音声 '+d.first+' ms　RTF '+(d.tts/d.ms).toFixed(3)
+  break
+ }
+ case 'pcm':queue(d);break
+ }
+}
+function hush(){
+ clearTimeout(renderTimer);level=0
+ if(current)for(const node of current.nodes){node.onended=null;node.stop();node.disconnect()}
+ playing=current=null
+}
+function queue(d){
+ if(d.at===0){
+  const pause=d.mode==='device'?Math.max(0,(d.asr===null?0:Math.min(3700,260+155*d.q.length))+420-d.first-d.lm-(d.asr||0)):0
+  current={id:d.id,nodes:new Set(),begun:false,segments:[],cursor:0,q:d.q,a:d.answer}
+  if(pause>0)renderTimer=setTimeout(()=>startVoice(d.id),pause)
+  else current.begun=true
+ }
+ if(!current||current.id!==d.id)return
+ current.segments.push(d)
+ if(current.begun)startVoice(d.id)
+}
+function startVoice(id){
+ const c=current
+ if(!c||id!==session||document.hidden)return
+ if(!c.cursor){
+  bubble(c.q,c.a);remember(c.q,c.a)
+  if(audioDenied||!ac||ac.state!=='running'){hush();settle('音声を再生できませんでした');return}
+  state('talk');view?.express?.(c.a)
+  c.cursor=ac.currentTime+.052
+ }
+ c.begun=true
+ for(const part of c.segments){
+  const data=new Int16Array(part.buffer),buf=ac.createBuffer(1,data.length,24000)
+  const f=buf.getChannelData(0);for(let i=0;i<data.length;i++)f[i]=data[i]/32768
+  const s=ac.createBufferSource();s.buffer=buf;s.connect(analyser);playing=s;c.nodes.add(s)
   s.onended=async()=>{
-    if(d.id!==session)return
-    playing=null;s.disconnect()
-    await delay(280)
-    if(d.id===session)settle()
+   s.disconnect();c.nodes.delete(s)
+   if(id!==session||part.at+data.length<part.total)return
+   playing=null
+   await delay(280)
+   if(id===session&&c===current){current=null;settle()}
   }
-  s.start();break
+  c.cursor=Math.max(c.cursor,ac.currentTime)
+  s.start(c.cursor);c.cursor+=data.length/24000
  }
- }
+ c.segments.length=0
 }
 $('#lights').onclick=()=>{
  night=!night;view?.lighting(night)
@@ -182,8 +269,12 @@ $('#home').onclick=()=>view?.reset()
 $('#prefs').onclick=()=>{if(hands||stream||action==='request')cancel();$('dialog').showModal()}
 $('#close').onclick=()=>$('dialog').close()
 $('#volume').oninput=e=>{if(gain)gain.gain.value=e.target.value/100;$('output').value=e.target.value+'%'}
-document.onkeydown=e=>{if(e.key==='Escape'&&!$('dialog').open){hideTyping();cancel()}}
+document.onkeydown=e=>{if(e.key==='Escape'&&!$('dialog[open]')){hideTyping();cancel()}}
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&(stream||action==='request'||playing||action==='think'))cancel()})
 window.addEventListener('pagehide',cancel)
-try{view=room($('#space'),tap);requestAnimationFrame(draw)}
+for(let el of document.querySelectorAll('dialog'))el.addEventListener('click',e=>{
+ const b=el.getBoundingClientRect()
+ if(e.target===el&&(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom))el.close()
+})
+try{view=room($('#space'),tap,()=>$('#lights').click(),logbook);requestAnimationFrame(draw)}
 catch(e){console.error(e);$('#home').hidden=$('#lights').hidden=true;$('#space').hidden=true;$('.logo h1').textContent+=' · 音声のみ'}

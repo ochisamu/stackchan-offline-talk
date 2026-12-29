@@ -2,7 +2,7 @@
 
 The lab code license does not replace external data/model terms.
 No downloaded corpus, teacher weights, participant metadata,
-or generated dialogue corpus is committed. The release ZIP includes the packed StackChan student model under CC BY-SA 4.0. See [model license and attribution](../stackchan/training/SLM-LICENSE.md).
+or generated dialogue corpus is committed. The release ZIP includes the packed StackChan student model under CC BY-SA 4.0. See [model license and attribution](SLM-LICENSE.md).
 
 ## LLM-jp OASST1 Japanese
 
