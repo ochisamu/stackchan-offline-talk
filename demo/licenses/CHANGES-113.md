@@ -1,6 +1,6 @@
 # スタックチャンの部屋で使うモデルと変更点
 
-[StackChan Offline Talk](https://github.com/ochisamu/stackchan-offline-talk) の開発中の実機版（試作113）から、ブラウザ向けに ikai が移植しました。以下はこのページの構成です。関連資料には実機版や以前の構成に関する表記も残しています。
+[StackChan Offline Talk](https://github.com/ochisamu/stackchan-offline-talk) の[実機版 v0.10.0](https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.10.0) で使うモデルを、ブラウザ向けに ikai が移植しました。以下はこのページの構成です。関連資料には実機版や以前の構成に関する表記も残しています。
 
 - StackChan 日本語対話モデル v5 の派生版（ikai）。山下紗苗ほかの RealPersonaChat を読みへ変換し、語彙学習、StackChan 向けの追加学習、量子化を行いました。実機の話題別の追加重みと短期記憶処理を導入。model.bin と dialogue.bin について、自ら許諾できる権利を [CC BY-SA 4.0](CC-BY-SA-4.0.txt) で提供します。[学習元と変更の詳細](SLM-LICENSE.md)・[関連データ](dialogue-data-NOTICE.md)
 - [chibi-asr](chibi-asr-NOTICE.md) は12層の3 bit 版を使用。ブラウザ向けに FFT と途中判定を接続し、専用の呼びかけモデルと併用します。wake.bin は判定に使う重みのみです。
