@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 export const ASR={
+ ralomi:{name:'Ralomi',note:'990k · W16A16',bytes:4334768},
  '12':{name:'12層',note:'Q3 · フル',bytes:8287216,depth:12},
  '49':{name:'4＋9層',note:'Q4 · 再判定',bytes:8372992,depth:4},
  '9':{name:'9層',note:'Q4 · 蒸留',bytes:8033392,depth:9},

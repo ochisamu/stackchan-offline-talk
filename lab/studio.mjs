@@ -6,7 +6,7 @@ import {icon,glyph} from './marks.mjs'
 const $=name=>document.getElementById(name)
 const nodes=(q,r=document)=>[...r.querySelectorAll(q)]
 for(const i of nodes('[data-i]'))i.innerHTML=icon(i.dataset.i)
-const profiles=['12','9','6','4','49','46']
+const profiles=['12','ralomi','9','6','4','49','46']
 const selected=new Map(groups.map(([k,,,,v])=>[k,v[0][0]]))
 let current=lookup(new URLSearchParams(location.search).get('voice'))||voices[0]
 selected.set(current.icon,current.id)
@@ -18,6 +18,35 @@ const unitTime=x=>(x<10?x.toFixed(2):x.toFixed(1))+' ms'
 const error=message=>{$('error').hidden=!message;$('error').textContent=message||''}
 const isCancel=e=>e.name==='AbortError'
 const cancelError=()=>new DOMException('中止','AbortError')
+// Only the v4 voice has these output conditions. Keep this acknowledgement
+// in memory and guard every route, including direct links and measurements.
+let understood=false,afterTerms
+function showTerms(action,bench=false){
+ $('sanoBack').textContent=bench?'ほかの16種だけ測る':'閉じる'
+ const dialog=$('sanoTerms')
+ afterTerms=action
+ dialog.showModal()
+ dialog.scrollTop=0
+}
+function closeTerms(){$('sanoTerms').close();afterTerms=null}
+$('sanoBack').onclick=()=>{
+ closeTerms()
+ if($('sheet').open)measure(voices.filter(v=>v.id!=='sano'))
+}
+$('sanoTerms').oncancel=()=>{afterTerms=null}
+$('sanoGo').onclick=()=>{
+ const next=afterTerms
+ understood=true;afterTerms=null
+ $('sanoTerms').close()
+ next?.()
+}
+const separateVoice=()=>asr?!!input?.sano:current.id==='sano'
+const bars=Array.from({length:25},(_,i)=>{
+ const bar=document.createElement('i')
+ bar.style.setProperty('--size',(.11+.89*Math.sin((i+1)*Math.PI/26)**2)*(.43+.57*Math.cos(i*1.24)**2))
+ $('soundBars').append(bar)
+ return bar
+})
 function audio(){
  context??=new AudioContext()
  if(context.state==='suspended'||context.state==='interrupted')context.resume().catch(()=>{})
@@ -54,7 +83,7 @@ function compact(){
  $('mini').hidden=!show
  $('smallNext').hidden=asr
  $('smallPlay').disabled=$('play').disabled
- $('peek').hidden=$('room').hidden
+ $('peek').hidden=separateVoice()||$('room').hidden
 }
 window.addEventListener('scroll',compact,{passive:true})
 window.addEventListener('resize',compact)
@@ -81,7 +110,10 @@ function state(key,text){
  $('spec').textContent=asr?(input?'音声認識用 · 16 kHz':'録音またはファイルを選択'):current.speaker+'　·　'+bytes(current.bytes)+(clip?'　·　'+unitTime(clip.ms):'')
  $('play').disabled=asr&&!input&&key==='idle'
  $('timer').textContent=duration().toFixed(2)+' s'
- $('shortName').textContent=$('title').textContent
+ const separate=separateVoice()
+ $('sanoPlayer').hidden=$('sanoCredit').hidden=!separate
+ $('screen').classList.toggle('separate',separate)
+ $('shortName').textContent=separate?'つくよみちゃん':$('title').textContent
  $('shortState').textContent=text==='スタンバイ'?$('spec').textContent:text
  $('smallPlay').innerHTML=icon(key==='idle'?'play':'stop')
  compact()
@@ -124,7 +156,7 @@ function start(x,token,then){
   then?.()
  }
  source=node;node.at=c.currentTime;node.start()
- scene?.express(x.kana||'')
+ if(!separateVoice())scene?.express(x.kana||'')
  state('talk',sequence?(voices.indexOf(current)+1)+' / '+voices.length+'　再生中':'再生中')
 }
 function choose(v){
@@ -136,6 +168,11 @@ async function speak(id=current.id,chain=false){
  if(asr)return
  const text=$('line').value.trim()
  if(!text){error('読み上げる文章を入力してください。');$('line').focus();return}
+ if(id==='sano'&&!understood){
+  stop()
+  showTerms(()=>speak(id))
+  return
+ }
  if(!chain)stop()
  const token=job
  choose(lookup(id))
@@ -243,6 +280,16 @@ async function room(){
    const buf=new Float32Array(128);meter.getFloatTimeDomainData(buf)
    volume=Math.min(1,8*Math.max(...buf.map(Math.abs)))
   }
+  if(separateVoice()){
+   if(!active&&$('soundBars').dataset.resting)return
+   if(active)delete $('soundBars').dataset.resting
+   else $('soundBars').dataset.resting='true'
+   for(const [i,bar] of bars.entries()){
+    const height=.31+volume*(.55+.4*Math.sin(i*.62+ms*.015))
+    bar.style.transform='scaleY('+height+')'
+   }
+   return
+  }
   if(scene&&($('screen').getBoundingClientRect().bottom>0||!$('mini').hidden)){
    scene.frame(ms/1000,mode,volume,'',volume)
    if(!$('mini').hidden){
@@ -260,6 +307,7 @@ function tab(mic){
  stop();asr=mic
  $('tts').hidden=$('library').hidden=$('prev').hidden=$('next').hidden=mic
  $('asr').hidden=$('recognizers').hidden=!mic
+ document.querySelector('.advanced').href=mic?'compare.html?A=12-kome&B=ralomi-kome#summary':'compare.html'
  $('listenTab').setAttribute('aria-pressed',!mic)
  $('hearTab').setAttribute('aria-pressed',mic)
  choose(current)
@@ -268,6 +316,7 @@ function tab(mic){
 $('listenTab').onclick=()=>tab(false)
 $('hearTab').onclick=()=>tab(true)
 $('toAsr').onclick=async()=>{
+ if(current.id==='sano'&&!understood){stop();showTerms(()=>$('toAsr').click());return}
  const text=$('line').value.trim()
  if(!text){error('文章を入力してください。');return}
  stop()
@@ -311,10 +360,11 @@ function drawResults(){
  }
 }
 function initProfiles(){
- for(const [j,k] of profiles.entries()){
+ const symbols={'12':'stack',ralomi:'ralomi','9':'mix','6':'chibi','4':'mame','49':'kome','46':'awa'}
+ for(const k of profiles){
   const row=document.createElement('div'),a=ASR[k]
   row.className='v listenRow';row.id='a'+k
-  row.innerHTML='<button class="m">'+glyph(groups[j][0])+'<span><strong>'+a.name+'</strong><span class="meta">'+a.note+' · '+bytes(a.bytes)+'</span></span><span class="right"></span></button><div class="answer"></div>'
+  row.innerHTML='<button class="m">'+glyph(symbols[k])+'<span><strong>'+a.name+'</strong><span class="meta">'+a.note+' · '+bytes(a.bytes)+'</span></span><span class="right"></span></button><div class="answer"></div>'
   row.querySelector('button').onclick=()=>recognize([k])
   $('asrRows').append(row)
  }
@@ -338,10 +388,10 @@ $('runAsr').onclick=()=>{if(runId){stop();drawResults()}else recognize(profiles)
 $('answer').oninput=drawResults
 function accept(samples,name,truth=''){
  stop()
- input={samples,rate:16000,name,origin:!!truth}
+ input={samples,rate:16000,name,origin:!!truth,sano:!!truth&&current.id==='sano'}
  $('answer').value=truth
  results={};state('idle',idle);drawResults()
- recognize(['12'])
+ recognize(['12','ralomi'])
 }
 $('delete').onclick=()=>{
  stop();input=null;results={};$('answer').value='';state('idle',idle);drawResults()
@@ -447,13 +497,18 @@ function finish(){
 $('sheet').onclose=finish
 $('measure').onclick=async()=>{
  if(running){finish();$('msg').textContent='中止しました。';return}
+ if(!understood){showTerms(()=>measure(voices),true);return}
+ measure(voices)
+}
+async function measure(list){
+ $('progress').max=list.length
  stop()
  const token=job
  running=true;scores=[];chart()
  $('measure').textContent='中止'
  try{
-  for(const v of voices){
-   $('msg').textContent=(scores.length+1)+' / 16　'+v.name
+  for(const v of list){
+   $('msg').textContent=(scores.length+1)+' / '+list.length+'　'+v.name
    try{
     const r=await request({id:v.id,text:last,bench:true})
     if(token!==job)return
@@ -461,7 +516,7 @@ $('measure').onclick=async()=>{
    }catch(e){if(isCancel(e))return;scores.push({...v,error:e.message})}
    chart()
   }
-  $('msg').textContent=scores.filter(r=>!r.error).length+' / 16 モデルを計測しました。'
+  $('msg').textContent=scores.filter(r=>!r.error).length+' / '+list.length+' モデルを計測しました。'
  }finally{if(token===job)finish()}
 }
 $('csv').onclick=()=>{
@@ -470,7 +525,7 @@ $('csv').onclick=()=>{
  a.href=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}))
  a.download='stackchan-voices.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000)
 }
-function leave(){if(running)finish();else stop();drawResults()}
+function leave(){if($('sanoTerms').open)closeTerms();if(running)finish();else stop();drawResults()}
 window.addEventListener('pagehide',leave)
 document.addEventListener('visibilitychange',()=>{if(document.hidden)leave()})
 initVoices();initProfiles();tab(location.hash==='#mic');room()

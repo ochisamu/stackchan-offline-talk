@@ -26,6 +26,19 @@ async function reading(text){
  return clean
 }
 async function engine(id){
+ if(id==='sano'){
+  const {default:make}=await import('./voices/sanoTTS-jp/sano.mjs')
+  const [m,weights]=await Promise.all([make(),model('sanoTTS-jp/saanotts-jp-v4-int8.bin')])
+  if(weights.length!==654032)throw Error('sanoTTS-jp のモデルサイズが異なります。')
+  m.HEAPU8.set(weights,m._model())
+  if(!m._init())throw Error('sanoTTS-jp を初期化できませんでした。')
+  return text=>{
+   const n=m.ccall('run','number',['string'],[text])
+   if(n<=0)throw Error('短いかなの文で試してください。')
+   const pos=m._samples()>>2
+   return m.HEAPF32.slice(pos,pos+n)
+  }
+ }
  if(id==='mame'||id==='original'){
   const [{default:Voice},read]=await Promise.all([import('./voices/mame-tts/src/chibi-tts-looped-cnn.js'),reader()])
   const phonemes=text=>Voice.sentences(read,text,simpleEnglish)[0]
@@ -115,7 +128,7 @@ async function render({id,text,pcm,bench}){
   return {heard:value,ms,rtf,extent}
  }
  const kana=await reading(text)
- const rate=id==='zero'?16000:24000
+ const rate=id==='zero'?16000:id==='sano'?22050:24000
  let ms,raw,extent
  const run=TTS[id]?await create(id):await engine(id)
  const once=()=>{

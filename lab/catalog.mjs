@@ -8,7 +8,8 @@ export const groups=[
  ['kome','kome-tts','','mio',[['min','min',15808],['k30','30k',30368],['full','標準',58948]]],
  ['awa','awa-tts','','専用音声',[['awa','2 KB',2016],['awa754','754 B',754],['awa500','500 B',500],['awa252','252 B',252]]],
  ['tsubu','tsubu-tts','','ささやき',[['tsubu','ささやき',505]]],
- ['koyori','Koyori-TTS','','Koyori',[['nano','Nano',166953],['pico','Pico',996],['zero','Zero',28283]]]
+ ['koyori','Koyori-TTS','','Koyori',[['nano','Nano',166953],['pico','Pico',996],['zero','Zero',28283]]],
+ ['sano','sanoTTS-jp','v4','つくよみちゃん',[['sano','INT8',654032]]]
 ]
 export const voices=groups.flatMap(([icon,title,note,speaker,variants])=>variants.map(([id,variant,bytes])=>({
  icon,id,title,variant,bytes,speaker,note,name:title+(variants.length>1?' '+variant:note?' '+note:'')

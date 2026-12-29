@@ -14,6 +14,25 @@ main.terms{max-width:780px;width:90%;margin:2rem auto;line-height:1.9}section{ma
 <p>入力した文章をブラウザでかなに変換し、各エンジンで波形を作ります。音声の再生には、極端な音量差を抑えるため文ごとに一定のゲインをかけています。録音や入力文をサーバーに送信する機能はありません。</p>
 <p>サイズは音響データのバイト数です。1 KB は1,000バイトです。形式や圧縮方法、収録話者数が異なり、読みモデルやプログラムの容量は含みません。一括計測は各エンジンに同じかなを渡してから波形ができるまでの処理です。初回のモデル取得、漢字からの読み変換、再生は含みません。</p>
 </section>
+<section id="sano">
+<h2>sanoTTS-jp v4 · つくよみちゃん</h2>
+<p><a href="https://github.com/ayutaz/sanoTTS-jp/releases/tag/v1.0.0">ayutaz さんの sanoTTS-jp</a> の公開 INT8 モデル（654,032 B）を使用。かなから 22,050 Hz の音声を合成します。</p>
+<p>本ソフトウェアの音声合成には、フリー素材キャラクター「つくよみちゃん」（© Rei Yumesaki）が無料公開している<a href="https://tyc.rei-yumesaki.net/material/corpus/" target="_blank" rel="noopener">音声データ</a>を使用しています。</p>
+<p>つくよみちゃんコーパス（CV.夢前黎）を使ったこの声質の出力音声は、次の用途には使えません。</p>
+<ul>
+ <li>人を批判・攻撃すること（<a href="https://tyc.rei-yumesaki.net/about/license/" target="_blank" rel="noopener">定義</a>）。</li>
+ <li>特定の政治的立場・宗教・思想への賛同または反対を呼びかけること。</li>
+ <li>刺激の強い表現をゾーニングなしで公開すること。</li>
+ <li>他者に二次利用を許す形で公開すること。音声素材や学習したモデルとしての提供も含みます。</li>
+</ul>
+<p>改変・再配布するときは、コーパスの規約とモデルの帰属表示、用途制限を受領者に引き継いでください。重みと出力音声にはコードの MIT ライセンスは適用されません。</p>
+<p><a href="voices/sanoTTS-jp/README.md">学習素材のクレジット</a> · <a href="voices/sanoTTS-jp/LICENSE-MODEL.md">モデルの利用条件</a> · <a href="../demo/licenses/VOICE_TERMS.md">出力音声の条件</a> · <a href="voices/sanoTTS-jp/LICENSE">推論コード</a> · <a href="voices/sanoTTS-jp/LICENSE-APACHE-2.0.txt">Apache 2.0</a></p>
+</section>
+<section id="ralomi">
+<h2>音声認識 · Ralomi</h2>
+<p><a href="https://huggingface.co/ayousanz/ralomi/tree/2f9f750bea1009a6766b93a1e03318213245a2f6/esp32s3">ayousanz さんの Ralomi 990k</a>。旧実機版と同じ stream100 の重みを使い、ブラウザ向けに計算部分を移植しました。入力を最大1秒（100フレーム）ずつに分け、40 ms刻みで認識します。990k は学習ステップ数です。実機とは演算や丸めの違いで結果が変わることがあります。</p>
+<p><a href="src/ralomi/LICENSE">ライセンス</a> · <a href="src/ralomi/NOTICE">NOTICE</a> · <a href="../demo/licenses/esp-dl.txt">ESP-DL</a> · <a href="../demo/licenses/FLEURS.md">Google FLEURS</a> · <a href="src/README.md">実装と測定方法</a></p>
+</section>
 <section id="koyori">
 <h2>音声合成：Koyori-TTS（Koyori）</h2>
 <p>話者は Koyori です。Nano、Pico、Zero には <a href="voices/Koyori-TTS-Nano/LICENSE-model.md">Koyori Model License 2.0</a> と <a href="voices/Koyori-TTS-Nano/speakers/koyori/NOTICE.md">Koyori Voice Terms 1.0</a> が適用されます。</p>

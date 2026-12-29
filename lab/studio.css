@@ -176,3 +176,20 @@ td:first-child,th:first-child{text-align:left}
 .v.active .m .meta{color:#31594e}
 @media(min-width:901px) and (max-width:980px){.m{gap:6px}.glyph{width:33px;height:33px}.choose{font-size:11px;padding:0 5px}.playRow{width:30px;min-height:30px}}
 @media(max-width:520px){.v.multi{isolation:isolate}.v.multi:before{z-index:-1}}
+
+/* Dedicated display for the Tsukuyomi-chan voice, including ASR replay. */
+.separate #room,.separate .standby,.separate #lamp{visibility:hidden}
+#sanoPlayer{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding-top:18px;gap:4px;color:#453e68;background:radial-gradient(ellipse at 15% 13%,#fff4dc,transparent 55%),radial-gradient(ellipse at 85% 88%,#d4ecff,transparent 54%),linear-gradient(125deg,#f4d9eb,#e3dcff)}
+#sanoPlayer strong{font-size:clamp(17px,2.2vw,25px);letter-spacing:.05em}
+#sanoPlayer small{font-size:12px;letter-spacing:.035em}
+#soundBars{display:flex;align-items:center;justify-content:center;gap:1.7%;width:70%;height:42%;color:#7966ae}
+#soundBars i{width:2.3%;border-radius:99px;height:max(10px,calc(100% * var(--size)));transform:scaleY(.31);background:linear-gradient(#8063ba,#a17cb7)}
+#sanoTerms{font-size:14px;line-height:1.72}
+#sanoTerms p,#sanoTerms ul{margin:12px 0}
+#sanoTerms ul{padding-left:1.4em}
+#sanoTerms li+li{margin-top:4px}
+#sanoTerms a{color:var(--teal);text-decoration:underline}
+#sanoTerms h2{font-size:18px}
+#sanoGo,#sanoBack{padding:10px 14px;border-radius:14px}
+#sanoGo{background:#226759;color:white}
+@media(prefers-reduced-motion:reduce){#soundBars i{transform:scaleY(.44)!important}}

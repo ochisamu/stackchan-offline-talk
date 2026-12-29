@@ -10,7 +10,7 @@ async function main(){
    const w=new Worker('./worker.mjs',{type:'module'})
    w.onmessage=({data:d})=>{if(d.error)reject(Error(d.error));if(d.results)resolve(d.results)}
    w.onerror=e=>reject(Error(e.message))
-   w.postMessage({cmd:'bench',ids:['12','49','9','46','6','4']})
+   w.postMessage({cmd:'bench',ids:['12','ralomi','49','9','46','6','4']})
   }))
   const data={version:browser.version(),arch:process.platform+' '+process.arch,results}
   fs.writeFileSync(process.argv[3]||'reference.json',JSON.stringify(data,null,1)+'\n')

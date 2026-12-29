@@ -10,12 +10,20 @@ const lab='assets/',room='../demo/r113/',old='../demo/models/'
 export async function create(id){
  const asr=ASR[id],meta=asr||TTS[id]
  if(!meta)throw Error('未対応の構成です')
- const k=asr?(id==='12'?'q3':'q4'):id
+ const ralomi=id==='ralomi'
+ const k=ralomi?id:asr?(id==='12'?'q3':'q4'):id
  const make=(await import(asset(lab+k+'.mjs'))).default
- const parts=asr?[id==='12'?room+'asr.bin':lab+'asr'+id+'.bin']:
+ const parts=ralomi?[lab+'ralomi.espdl']:asr?[id==='12'?room+'asr.bin':lab+'asr'+id+'.bin']:
   [id==='kome'?room+'mio.bin':id==='chibi'?lab+'chibi-mio.bin':old+'210000.bin',room+'833000.bin',...(id==='kome'?[]:[old+'9b0000.bin'])]
  const [m,...buffers]=await Promise.all([make(),...parts.map(load)])
- if(asr){
+ if(ralomi){
+  const [a]=buffers
+  if(a.length!==meta.bytes)throw Error('Ralomiのサイズが異なります')
+  // The compiled offsets refer to a single ESP-DL graph.
+  const digest=await crypto.subtle.digest('SHA-256',a)
+  if(Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('')!=='80db75b2ed89e74948eeac0259919ea5a49cd684d5f14c7c94d5aee5a0c4323c')throw Error('Ralomiの形式が異なります')
+  m.HEAPU8.set(a,m._model())
+ }else if(asr){
   const [a]=buffers
   if(a.length!==meta.bytes||new DataView(a.buffer).getUint32(0,true)!==0x31424843)throw Error('ASRの形式が異なります')
   const dst=m._reserve_model(a.length-32)
@@ -26,7 +34,7 @@ export async function create(id){
   buffers.forEach((bytes,i)=>m.FS.writeFile(['210000.bin','833000.bin','9b0000.bin'][i],bytes))
  }
  const init=m._init()
- if(init!==(asr?asr.depth:1))throw Error('モデルを初期化できませんでした')
+ if(init!==(asr?.depth??1))throw Error('モデルを初期化できませんでした')
  if(!asr)for(const f of ['210000.bin','833000.bin','9b0000.bin'].slice(0,parts.length))m.FS.unlink(f)
  const loaded=m._extent(),allocated=m._live()
  const run=input=>{

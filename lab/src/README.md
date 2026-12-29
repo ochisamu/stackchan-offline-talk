@@ -2,11 +2,11 @@
 
 [音声ラボを開く](https://ochisamu.github.io/stackchan-offline-talk/lab/) · [3Dの部屋](https://ochisamu.github.io/stackchan-offline-talk/demo/) · [本体プロジェクト](https://github.com/ochisamu/stackchan-offline-talk)
 
-[試聴画面の使い方と16種類のモデルの出典](VOICES.md)をまとめました。新しいトップでは、好みの一文を入力してモデルを選ぶだけでスタックチャンが話します。
+[試聴画面の使い方と17種類のモデルの出典](VOICES.md)をまとめました。好きな一文を入力して、同じ読みで声を聴き比べられます。
 
 ## 実機向けの詳細比較
 
-[詳細比較](https://ochisamu.github.io/stackchan-offline-talk/lab/compare.html)では認識6種と実機向けの合成3種を組み合わせ、2つの構成を比べられます。「声で試す」では入力した文を各 TTS で合成し、一方の波形を両 ASR に渡せます。マイクや音声ファイルでも同じ比較ができます。録音・入力文を送信する機能や保存する機能はありません。構成リンクにはモデル名、容量オプション、タブのみが入ります。
+[詳細比較](https://ochisamu.github.io/stackchan-offline-talk/lab/compare.html)では認識7種と実機向けの合成3種を組み合わせ、2つの構成を比べられます。「声で試す」では入力した文を各 TTS で合成し、一方の波形を両 ASR に渡せます。マイクや音声ファイルでも同じ比較ができます。録音・入力文を送信する機能や保存する機能はありません。構成リンクにはモデル名、容量オプション、タブのみが入ります。
 
 ## 何を測っているか
 
@@ -24,6 +24,7 @@
 
 | ASR | 構成と由来 | バイト |
 | --- | --- | ---: |
+| Ralomi | 旧実機版の stream100（W16A16、990k ステップ） | 4,334,768 |
 | 4層 | v0.6.0 の蒸留モデルのみ。20フレーム単位 | 3,842,032 |
 | 6層 | 同梱の前半6層のみ | 5,518,576 |
 | 4＋6層 | v0.6.0 の duo20。重みを一部共有 | 5,858,160 |
@@ -31,7 +32,12 @@
 | 4＋9層 | 4層の先行判定と9層での再判定を組み合わせた試作 | 8,372,992 |
 | 12層 | 試作113。エンコーダー3ビット、前処理4ビット | 8,287,216 |
 
-[simulacra-inc の chibi-asr と nnn112358 さんの移植](../../demo/licenses/chibi-asr-NOTICE.md)がベースです。[Apache-2.0](../../demo/licenses/chibi-asr-LICENSE.txt)。4・6・9層は既存の組を再パックしました。4層と組み合わせる場合、2.5秒を超える入力は深い方を使用し、短い場合は確信度や語尾によって再判定します。旧ファーム全体を復元するものではありません。蒸留と評価には [Google FLEURS 日本語版](https://huggingface.co/datasets/google/fleurs)（[Conneau ほか 2022](https://arxiv.org/abs/2205.12446)、[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）の音声の加工、切り出しや合成を使用しています。元の音声や文章は配布しません。
+[Ralomi](https://huggingface.co/ayousanz/ralomi/tree/2f9f750bea1009a6766b93a1e03318213245a2f6/esp32s3) は ayousanz さんの ESP32-S3 向けモデル（[Apache-2.0](ralomi/LICENSE)、[NOTICE](ralomi/NOTICE)）です。配布時の ESP-DL ファイルを再量子化せず使います。990k は学習ステップ数で、モデルは約205万パラメータです。
+
+- [generate.py](ralomi/generate.py) がビルド時に [ESP-DL](../../demo/licenses/esp-dl.txt) のグラフと重みの位置を読みます。[voice.cpp](ralomi/voice.cpp) はブラウザ向けの整数演算と FFT を使用。16 kHz の入力を最大100フレームずつ特徴量に変換し、40 ms ごとに8行分の履歴を更新します。録音終了後に実行し、入力ごとに状態をリセットします。
+- [旧実機版](https://github.com/ochisamu/stackchan-offline-talk/tree/v0.4.0/ralomi) の特徴抽出・モーラ事前分布・CTC ビーム探索と、配布元の語彙を使用。丸めや FFT の差により実機と認識が異なる場合があります。フラッシュ試算は共通のアプリ領域を仮定し、旧版専用コードの差分は含みません。実機の同条件の記録がないので実機欄には追加していません。
+
+残りの6構成は [simulacra-inc の chibi-asr と nnn112358 さんの移植](../../demo/licenses/chibi-asr-NOTICE.md)がベースです。[Apache-2.0](../../demo/licenses/chibi-asr-LICENSE.txt)。4・6・9層は既存の組を再パックしました。4層と組み合わせる場合、2.5秒を超える入力は深い方を使用し、短い場合は確信度や語尾によって再判定します。旧ファーム全体を復元するものではありません。蒸留と評価には [Google FLEURS 日本語版](https://huggingface.co/datasets/google/fleurs)（[Conneau ほか 2022](https://arxiv.org/abs/2205.12446)、[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）の音声の加工、切り出しや合成を使用しています。元の音声や文章は配布しません。
 
 | TTS すべて mio | 構成 | 音響重みのバイト |
 | --- | --- | ---: |
@@ -58,6 +64,7 @@ npm ci --prefix demo/src
 export NODE_PATH="$PWD/demo/src/node_modules"
 cd lab
 sha256sum -c SHA256SUMS
+node src/ralomi-test.mjs
 node src/studio-test.cjs
 node src/smoke.cjs
 node src/measure.cjs http://127.0.0.1:8047/lab/ /tmp/lab-reference.json
@@ -68,4 +75,6 @@ node src/measure.cjs http://127.0.0.1:8047/lab/ /tmp/lab-reference.json
 ~~~sh
 python3 src/split.py assets/asr46.bin assets/asr49.bin
 bash src/build.sh
+bash src/ralomi/build.sh
+bash voices/sanoTTS-jp/build.sh
 ~~~

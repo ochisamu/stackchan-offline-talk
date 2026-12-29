@@ -1,4 +1,4 @@
-# 16種類の音声合成を試す
+# 17種類の音声合成を試す
 
 [声を聴く](https://ochisamu.github.io/stackchan-offline-talk/lab/) · [入力と認識](https://ochisamu.github.io/stackchan-offline-talk/lab/#mic) · [モデルと権利表示](https://ochisamu.github.io/stackchan-offline-talk/lab/conditions.html)
 
@@ -9,7 +9,7 @@
 ## 波形と計測
 
 - [render.mjs](../render.mjs) が実際の合成と認識を担当します。短い日本語の一文が対象です。例文は固定の読みを持ちます。漢字の読みを mame-yomi で求め、各エンジンに共通のかなを渡します。句読点は取り除きます。読み上げに使用する読みは再生中の欄に表示します。アクセント処理や発話長には各実装の違いが残ります。
-- 再生時の音量だけを調整します。ゲインは文ごとの定数で、RMS 0.107、ピーク 0.93、増幅上限 8 倍の最小値です。「この声を認識」はゲインを掛ける前の波形を 16 kHz に変換し、前後に各 240 ms の無音を追加します。ファイルやマイク録音は 16 kHz モノラルのみへ変換します。最初は12層で自動認識し、同じ PCM で他の認識器も試せます。
+- 再生時の音量だけを調整します。ゲインは文ごとの定数で、RMS 0.107、ピーク 0.93、増幅上限 8 倍の最小値です。「この声を認識」はゲインを掛ける前の波形を 16 kHz に変換し、前後に各 240 ms の無音を追加します。ファイルやマイク録音は 16 kHz モノラルのみへ変換します。最初は chibi-asr 12層と Ralomi で自動認識し、同じ PCM で他の認識器も試せます。
 - 一括計測は各エンジンを初期化してから同じ入力で1回ウォームアップ、続く3回の合成の中央値を記録します。RTF の分母は最後の出力の長さです。個別の再生では初回の1回分を表示します。ブラウザの performance.now() の精度・負荷・実装言語による差があります。漢字からの共通の読み変換、通信、初期化、音声再生は含みません。エンジン内の韻律処理や前処理は含みます。
 - 1 KB = 1,000 B。大きさは配布された音響データで、復号後のサイズや RAM 使用量ではありません。実機版のフラッシュ試算は引き続き MiB 表示です。
 - [Three.js](../../demo/licenses/three.txt) で部屋の表情を動かします。[既存の部屋](../../demo/src/room.js)を src/scene.sh でまとめたのが scene.mjs です。3D 非対応の端末でも再生ボタンは使えます。
@@ -31,6 +31,13 @@
 | Koyori-TTS Nano | Koyori | 166,953 | 公式 docs/assets/nano.js から Wasm を抽出。話者ヘッダーの整列用余白を除く配列合計（int8 133,441個、float 8,378個）。64音素まで |
 | Koyori-TTS Pico | Koyori | 996 | 公式のエンジン・かな入力と pico.bin |
 | Koyori-TTS Zero | Koyori | 28,283 | 上流のモデルカード記載の話者データ。ホスト向けソースをシリアル入出力からメモリ受け渡しに変更し、Wasm で16 kHzの信号を生成 |
+| sanoTTS-jp v4 | つくよみちゃん | 654,032 | v1.0.0 公開の INT8 モデルと C 実装。22,050 Hz |
+
+### sanoTTS-jp のモデルと生成音声
+
+[試聴](https://ochisamu.github.io/stackchan-offline-talk/lab/?voice=sano)には[つくよみちゃんコーパス（CV.夢前黎）](https://tyc.rei-yumesaki.net/material/corpus/)に由来する公開音声を使います。[クレジットとソース](../voices/sanoTTS-jp/README.md)・[モデルの条件](../voices/sanoTTS-jp/LICENSE-MODEL.md)・[出力音声の利用条件](../../demo/licenses/VOICE_TERMS.md)をご覧ください。
+
+上流のかな変換とストリーミング合成を Wasm で実行し、全チャンクの波形をまとめて再生します。話速は上流の既定値です。初めて使うときに出力条件を表示します。試聴と「この声を認識」の音声再生では専用の波形を表示します。一括計測の対象ですが、mio だけを対象にした詳細比較には含めません。
 
 ### Koyori のモデルと生成音声
 

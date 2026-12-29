@@ -5,7 +5,7 @@
  <meta name="viewport" content="width=device-width,initial-scale=1">
  <title>スタックチャンの音声ラボ</title>
  <meta name="theme-color" content="#f7f7f1">
- <meta name="description" content="スタックチャンに好きな一文を話してもらおう。ブラウザだけで16種類の軽量音声合成と6種類の音声認識を試せます。">
+ <meta name="description" content="スタックチャンに好きな一文を話してもらおう。ブラウザだけで17種類の軽量音声合成と7種類の音声認識を試せます。">
  <link rel="icon" href="../demo/src/icon-192.png">
  <link rel="stylesheet" href="studio.css">
  <script>if(new URLSearchParams(location.search).has('A')||['#detail','#summary','#all','#board','#try'].includes(location.hash))location.replace('compare.html'+location.search+location.hash)</script>
@@ -28,6 +28,10 @@
    <div class="screen" id="screen">
     <div class="standby" aria-hidden="true"><div class="face"><span>︶</span></div></div>
     <canvas id="room" role="img" aria-label="声に合わせて動くスタックチャン"></canvas>
+    <div id="sanoPlayer" hidden>
+     <div id="soundBars" aria-hidden="true"></div>
+     <strong>つくよみちゃん</strong><small>CV. 夢前黎　·　sanoTTS-jp v4</small>
+    </div>
     <span id="flag"><b></b><span id="state" role="status">スタンバイ</span></span>
     <button class="round" id="lamp" aria-label="昼と夜を切り替える" title="昼と夜を切り替える"><i data-i="moon"></i></button>
    </div>
@@ -55,18 +59,19 @@
    <p class="reading" id="clipLabel"></p>
    <label class="truth">正解の読み <small>任意</small><input id="answer" placeholder="ひらがな・カタカナで入力" autocomplete="off" maxlength="100"></label>
   </div>
+  <div class="condition" id="sanoCredit" hidden>つくよみちゃんコーパス（© 夢前黎）　<a href="conditions.html#sano" target="_blank" rel="noopener">声の利用条件 ↗</a></div>
   <div id="error" role="alert" hidden></div>
  </div>
  <div class="shelf">
   <div id="library">
-   <div class="row"><h1>声を選ぶ <small>16 種類</small></h1><button class="run" id="run"><i data-i="chart"></i>一括計測</button></div>
+   <div class="row"><h1>声を選ぶ <small>17 種類</small></h1><button class="run" id="run"><i data-i="chart"></i>一括計測</button></div>
    <div class="guide">モデルを押すと、同じ文をその声で読み上げます。</div>
    <div class="voices" id="voices"></div>
-   <div class="under">音響データの<a href="conditions.html">サイズと出典</a>　·　<a href="conditions.html#koyori">Koyoriの利用条件</a></div>
+   <div class="under">音響データの<a href="conditions.html">サイズと出典</a>　·　<a href="conditions.html#koyori">Koyori</a>・<a href="conditions.html#sano" target="_blank" rel="noopener">sanoTTSの利用条件</a></div>
   </div>
   <div id="recognizers" hidden>
-   <div class="row"><h1>聞き取り結果 <small>6 種類</small></h1><button class="run" id="runAsr"><i data-i="chart"></i>一括認識</button></div>
-   <div class="guide">モデルを押して、同じ音声の聞き取り方を比べられます。</div>
+   <div class="row"><h1>聞き取り結果 <small>7 種類</small></h1><button class="run" id="runAsr"><i data-i="chart"></i>一括認識</button></div>
+   <div class="guide">まず chibi-asr 12層と Ralomi で認識します。ほかのモデルは押してお試しください。</div>
    <div class="voices" id="asrRows"></div>
    <div class="under">録音は12秒まで。音声は端末の外に送信しません。</div>
   </div>
@@ -78,14 +83,27 @@
  <button id="smallPlay" aria-label="再生または停止"></button><button id="smallNext" aria-label="次のモデル"><i data-i="next"></i></button>
 </aside>
 <footer class="shell"><span><i data-i="local"></i>音声はすべてブラウザ内で処理</span><a href="conditions.html">モデル・クレジット</a><a href="https://github.com/ochisamu/stackchan-offline-talk/tree/gh-pages/lab">GitHub ↗</a></footer>
+<dialog id="sanoTerms" aria-labelledby="sanoHeading">
+ <h2 id="sanoHeading">sanoTTS-jp の声を試す前に</h2>
+ <p>本ソフトウェアの音声合成には、フリー素材キャラクター「つくよみちゃん」（© Rei Yumesaki）が無料公開している<a href="https://tyc.rei-yumesaki.net/material/corpus/" target="_blank" rel="noopener">音声データ</a>を使用しています。</p>
+<p>つくよみちゃんコーパス（CV.夢前黎）を使ったこの声質の出力音声は、次の用途には使えません。</p>
+<ul>
+ <li>人を批判・攻撃すること（<a href="https://tyc.rei-yumesaki.net/about/license/" target="_blank" rel="noopener">定義</a>）。</li>
+ <li>特定の政治的立場・宗教・思想への賛同または反対を呼びかけること。</li>
+ <li>刺激の強い表現をゾーニングなしで公開すること。</li>
+ <li>他者に二次利用を許す形で公開すること。音声素材や学習したモデルとしての提供も含みます。</li>
+</ul>
+ <a href="conditions.html#sano" target="_blank" rel="noopener">モデルの出典・利用条件 ↗</a>
+ <div class="row"><button id="sanoBack">閉じる</button><button class="run" id="sanoGo">この条件で試す</button></div>
+</dialog>
 <dialog id="sheet">
- <div class="row"><h2>同じ文で16種類を測る</h2><button id="close" aria-label="閉じる"><i data-i="close"></i></button></div>
+ <div class="row"><h2>同じ文で17種類を測る</h2><button id="close" aria-label="閉じる"><i data-i="close"></i></button></div>
  <p id="benchText"></p>
  <p class="reading">この端末で各モデルを1回動かしたあと、3回の合成時間の中央値を測ります。初回の読み込みと再生時間は除きます。RTF は合成時間 ÷ 音声の長さです。</p>
  <div class="row"><button id="measure">計測を始める</button><button id="csv" disabled>CSVを保存</button></div>
- <progress id="progress" max="16" value="0"></progress><div id="msg" role="status"></div>
+ <progress id="progress" max="17" value="0"></progress><div id="msg" role="status"></div>
  <table><thead><tr><th>モデル</th><th>声のデータ</th><th>合成時間</th><th>RTF</th></tr></thead><tbody id="scores"></tbody></table>
- <p class="reading">話者や音声の長さ、実装が異なります。実機の待ち時間は<a href="compare.html#board">実機の記録</a>で確認できます。<a href="conditions.html#koyori" target="_blank" rel="noopener">Koyoriの利用条件</a></p>
+ <p class="reading">話者や音声の長さ、実装が異なります。実機の待ち時間は<a href="compare.html#board">実機の記録</a>で確認できます。<a href="conditions.html#koyori" target="_blank" rel="noopener">Koyori</a>・<a href="conditions.html#sano" target="_blank" rel="noopener">sanoTTSの利用条件</a></p>
 </dialog>
 <noscript>音声ラボにはJavaScriptが必要です。</noscript>
 </body>

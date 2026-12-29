@@ -23,6 +23,8 @@ export function icon(k){
  return '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'+icons[k]+'</svg>'
 }
 const art={
+ sano:['#76569e','#ebe4ff','<path d="M21 5a12 12 0 1 0 6 17A12 12 0 0 1 21 5Z" fill="#bea6f7"/><path d="M24 7v8m-4-4h8"/>'],
+ ralomi:['#236c75','#d5efed','<rect x="11" y="4" width="10" height="16" rx="5" fill="#80cfc7"/><path d="M6 14a10 10 0 0 0 20 0M16 24v4m-4 0h8"/>'],
  stack:['#287667','#c5e6d8','<rect x="4" y="5" width="24" height="19" rx="5" fill="currentColor"/><path d="M11 13v2m10-2v2m-7 2q2 3 4 0" stroke="white" stroke-width="2"/><path d="M10 27h12" stroke-width="3"/>'],
  mix:['#ae582b','#f9e0bd','<path d="m3 14 13-8 13 8-13 8z" fill="#f5ae5b"/><path d="m3 19 13 8 13-8M12 12l8 5m0-5-8 5"/>'],
  chibi:['#5274a4','#dfeaf8','<rect x="4" y="7" width="17" height="14" rx="5" fill="#92b6e8"/><path d="m16 23 5 4v-4q7 0 7-5t-6-6h-7q-6 0-6 5.5T16 23" fill="#fff"/><path d="M15 17h.1m6-.1h.1" stroke-width="3"/>'],

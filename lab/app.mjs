@@ -3,7 +3,7 @@ import {ASR,TTS,cases} from './core.mjs'
 import {initAudio} from './audio.mjs'
 const $=id=>document.getElementById(id)
 const all=q=>[...document.querySelectorAll(q)]
-const keys=['12','49','9','46','6','4'], voices=Object.keys(TTS)
+const keys=['12','ralomi','49','9','46','6','4'], voices=Object.keys(TTS)
 const format=(n,d=2)=>n.toFixed(d)
 const unit=1048576,limit=16*unit,mib=x=>format(x/unit)
 const delta=(n,d=2)=>Math.abs(n)<.5*10**-d?'±0':(n<0?'−':'+')+format(Math.abs(n),d)
@@ -144,7 +144,7 @@ function render(){
  $('source').textContent=local?'この端末の測定値':reference?'参考値 · Chrome '+reference.version.split('.')[0]+' / Linux x64':'参考値を読み込み中'
  $('source').classList.toggle('local',local)
  $('defaultStats').hidden=!local||!reference
- $('caption').textContent=local?'速度・メモリはブラウザで測定':'端末での測定は初回約44 MiB'
+ $('caption').textContent=local?'速度・メモリはブラウザで測定':'端末での測定は初回約48 MiB'
  $('csv').disabled=$('download').disabled=!stats
  $('filter').disabled=!stats
  const p=new URLSearchParams()

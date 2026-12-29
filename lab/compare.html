@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f7f8f4">
 <title>スタックチャンの音声ラボ｜ASR・TTSを比べる</title>
 <link rel="icon" href="../demo/src/icon-192.png">
-<meta name="description" content="認識モデル6種類とmio音声合成3種類。スタックチャンの容量、ブラウザでの処理速度と認識結果を、同じ声で比べてみよう。">
+<meta name="description" content="認識モデル7種類とmio音声合成3種類。スタックチャンの容量、ブラウザでの処理速度と認識結果を、同じ声で比べてみよう。">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.mjs"></script>
 </head>
@@ -17,21 +17,21 @@
 </div></header>
 <main class="wrap">
  <section class="intro">
-  <div><h1>実機向けの構成を比べる</h1><p>実機に移植した3種類の mio と、6種類の音声認識を比較します。</p></div>
+  <div><h1>実機向けの構成を比べる</h1><p>実機に移植した3種類の mio と、7種類の音声認識を比較します。</p></div>
   <div class="actions"><button id="share" class="light">リンクをコピー</button><button id="reset">初期設定に戻す</button></div>
  </section>
  <section aria-label="構成を選ぶ" class="pair configs" id="configs"></section>
  <nav aria-label="比較の種類" id="tabs">
   <button data-page="summary" aria-pressed="true">比較結果</button>
   <button data-page="try">声で試す</button>
-  <button data-page="all">全18構成</button>
+  <button data-page="all">全21構成</button>
   <button data-page="detail">ベンチマーク</button>
   <button data-page="board">実機の記録</button>
  </nav>
  <section id="measure">
   <div><strong id="source">参考値を読み込み中</strong><small id="caption">ブラウザでの処理時間・メモリ・認識結果</small></div>
   <div class="actions"><button id="defaultStats" hidden>参考値に戻す</button><button id="csv">CSV ↓</button>
-  <button class="primary" id="bench" title="初回は約44 MiB を読み込みます">この端末で測る</button></div>
+  <button class="primary" id="bench" title="初回は約48 MiB を読み込みます">この端末で測る</button></div>
  </section>
  <div class="status" id="status" hidden><div><span id="message" role="status"></span><button id="cancel">中止</button></div><progress id="progress" max="1"></progress></div>
  <div class="alert" id="error" role="alert" hidden></div>
@@ -69,7 +69,7 @@
   </div>
  </section>
  <section data-view="all" hidden><div class="panel">
-  <div class="title"><h2>全18構成の比較</h2><select id="gridType" aria-label="比較する項目">
+  <div class="title"><h2>全21構成の比較</h2><select id="gridType" aria-label="比較する項目">
    <option value="flash">フラッシュ使用量</option><option value="weights">音声モデルの重み</option><option value="time">ASR ＋ TTS 処理時間</option><option value="memory">Wasm メモリ合計</option><option value="match">声ごとの認識一致</option>
   </select></div>
   <div class="actions"><p class="note">マスを押して構成を変更</p><select id="target" aria-label="変更する構成"><option value="1">B を変更</option><option value="0">A を変更</option></select></div>
@@ -86,7 +86,7 @@
  </section>
  <section data-view="board" hidden><div class="panel">
   <div class="title"><h2>実機での認識待ち時間</h2><span class="pill">K151 · ESP32-S3</span></div>
-  <p class="note">開発当時の診断ビルドで、それぞれ同じ録音を1回ずつ再生した結果です。上の構成で選んだ ASR に印を付けます。単独の4層・6層は同じ条件の記録がありません。</p>
+  <p class="note">開発当時の診断ビルドで、それぞれ同じ録音を1回ずつ再生した結果です。上の構成で選んだ ASR に印を付けます。単独の4層・6層と Ralomi は同じ条件の記録がありません。</p>
   <div id="historical"></div>
   <p class="note">待ち時間は発話終了の判定から文字の確定まで。録音中に処理を進めているので、2 ms の例は判定時点でほぼ処理済みです。12層では終了判定も変わり、処理した区間が約200 ms 短くなっています。PSRAM は各診断時の最小空き容量です。</p>
  </div><div class="panel"><h2>人の読み上げでの認識精度</h2>
@@ -95,8 +95,9 @@
   <p class="note">評価の詳細　<a href="https://github.com/ochisamu/stackchan-offline-talk/blob/main/stackchan/asr_s3/distill/NINE.md">9層の蒸留</a>　<a href="https://github.com/ochisamu/stackchan-offline-talk/blob/main/stackchan/asr_s3/distill/FULL12.md">12層の量子化</a></p><p class="note"><a href="../quick.html">実機の声を聴く　mio の蒸留と高速化の記録 ↗</a></p>
  </div></section>
  <details class="panel" id="method"><summary>測定方法と数字の読み方</summary>
-  <p>端末で測ると、初回はモデルを含め約44 MiB を読み込みます。速度は WebAssembly SIMD・1スレッドでの推論時間です。実機の2コア処理、録音中の先読み、発話終了の判定、対話モデル、ダウンロード、初期化と再生待ちは含みません。端末や負荷によって変わります。</p>
+  <p>端末で測ると、初回はモデルを含め約48 MiB を読み込みます。速度は WebAssembly SIMD・1スレッドでの推論時間です。実機の2コア処理、録音中の先読み、発話終了の判定、対話モデル、ダウンロード、初期化と再生待ちは含みません。端末や負荷によって変わります。</p>
   <p>各モデルを1回動かしてから、1文につき合成を3回、認識を2回測り、中央値の平均を表示します。RTF は処理時間の合計を音声の長さの合計で割った値です。小さいほど高速です。</p>
+  <p>12層〜4層は chibi-asr 系、Ralomi は旧実機で使った 990k（W16A16）です。Ralomi も同じアプリ容量を仮定し、認識モデルだけを差し替えて試算しています。読みの「おう」と「おー」など表記の違いも文字誤りに含めます。</p>
   <p>合成は指定したかなから波形が完成するまで。最後の波形を 16 kHz に変換し、前後に各240 ms の無音を足して認識します。4＋6層と4＋9層は短文の確信度などを使って再判定し、2.5秒を超える入力では深い方を使います。</p>
   <p>文字誤り率（CER）はひらがなにそろえた後の挿入・削除・置換の合計を正解の総文字数で割った値です。長音や表記の違いも数えます。mio の合成音声だけを使った小規模テストなので、実際の会話での精度とは異なります。</p>
   <p>メモリはテスト終了時の各 Wasm の sbrk(0) です。重み・静的領域・予約スタック1 MiB・ヒープの終端までを含みます。ブラウザ全体の使用量や ESP32-S3 の PSRAM 使用量は示しません。1 MiB は 1,048,576 バイトです。</p>
