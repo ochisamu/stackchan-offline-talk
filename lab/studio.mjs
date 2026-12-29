@@ -3,10 +3,10 @@ import {record} from './record.mjs'
 import {ASR,edit,normalize} from './core.mjs'
 import {voices,lookup,bytes,phrases} from './catalog.mjs'
 import {icon} from './marks.mjs'
-import {ranking,ordered,mib,unitTime} from './ranking.mjs'
+import {ranking,ordered,mib,unitTime} from './ranking.mjs?mic=2'
 import {referenceButton} from './references.mjs'
 import {release} from './releases.mjs'
-import {showPlot} from './plot.mjs'
+import {showPlot} from './plot.mjs?mic=2'
 
 const $=name=>document.getElementById(name)
 const nodes=(q,r=document)=>[...r.querySelectorAll(q)]
@@ -16,7 +16,7 @@ const params=new URLSearchParams(location.search)
 let current=lookup(params.get('voice'))||voices[0]
 let reference,queue=[]
 let context,source,scene,night=false,mode='idle',job=0,task,asr=false,clip,input,sequence=false
-let recorder,meter,runId,results={},autoTimer,nextProfile
+let recorder,meter,runId,results={},autoTimer,micId
 const idle='スタンバイ'
 const coef=()=>context?context.currentTime:0
 const error=message=>{$('error').hidden=!message;$('error').textContent=message||''}
@@ -103,8 +103,8 @@ function state(key,text){
  $('play').setAttribute('aria-label',key==='idle'?'再生':'停止')
  voiceRank.playing(current.id,key!=='idle'&&!asr)
  $('conditions').hidden=current.icon!=='koyori'
- $('title').textContent=asr?(input?.name||'声を聞かせてね'):current.name
- const details=asr?[input?'音声認識用 · 16 kHz':'録音またはファイルを選択']:[current.speaker,'音響データ '+bytes(current.bytes)]
+ $('title').textContent=asr?(micId?$('a'+micId).querySelector('strong').textContent+' で録音':input?.name||'声を聞かせてね'):current.name
+ const details=asr?[micId?'マイク入力':input?'音声認識用 · 16 kHz':'録音またはファイルを選択']:[current.speaker,'音響データ '+bytes(current.bytes)]
  if(!asr&&clip)details.push('合成 '+unitTime(clip.ms))
  $('spec').replaceChildren(...details.map(label=>{
   const part=document.createElement('span')
@@ -112,15 +112,17 @@ function state(key,text){
   return part
  }))
  $('play').disabled=asr&&!input&&key==='idle'
- $('timer').textContent=duration().toFixed(2)+' s'
+ $('timer').textContent=micId?'':duration().toFixed(2)+' s'
  $('sanoCredit').hidden=miniCredit.hidden=!isSano()
  $('shortName').textContent=$('title').textContent
  $('shortState').textContent=text===idle?details.join(' · '):text
+ if(recorder&&key==='listen')$('play').setAttribute('aria-label','停止して認識')
+ $('smallPlay').setAttribute('aria-label',$('play').getAttribute('aria-label'))
  $('smallPlay').innerHTML=icon(key==='idle'?'play':'stop')
  compact()
  paintWave(0)
 }
-const activeClip=()=>asr?input:clip
+const activeClip=()=>asr?(micId?null:input):clip
 const duration=()=>{const x=activeClip();return x?x.samples.length/x.rate:0}
 function paintWave(p){
  const x=activeClip(),c=$('wave'),w=c.clientWidth,h=c.clientHeight
@@ -204,6 +206,7 @@ async function speak(id=current.id,chain=false){
  }
 }
 function toggle(){
+ if(recorder){endRecord(!meter);return}
  if(mode!=='idle'||sequence){stop();if(asr)drawResults();return}
  if(!asr)speak()
  else if(input)start(input,job)
@@ -227,7 +230,7 @@ const micStart=location.hash==='#mic'
 const initial=params.get('sort')
 const reverse=params.get('reverse')==='1'
 const voiceRank=ranking({initial:!micStart&&initial,reverse:!micStart&&reverse,activate:playVoice,reorder:afterSort})
-const asrRank=ranking({initial:micStart&&initial,reverse:micStart&&reverse,mic:true,activate:id=>{
+const asrRank=ranking({initial:micStart&&initial,reverse:micStart&&reverse,mic:true,recordWith:beginRecord,activate:id=>{
  if(runId===id){stop();drawResults()}else recognize([id])
 },reorder:afterSort})
 function graph(axis){
@@ -237,9 +240,8 @@ function graph(axis){
  showPlot(rank,asr,!!input,axis,id=>{
   if(!asr)return speak(id)
   if(input)return recognize([id])
-  nextProfile=id
-  drawResults()
-  $('record').focus()
+  beginRecord(id)
+  $('a'+id).scrollIntoView({block:'center'})
  })
 }
 for(const btn of nodes('.plotBtn'))btn.onclick=()=>graph()
@@ -374,12 +376,12 @@ $('toAsr').onclick=async()=>{
 }
 function drawResults(){
  $('delete').hidden=!input
- $('runAsr').disabled=!input
+ $('runAsr').disabled=!input||!!recorder
  const quick=$('heardNow')
  quick.hidden=!input
  quick.replaceChildren()
  $('clipLabel').hidden=!!input
- $('clipLabel').textContent=nextProfile?'次の音声を '+ASR[nextProfile].name+' で認識します。':'録音は12秒まで。合成した声も「この声を認識」から試せます。'
+ $('clipLabel').textContent='録音は12秒まで。合成した声も「この声を認識」から試せます。'
  for(const id of input?.first||[]){
   const jump=document.createElement('button')
   const tag=document.createElement('b'),transcript=document.createElement('span')
@@ -389,15 +391,20 @@ function drawResults(){
   jump.onclick=()=>$('a'+id).scrollIntoView({block:'center'})
   quick.append(jump)
  }
- asrRank.playing(runId,!!runId)
+ asrRank.playing(micId||runId,!!runId,!!recorder)
  $('delete').textContent=input?.origin?'音声を外す':'録音を消す'
  for(const id of profiles){
   const item=$('a'+id)
   const x=results[id],line=item.querySelector('.answer')
-  item.querySelector('button').disabled=!input
-  item.querySelector('button').setAttribute('aria-label',ASR[id].name+(runId===id?'の認識を停止':'で認識'))
-  line.hidden=!x
-  if(!x)continue
+  const main=item.querySelector('.m')
+  main.disabled=!input||!!recorder
+  main.title=ASR[id].name+(runId===id?'の認識を停止':'で同じ音声を認識')
+  main.setAttribute('aria-label',main.title)
+  const status=item.querySelector('.rowStatus')
+  status.hidden=micId!==id&&runId!==id
+  if(!status.hidden)status.textContent=micId===id?$('state').textContent:'認識中…'
+  line.hidden=!x||!status.hidden
+  if(line.hidden)continue
   line.replaceChildren(x.heard||'（聞き取れませんでした）')
   const caption=document.createElement('small')
   const raw=$('answer').value.normalize('NFKC').trim(),answer=normalize(raw)
@@ -424,10 +431,9 @@ async function recognize(ids){
 }
 $('runAsr').onclick=()=>{if(runId){stop();drawResults()}else recognize(asrRank.order.map(v=>v.id))}
 $('answer').oninput=drawResults
-function accept(samples,name,truth=''){
+function accept(samples,name,truth='',selected){
  stop()
- const first=[...new Set([nextProfile,'12','ralomi'].filter(Boolean))]
- nextProfile=null
+ const first=selected?[selected]:['12','ralomi']
  input={samples,rate:16000,name,origin:!!truth,sano:!!truth&&current.id==='sano',first}
  $('answer').value=truth
  results={};asrRank.update(null);state('idle',idle);drawResults()
@@ -443,10 +449,10 @@ async function mono(buffer){
  n.buffer=buffer;n.connect(off.destination);n.start()
  return (await off.startRendering()).getChannelData(0).slice()
 }
-async function decode(file,name,token){
+async function decode(file,name,token,selected){
  if(file.size>12*1024*1024)throw Error('12 MiB 以内の音声を選んでください。')
  const samples=await mono(await audio().decodeAudioData(await file.arrayBuffer()))
- if(token===job)accept(samples,name)
+ if(token===job)accept(samples,name,'',selected)
 }
 $('fileBtn').onclick=()=>{stop();$('file').click()}
 $('file').onchange=async()=>{
@@ -457,44 +463,59 @@ $('file').onchange=async()=>{
  try{await decode(f,'音声ファイル',job)}catch(e){fail(e)}
 }
 function resetMic(){
- recorder=meter=null
+ recorder=meter=micId=null
  $('autoStop').disabled=false
  $('record').classList.remove('active')
  $('record').innerHTML=icon('mic')+'録音する'
  state('idle',idle)
+ drawResults()
 }
 function endRecord(discard){
  if(!recorder)return
  recorder(discard)
  if(discard)resetMic()
 }
-$('record').onclick=()=>{
+$('record').onclick=()=>beginRecord()
+function beginRecord(selected){
  if(recorder){endRecord(!meter);return}
  stop()
  const token=job
  try{
   const ctx=audio()
+  micId=selected
+  const report=text=>{
+   $('state').textContent=$('shortState').textContent=text
+   if(micId)$('a'+micId).querySelector('.rowStatus').textContent=text
+  }
   $('record').innerHTML=icon('stop')+'キャンセル'
   $('autoStop').disabled=true
   state('think','マイクを準備中')
   recorder=record(ctx,{
    automatic:$('autoStop').checked,
-   status:text=>{$('state').textContent=text},
+   status:report,
    ready:(analyser,automatic)=>{
     meter=analyser
     $('record').classList.add('active')
     $('record').innerHTML=icon('stop')+'停止して認識'
     state('listen',automatic?'声を待っています':'手動停止')
+    report($('state').textContent)
+    drawResults()
    },
    complete:async({err,pcm,file})=>{
     if(token!==job)return
     resetMic()
-    if(err){error(err);return}
-    if(pcm){accept(pcm,'マイク録音');return}
-    try{await decode(file,'マイク録音',token)}
+    if(err){
+     error(err)
+     $('shortState').textContent=err
+     if(selected)$('error').scrollIntoView({block:'nearest'})
+     return
+    }
+    if(pcm){accept(pcm,'マイク録音','',selected);return}
+    try{await decode(file,'マイク録音',token,selected)}
     catch(e){if(token===job)fail(e)}
    }
   })
+  drawResults()
  }catch(e){resetMic();fail(e)}
 }
 

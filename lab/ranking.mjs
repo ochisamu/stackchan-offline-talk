@@ -25,7 +25,7 @@ export function ordered(items,metric,desc,read){
  })
 }
 const $=id=>document.getElementById(id)
-export function ranking({mic=false,activate,reorder,initial,reverse}){
+export function ranking({mic=false,recordWith,activate,reorder,initial,reverse}){
  const items=mic?recognizers:voices
  const box=$(mic?'asrRows':'voices')
  const panel=$(mic?'recognizers':'library')
@@ -67,7 +67,18 @@ export function ranking({mic=false,activate,reorder,initial,reverse}){
   if(mic){
    const answer=document.createElement('div')
    answer.hidden=true;answer.className='answer';row.append(answer)
-   main.querySelector('.playRow').innerHTML=icon('mic')
+   // A fresh capture and a replay of the previous PCM are separate actions.
+   main.querySelector('.playRow').remove()
+   const button=document.createElement('button')
+   button.className='playRow rowMic'
+   button.type='button'
+   button.dataset.record=item.id
+   button.onclick=()=>recordWith(item.id)
+   main.after(button)
+   const status=document.createElement('div')
+   status.className='rowStatus'
+   status.hidden=true
+   row.append(status)
   }
   rows.set(item.id,row)
  }
@@ -130,12 +141,23 @@ export function ranking({mic=false,activate,reorder,initial,reverse}){
    if(!reference&&!local&&metric==='ms'){metric='date';desc=true}
    draw()
   },
-  playing(id,busy){
+  playing(id,busy,capturing=false){
    for(const [key,r] of rows){
     const active=key===id
     r.classList.toggle('active',active)
     r.querySelector('.m').setAttribute('aria-pressed',active)
-    const symbol=active&&busy?'stop':mic?'mic':'play'
+    if(mic){
+     const button=r.querySelector('.rowMic')
+     const live=capturing&&active
+     const name=r.querySelector('strong').textContent
+     const label=live?'録音を停止':name+'で新しく録音'
+     button.disabled=capturing&&!active
+     button.setAttribute('aria-label',label)
+     button.setAttribute('aria-pressed',String(live))
+     button.title=label
+     r.classList.toggle('recording',live)
+    }
+    const symbol=active&&(mic?capturing:busy)?'stop':mic?'mic':'play'
     const el=r.querySelector('.playRow')
     if(el.dataset.symbol!==symbol){el.innerHTML=icon(symbol);el.dataset.symbol=symbol}
    }

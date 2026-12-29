@@ -111,7 +111,7 @@ export function showPlot(rank,mic,hasInput,axis,play){
  }
  for(const b of axes)b.onclick=()=>{key=b.dataset.y;draw()}
  $('plotClose').onclick=()=>dialog.close()
- $('tryPoint').innerHTML=icon(mic?'mic':'play')+(mic?(hasInput?'認識':'録音へ'):'試聴')
+ $('tryPoint').innerHTML=icon(mic?(hasInput?'waves':'mic'):'play')+(mic?(hasInput?'認識':'録音する'):'試聴')
  $('tryPoint').onclick=()=>{
   dialog.close()
   play(focus.id)

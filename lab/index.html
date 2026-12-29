@@ -9,8 +9,8 @@
  <link rel="icon" href="../demo/src/icon-192.png">
  <link rel="stylesheet" href="studio.css">
  <script>if(new URLSearchParams(location.search).has('A')||['#detail','#summary','#all','#board','#try'].includes(location.hash))location.replace('compare.html'+location.search+location.hash)</script>
- <script type="module" src="studio.mjs?vad=1"></script>
-<link rel="stylesheet" href="references.css?vad=1">
+ <script type="module" src="studio.mjs?mic=2"></script>
+<link rel="stylesheet" href="references.css?mic=2">
 </head>
 <body>
 <header>
@@ -77,6 +77,7 @@
    <div class="row"><h1>聞き取り結果 <small>7 種類</small></h1><div class="rankActions"><button class="plotBtn" disabled><i data-i="scatter"></i>グラフ</button><button class="run" id="runAsr"><i data-i="chart"></i>一括認識</button></div></div>
    <div class="sorting" role="group" aria-label="並べ替え"></div>
    <div class="guide" aria-live="polite"></div>
+   <p class="asrGuide">マイクで新しく録音。モデル名で同じ音声を認識。</p>
    <div class="voices" id="asrRows"></div>
    <div class="under"><a href="conditions.html#references">全モデルの出典</a>　·　録音は端末内で処理します。</div>
   </div>

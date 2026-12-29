@@ -44,6 +44,7 @@ async function main(){
     return null
    }
    navigator.mediaDevices.getUserMedia=async()=>{
+    window.captures=(window.captures||0)+1
     const ctx=new AudioContext(),dest=ctx.createMediaStreamDestination()
     const src=ctx.createBufferSource()
     src.buffer=ctx.createBuffer(1,samples.length,rate)
@@ -69,7 +70,46 @@ async function main(){
   await p.waitForSelector('#a12 .answer:visible',{timeout:10000})
   assert.match(await p.innerText('#a12 .answer'),/おなかがすきました/)
   assert.equal(await p.evaluate(()=>testMic.active),false)
+  // Recording on a model row must never just process an older clip.
+  await p.waitForSelector('#aralomi .answer:visible')
+  await p.click('[data-record="6"]')
+  await p.waitForSelector('#a6.recording .rowStatus:visible')
+  await p.waitForSelector('#record.active')
+  await p.waitForTimeout(550)
+  assert.equal(await p.evaluate(()=>testMic.active),true)
+  assert.equal(await p.evaluate(()=>window.captures),2)
+  assert.equal(await p.isDisabled('[data-record="12"]'),true)
+  if(process.env.SHOTS)await p.screenshot({path:process.env.SHOTS+'/listening.jpg'})
+  await p.waitForSelector('#a6 .answer:visible',{timeout:10000})
+  assert.equal(await p.evaluate(()=>testMic.active),false)
+  assert.equal(await p.locator('.answer:visible').count(),1)
+  await p.click('#a12 .m')
+  await p.waitForSelector('#a12 .answer:visible')
+  assert.equal(await p.evaluate(()=>window.captures),2)
+  assert.equal(await p.locator('.answer:visible').count(),2)
   await p.click('#delete')
+  await p.click('[data-record="ralomi"]')
+  await p.waitForSelector('#record.active')
+  await p.waitForTimeout(1200)
+  await p.click('[data-record="ralomi"]')
+  await p.waitForSelector('#aralomi .answer:visible')
+  assert.equal(await p.evaluate(()=>testMic.active),false)
+  assert.equal(await p.locator('.answer:visible').count(),1)
+  for(const width of [320,390,768,960,1440]){
+   await p.setViewportSize({width,height:820})
+   assert(await p.evaluate(()=>Array.from(document.querySelectorAll('.listenRow')).every(el=>{
+    const mic=el.querySelector('.rowMic').getBoundingClientRect()
+    return mic.width>=40&&mic.height>=40&&mic.left>=el.querySelector('.rankValue').getBoundingClientRect().right-1
+   })),String(width))
+  }
+  await p.click('#delete')
+  await p.click('#recognizers .plotBtn')
+  await p.selectOption('#point','9')
+  await p.click('#tryPoint')
+  await p.waitForSelector('#a9.recording')
+  await p.click('#listenTab')
+  await p.waitForFunction(()=>!testMic.active)
+  await p.click('#hearTab')
   await p.uncheck('#autoStop')
   await p.click('#record');await p.waitForSelector('#record.active')
   await p.waitForTimeout(3850)

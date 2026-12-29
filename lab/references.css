@@ -89,3 +89,14 @@ footer .labNotice{flex-basis:100%;margin:0 0 -8px}
 .vadChoice{display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer;margin:12px 0 0;font-weight:500}
 .vadChoice input{margin:0;accent-color:#166452;width:18px;height:18px;flex:none}
 .vadChoice input:focus-visible{outline:2px solid #187768;outline-offset:2px}
+.asrGuide{font-size:13px;color:var(--dim);margin:0 0 9px}
+.modelRow.listenRow{grid-template-columns:minmax(0,1fr) 42px auto;align-items:center}
+.listenRow .meter{right:0}
+.listenRow .rankValue{margin-right:4px}
+.listenRow .rowMic{width:42px;min-height:42px;color:var(--teal);background:#e5f3ee}
+.listenRow .rowMic svg{width:19px;height:19px}
+.listenRow .rowMic:hover:enabled{color:white;background:var(--teal)}
+.listenRow.recording .rowMic,.listenRow.recording .rowMic:hover{background:#b03d25;color:white}
+.listenRow .rowStatus{grid-column:1/-1;padding:0 0 10px 10px;font-size:14px;color:#95351f;font-weight:650;font-variant-numeric:tabular-nums}
+.listenRow.recording:before{background:#fff3eb;box-shadow:inset 4px 0 #be4c2a}
+@media(max-width:370px){.asrGuide{font-size:12px}}
