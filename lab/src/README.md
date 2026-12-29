@@ -2,7 +2,11 @@
 
 [音声ラボを開く](https://ochisamu.github.io/stackchan-offline-talk/lab/) · [3Dの部屋](https://ochisamu.github.io/stackchan-offline-talk/demo/) · [本体プロジェクト](https://github.com/ochisamu/stackchan-offline-talk)
 
-認識6種と合成3種を組み合わせ、2つの構成を比べるページです。「声で試す」では入力した文を各 TTS で合成し、一方の波形を両 ASR に渡せます。マイクや音声ファイルでも同じ比較ができます。録音・入力文を送信する機能や保存する機能はありません。構成リンクにはモデル名、容量オプション、タブのみが入ります。
+[試聴画面の使い方と16種類のモデルの出典](VOICES.md)をまとめました。新しいトップでは、好みの一文を入力してモデルを選ぶだけでスタックチャンが話します。
+
+## 実機向けの詳細比較
+
+[詳細比較](https://ochisamu.github.io/stackchan-offline-talk/lab/compare.html)では認識6種と実機向けの合成3種を組み合わせ、2つの構成を比べられます。「声で試す」では入力した文を各 TTS で合成し、一方の波形を両 ASR に渡せます。マイクや音声ファイルでも同じ比較ができます。録音・入力文を送信する機能や保存する機能はありません。構成リンクにはモデル名、容量オプション、タブのみが入ります。
 
 ## 何を測っているか
 
@@ -54,6 +58,7 @@ npm ci --prefix demo/src
 export NODE_PATH="$PWD/demo/src/node_modules"
 cd lab
 sha256sum -c SHA256SUMS
+node src/studio-test.cjs
 node src/smoke.cjs
 node src/measure.cjs http://127.0.0.1:8047/lab/ /tmp/lab-reference.json
 ~~~

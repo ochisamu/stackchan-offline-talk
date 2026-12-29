@@ -1,0 +1,16 @@
+Koyori-TTS Nano
+Copyright 2026 yossy and Koyori-TTS Nano contributors
+
+The Apache License 2.0 applies to original project code as described in
+LICENSING.md. Model data, bundled demo assets and audio are excluded.
+See THIRD_PARTY_NOTICES.md for dependency and corpus credits.
+
+Koyori-TTS Pico
+Copyright 2026 yossy and Koyori-TTS Pico contributors
+
+Pico uses a separate 996-byte KYR4 model distilled from Nano v2.0.3.
+Changes include quantized shared layers, timbre fine-tuning, a kana-only
+JavaScript frontend, a waveform synthesizer, and QR model transport.
+The rights holder has authorized the distribution of this F_Color model.
+The model and generated speech remain subject to LICENSE-model.md and
+speakers/koyori/NOTICE.md. See speakers/koyori/MODEL_CARD.md for details.

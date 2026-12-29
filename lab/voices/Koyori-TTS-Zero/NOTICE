@@ -1,0 +1,19 @@
+Koyori-TTS Zero
+Copyright 2026 yossy and Koyori-TTS Zero contributors
+
+Original code is provided under the Apache License, Version 2.0.
+Speaker data (including the model portion of the firmware) and generated
+speech are governed separately. See LICENSING.md and LICENSE-model.md.
+
+Zero derives its speaker controls from Koyori-TTS Large C. It replaces
+runtime neural inference with a context tree, a prosody model and
+symmetric impulse response tables. It includes a separate serial driver
+and a 16 kHz synthesizer for ATmega328P.
+
+The optional desktop pronunciation adapter is based on Koyori-TTS Large.
+It emits Zero input text instead of Large acoustic features.
+See third_party/mecari/NOTICE and THIRD_PARTY_NOTICES.md.
+
+The test suite uses the unmodified AVR instruction simulator from
+KoyoriPico - Koyori-TTS Pico for Arduino, Copyright 2026 ksasao.
+The original notices are retained in third_party/avrsim/NOTICE.

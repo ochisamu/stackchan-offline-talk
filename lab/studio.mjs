@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: Apache-2.0
+import {ASR,edit,normalize} from './core.mjs'
+import {groups,voices,lookup,bytes,phrases} from './catalog.mjs'
+import {icon,glyph} from './marks.mjs'
+
+const $=name=>document.getElementById(name)
+const nodes=(q,r=document)=>[...r.querySelectorAll(q)]
+for(const i of nodes('[data-i]'))i.innerHTML=icon(i.dataset.i)
+const profiles=['12','9','6','4','49','46']
+const selected=new Map(groups.map(([k,,,,v])=>[k,v[0][0]]))
+let current=lookup(new URLSearchParams(location.search).get('voice'))||voices[0]
+selected.set(current.icon,current.id)
+let context,source,scene,night=false,mode='idle',job=0,task,asr=false,clip,input,sequence=false
+let recorder,meter,runId,results={},autoTimer
+const idle='スタンバイ'
+const coef=()=>context?context.currentTime:0
+const unitTime=x=>(x<10?x.toFixed(2):x.toFixed(1))+' ms'
+const error=message=>{$('error').hidden=!message;$('error').textContent=message||''}
+const isCancel=e=>e.name==='AbortError'
+const cancelError=()=>new DOMException('中止','AbortError')
+function audio(){
+ context??=new AudioContext()
+ if(context.state==='suspended'||context.state==='interrupted')context.resume().catch(()=>{})
+ return context
+}
+function request(data){
+ const w=new Worker('./render.mjs',{type:'module'})
+ return new Promise((ok,fail)=>{
+  task=()=>fail(cancelError())
+  w.onerror=()=>fail(Error('モデルを開けませんでした。もう一度お試しください。'))
+  w.onmessage=({data:r})=>r.error?fail(Error(r.error)):ok(r)
+  w.postMessage(data)
+ }).finally(()=>{w.terminate()})
+}
+function stop(){
+ ++job
+ task?.();task=null
+ clearTimeout(autoTimer)
+ if(source){source.onended=null;source.stop();source.disconnect();source=null}
+ if(recorder)endRecord(true)
+ runId=null
+ sequence=false
+ $('auto').setAttribute('aria-pressed','false')
+ $('auto').querySelector('span').textContent='順番に聴く'
+ $('runAsr').innerHTML=icon('chart')+'一括認識'
+ error()
+ state('idle',idle)
+}
+function fail(e){
+ if(!isCancel(e)){stop();error(e.message||String(e));state('idle','もう一度試してね');if(!$('mini').hidden)$('shortState').textContent=$('error').textContent}
+}
+function compact(){
+ const show=window.innerWidth<=900&&$('screen').getBoundingClientRect().bottom<0
+ $('mini').hidden=!show
+ $('smallNext').hidden=asr
+ $('smallPlay').disabled=$('play').disabled
+ $('peek').hidden=$('room').hidden
+}
+window.addEventListener('scroll',compact,{passive:true})
+window.addEventListener('resize',compact)
+$('return').onclick=()=>window.scrollTo({top:0,behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth'})
+$('smallPlay').onclick=toggle
+$('smallNext').onclick=()=>$('next').click()
+function state(key,text){
+ mode=key
+ $('state').textContent=text
+ $('screen').dataset.mode=key
+ $('play').innerHTML=icon(key==='idle'?'play':'stop')
+ $('play').setAttribute('aria-label',key==='idle'?'再生':'停止')
+ for(const el of nodes('.v[data-key]')){
+  const active=el.dataset.key===current.icon
+  el.classList.toggle('active',active)
+  const v=lookup(selected.get(el.dataset.key))
+  el.querySelector('.speaker').textContent=v.speaker+'　·　'+bytes(v.bytes)
+  for(const b of nodes('[data-pick]',el))b.setAttribute('aria-pressed',b.dataset.pick===v.id)
+  el.querySelector('.playRow').innerHTML=icon(active&&key!=='idle'&&!asr?'stop':'play')
+  el.querySelector('.playRow').setAttribute('aria-label',v.name+(active&&key!=='idle'?'を停止':'を再生'))
+ }
+ $('conditions').hidden=current.icon!=='koyori'
+ $('title').textContent=asr?(input?.name||'声を聞かせてね'):current.name
+ $('spec').textContent=asr?(input?'音声認識用 · 16 kHz':'録音またはファイルを選択'):current.speaker+'　·　'+bytes(current.bytes)+(clip?'　·　'+unitTime(clip.ms):'')
+ $('play').disabled=asr&&!input&&key==='idle'
+ $('timer').textContent=duration().toFixed(2)+' s'
+ $('shortName').textContent=$('title').textContent
+ $('shortState').textContent=text==='スタンバイ'?$('spec').textContent:text
+ $('smallPlay').innerHTML=icon(key==='idle'?'play':'stop')
+ compact()
+ paintWave(0)
+}
+const activeClip=()=>asr?input:clip
+const duration=()=>{const x=activeClip();return x?x.samples.length/x.rate:0}
+function paintWave(p){
+ const x=activeClip(),c=$('wave'),w=c.clientWidth,h=c.clientHeight
+ if(!w||!h)return
+ const d=Math.min(devicePixelRatio,2)
+ if(c.width!==Math.round(w*d)||c.height!==Math.round(h*d)){c.width=Math.round(w*d);c.height=Math.round(h*d)}
+ const ctx=c.getContext('2d');ctx.setTransform(d,0,0,d,0,0);ctx.clearRect(0,0,w,h)
+ const n=Math.floor(w/5)
+ if(x&&x.peaks?.length!==n){
+  x.peaks=Array.from({length:n},(_,j)=>{
+   let a=0
+   for(let i=Math.floor(j*x.samples.length/n);i<Math.floor((j+1)*x.samples.length/n);i++)a=Math.max(a,Math.abs(x.samples[i]))
+   return Math.min(1,Math.sqrt(a*(x.gain||1))*1.18)
+  })
+ }
+ for(let j=0;j<n;j++){
+  const ht=x?Math.max(3,(h-2)*x.peaks[j]):3
+  ctx.fillStyle=j/n<p?'#e36138':x?'#638e81':'#c3d1c9'
+  ctx.beginPath();ctx.roundRect(j*5,(h-ht)/2,3,ht,1.5);ctx.fill()
+ }
+}
+function start(x,token,then){
+ if(token!==job)return
+ const c=audio(),node=c.createBufferSource(),b=c.createBuffer(1,x.samples.length,x.rate)
+ b.copyToChannel(x.samples,0)
+ node.buffer=b
+ const gain=c.createGain()
+ gain.gain.value=x.gain||1;node.connect(gain);gain.connect(c.destination)
+ node.onended=()=>{
+  gain.disconnect();node.disconnect()
+  if(token!==job)return
+  source=null
+  state('idle',idle)
+  then?.()
+ }
+ source=node;node.at=c.currentTime;node.start()
+ scene?.express(x.kana||'')
+ state('talk',sequence?(voices.indexOf(current)+1)+' / '+voices.length+'　再生中':'再生中')
+}
+function choose(v){
+ selected.set(v.icon,v.id);current=v
+ if(clip?.id!==v.id)clip=null
+ history.replaceState(null,'','?voice='+v.id+(asr?'#mic':''))
+}
+async function speak(id=current.id,chain=false){
+ if(asr)return
+ const text=$('line').value.trim()
+ if(!text){error('読み上げる文章を入力してください。');$('line').focus();return}
+ if(!chain)stop()
+ const token=job
+ choose(lookup(id))
+ try{
+  audio()
+  if(!clip||clip.text!==text){
+   clip=null
+   state('think','声をつくっています')
+   const r=await request({id,text})
+   if(token!==job)return
+   clip={...r,id,text}
+  }
+  $('reading').textContent='読み　'+clip.kana
+  start(clip,token,()=>{
+   if(sequence){
+    const next=voices[voices.indexOf(current)+1]
+    if(next)autoTimer=setTimeout(()=>speak(next.id,true),300)
+    else stop()
+   }
+  })
+ }catch(e){
+  if(token!==job||isCancel(e))return
+  if(chain){
+   const next=voices[voices.indexOf(current)+1]
+   if(next){state('idle',current.name+' をスキップ');autoTimer=setTimeout(()=>speak(next.id,true),900);return}
+  }
+  fail(e)
+ }
+}
+function toggle(){
+ if(mode!=='idle'||sequence){stop();if(asr)drawResults();return}
+ if(!asr)speak()
+ else if(input)start(input,job)
+}
+function initVoices(){
+ for(const [k,name,note,speaker,vs] of groups){
+  const row=document.createElement('div')
+  row.className='v'+(vs.length>1?' multi':'')
+  row.dataset.key=k
+  const variants=vs.length===1?'':'<div class="choices">'+vs.map(([id,label])=>'<button class="choose" data-pick="'+id+'" aria-label="'+name+' '+label+'">'+label+'</button>').join('')+'</div>'
+  row.innerHTML='<button class="m">'+glyph(k)+'<span><strong>'+name+(note?'<small>'+note+'</small>':'')+'</strong><span class="meta"><span class="speaker"></span></span></span></button><div class="right">'+variants+'<button class="playRow"></button></div>'
+  row.onclick=e=>{
+   const id=e.target.closest('[data-pick]')?.dataset.pick||selected.get(k)
+   if(current.id===id&&mode!=='idle')stop()
+   else speak(id)
+  }
+  $('voices').append(row)
+ }
+}
+$('play').onclick=toggle
+for(const direction of ['prev','next'])$(direction).onclick=()=>{
+ speak(voices[(voices.indexOf(current)+(direction==='prev'?-1:1)+voices.length)%voices.length].id)
+}
+$('sentenceForm').onsubmit=e=>{e.preventDefault();speak()}
+$('line').oninput=()=>{
+ stop();clip=null;state('idle',idle);$('reading').textContent='読みが違うときは、かなに書き換えてね。'
+}
+$('example').onclick=()=>{
+ const line=$('line')
+ line.value=phrases[(phrases.indexOf(line.value)+1)%phrases.length]
+ line.oninput()
+ speak()
+}
+$('auto').onclick=()=>{
+ if(sequence){stop();return}
+ stop()
+ if(!$('line').value.trim()){error('文章を入力してください。');return}
+ sequence=true
+ $('auto').setAttribute('aria-pressed','true')
+ $('auto').querySelector('span').textContent='連続再生を止める'
+ speak(voices[0].id,true)
+}
+function nightLight(){
+ night=!night
+ scene?.lighting(night)
+ $('lamp').innerHTML=icon(night?'sun':'moon')
+}
+$('lamp').onclick=nightLight
+async function room(){
+ try{
+  const {room}=await import('./scene.mjs')
+  scene=room($('room'),toggle,nightLight,()=>(asr?$('answer'):$('line')).focus())
+  $('room').onwheel=null
+  scene.lighting(night)
+ }catch{ $('room').hidden=true;$('lamp').hidden=true }
+ let last=0
+ function frame(ms){
+  requestAnimationFrame(frame)
+  if(document.hidden||$('sheet').open)return
+  const active=!!source||!!meter
+  if(ms-last<(active?28:75))return
+  last=ms
+  let volume=0
+  if(source){
+   const x=activeClip(),at=coef()-source.at
+   if(x){
+    const pos=Math.floor(at*x.rate)
+    let level=0
+    for(let i=Math.max(0,pos-340);i<Math.min(x.samples.length,pos+340);i+=4)level+=x.samples[i]**2
+    volume=Math.min(1,Math.sqrt(level/170)*(x.gain||1)*5.2)
+    paintWave(at/duration())
+   }
+  }
+  if(meter){
+   const buf=new Float32Array(128);meter.getFloatTimeDomainData(buf)
+   volume=Math.min(1,8*Math.max(...buf.map(Math.abs)))
+  }
+  if(scene&&($('screen').getBoundingClientRect().bottom>0||!$('mini').hidden)){
+   scene.frame(ms/1000,mode,volume,'',volume)
+   if(!$('mini').hidden){
+    const c=$('room'),g=$('peek').getContext('2d')
+    const width=Math.min(c.width,c.height*1.55)
+    g.drawImage(c,(c.width-width)/2,0,width,c.height,0,0,180,116)
+   }
+  }
+ }
+ requestAnimationFrame(frame)
+}
+window.addEventListener('resize',()=>paintWave(0))
+
+function tab(mic){
+ stop();asr=mic
+ $('tts').hidden=$('library').hidden=$('prev').hidden=$('next').hidden=mic
+ $('asr').hidden=$('recognizers').hidden=!mic
+ $('listenTab').setAttribute('aria-pressed',!mic)
+ $('hearTab').setAttribute('aria-pressed',mic)
+ choose(current)
+ state('idle',idle);drawResults()
+}
+$('listenTab').onclick=()=>tab(false)
+$('hearTab').onclick=()=>tab(true)
+$('toAsr').onclick=async()=>{
+ const text=$('line').value.trim()
+ if(!text){error('文章を入力してください。');return}
+ stop()
+ const token=job
+ try{
+  audio()
+  if(!clip||clip.text!==text){
+   state('think','声をつくっています')
+   const r=await request({id:current.id,text})
+   if(token!==job)return
+   clip={...r,id:current.id,text}
+  }
+  const b=context.createBuffer(1,clip.samples.length,clip.rate);b.copyToChannel(clip.samples,0)
+  const pcm=await mono(b)
+  if(token!==job)return
+  tab(true)
+  const padded=new Float32Array(pcm.length+7680)
+  padded.set(pcm,3840)
+  accept(padded,current.name,clip.kana)
+ }catch(e){fail(e)}
+}
+function drawResults(){
+ $('delete').hidden=!input
+ $('runAsr').disabled=!input
+ $('clipLabel').textContent=input?'再生ボタンで元の音を確認できます。':'録音は12秒まで。合成した声も「この声を認識」から試せます。'
+ $('delete').textContent=input?.origin?'音声を外す':'録音を消す'
+ for(const id of profiles){
+  const item=$('a'+id)
+  const x=results[id],line=item.querySelector('.answer')
+  item.querySelector('button').disabled=!input
+  item.classList.toggle('active',runId===id)
+  item.querySelector('.right').textContent=runId===id?'認識中…':x?unitTime(x.ms):'認識する'
+  line.hidden=!x
+  if(!x)continue
+  line.replaceChildren(x.heard||'（聞き取れませんでした）')
+  const caption=document.createElement('small')
+  const raw=$('answer').value.normalize('NFKC').trim(),answer=normalize(raw)
+  const errors=edit(answer,normalize(x.heard))
+  caption.textContent='RTF '+x.rtf.toFixed(3)+(raw?(!answer||/[^ぁ-ゖァ-ヶー、。！？!?・\s]/u.test(raw)?'　正解はかなで入力してください。':errors?'　誤り '+errors+' 字　CER '+(100*errors/answer.length).toFixed(1)+'%':'　全文一致'):'')
+  line.append(caption)
+ }
+}
+function initProfiles(){
+ for(const [j,k] of profiles.entries()){
+  const row=document.createElement('div'),a=ASR[k]
+  row.className='v listenRow';row.id='a'+k
+  row.innerHTML='<button class="m">'+glyph(groups[j][0])+'<span><strong>'+a.name+'</strong><span class="meta">'+a.note+' · '+bytes(a.bytes)+'</span></span><span class="right"></span></button><div class="answer"></div>'
+  row.querySelector('button').onclick=()=>recognize([k])
+  $('asrRows').append(row)
+ }
+}
+async function recognize(ids){
+ if(!input){error('先に音声を録音するか、ファイルを選んでください。');return}
+ stop()
+ const token=job
+ try{
+  $('runAsr').textContent='中止'
+  for(const id of ids){
+   runId=id;state('think',ASR[id].name+'で認識中');drawResults()
+   const r=await request({id,pcm:input.samples})
+   if(token!==job)return
+   results[id]=r
+  }
+  stop();drawResults()
+ }catch(e){if(!isCancel(e)){fail(e);drawResults()}}
+}
+$('runAsr').onclick=()=>{if(runId){stop();drawResults()}else recognize(profiles)}
+$('answer').oninput=drawResults
+function accept(samples,name,truth=''){
+ stop()
+ input={samples,rate:16000,name,origin:!!truth}
+ $('answer').value=truth
+ results={};state('idle',idle);drawResults()
+ recognize(['12'])
+}
+$('delete').onclick=()=>{
+ stop();input=null;results={};$('answer').value='';state('idle',idle);drawResults()
+}
+async function mono(buffer){
+ if(buffer.duration>12.001||buffer.duration<.15)throw Error('0.15〜12秒の音声を選んでください。')
+ const off=new OfflineAudioContext(1,Math.min(192000,Math.ceil(buffer.duration*16000)),16000)
+ const n=off.createBufferSource()
+ n.buffer=buffer;n.connect(off.destination);n.start()
+ return (await off.startRendering()).getChannelData(0).slice()
+}
+async function decode(file,name,token){
+ if(file.size>12*1024*1024)throw Error('12 MiB 以内の音声を選んでください。')
+ const samples=await mono(await audio().decodeAudioData(await file.arrayBuffer()))
+ if(token===job)accept(samples,name)
+}
+$('fileBtn').onclick=()=>{stop();$('file').click()}
+$('file').onchange=async()=>{
+ const f=$('file').files[0]
+ $('file').value=''
+ if(!f)return
+ stop()
+ try{await decode(f,'音声ファイル',job)}catch(e){fail(e)}
+}
+function endRecord(discard){
+ if(!recorder)return
+ const {rec,stream,timer,mic}=recorder
+ recorder=null;clearInterval(timer)
+ mic.disconnect();meter=null
+ if(discard)rec.onstop=null
+ if(rec.state!=='inactive')rec.stop()
+ stream.getTracks().forEach(t=>t.stop())
+ $('record').classList.remove('active')
+ $('record').innerHTML=icon('mic')+'録音する'
+ state('idle',idle)
+}
+$('record').onclick=async()=>{
+ if(recorder){endRecord(false);return}
+ stop()
+ const token=job
+ let stream
+ try{
+  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw Error('録音できない環境です。音声ファイルを選んでください。')
+  const ctx=audio()
+  stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1}})
+  if(job!==token){stream.getTracks().forEach(t=>t.stop());return}
+  const rec=new MediaRecorder(stream),chunks=[]
+  rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)}
+  rec.onerror=()=>{endRecord(true);error('録音できませんでした。')}
+  rec.onstop=async()=>{
+   if(recorder?.rec===rec)endRecord(false)
+   if(token!==job)return
+   try{await decode(new Blob(chunks,{type:rec.mimeType}),'マイク録音',token)}
+   catch(e){fail(e)}
+  }
+  const mic=ctx.createMediaStreamSource(stream)
+  meter=ctx.createAnalyser();meter.fftSize=256;mic.connect(meter)
+  rec.start()
+  const begin=performance.now()
+  const timer=setInterval(()=>{
+   const s=(performance.now()-begin)/1000
+   $('state').textContent='録音中　'+s.toFixed(1)+' 秒'
+   if(s>11.4)endRecord(false)
+  },100)
+  recorder={rec,stream,mic,timer}
+  $('record').classList.add('active');$('record').innerHTML=icon('stop')+'停止して認識'
+  state('listen','聞いています')
+ }catch(e){
+  stream?.getTracks().forEach(t=>t.stop());meter=null
+  fail(e.name==='NotAllowedError'?Error('マイクを使えません。音声ファイルからも試せます。'):e)
+ }
+}
+
+let running=false,scores=[],last=''
+function chart(){
+ $('scores').replaceChildren()
+ for(const r of scores){
+  const tr=document.createElement('tr')
+  for(const v of [r.name,bytes(r.bytes),r.error?'未計測':unitTime(r.ms),r.error?'—':r.rtf.toFixed(4)]){
+   const td=document.createElement('td');td.textContent=v;tr.append(td)
+  }
+  $('scores').append(tr)
+ }
+ $('progress').value=scores.length
+ $('csv').disabled=!scores.length||running
+}
+$('run').onclick=()=>{
+ stop()
+ const text=$('line').value.trim()
+ if(!text){error('文章を入力してください。');return}
+ if(text!==last){scores=[];$('msg').textContent=''}
+ last=text
+ $('benchText').textContent='「'+text+'」'
+ chart()
+ $('sheet').showModal()
+}
+$('close').onclick=()=>$('sheet').close()
+function finish(){
+ running=false;stop()
+ $('measure').textContent='計測を始める'
+ chart()
+}
+$('sheet').onclose=finish
+$('measure').onclick=async()=>{
+ if(running){finish();$('msg').textContent='中止しました。';return}
+ stop()
+ const token=job
+ running=true;scores=[];chart()
+ $('measure').textContent='中止'
+ try{
+  for(const v of voices){
+   $('msg').textContent=(scores.length+1)+' / 16　'+v.name
+   try{
+    const r=await request({id:v.id,text:last,bench:true})
+    if(token!==job)return
+    scores.push({...v,...r})
+   }catch(e){if(isCancel(e))return;scores.push({...v,error:e.message})}
+   chart()
+  }
+  $('msg').textContent=scores.filter(r=>!r.error).length+' / 16 モデルを計測しました。'
+ }finally{if(token===job)finish()}
+}
+$('csv').onclick=()=>{
+ const rows=[['engine','speaker','acoustic_data_B','synthesis_ms','RTF','rate_Hz'],...scores.map(v=>[v.name,v.speaker,v.bytes,v.ms?.toFixed(3),v.rtf?.toFixed(5),v.rate])]
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}))
+ a.download='stackchan-voices.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),15000)
+}
+function leave(){if(running)finish();else stop();drawResults()}
+window.addEventListener('pagehide',leave)
+document.addEventListener('visibilitychange',()=>{if(document.hidden)leave()})
+initVoices();initProfiles();tab(location.hash==='#mic');room()

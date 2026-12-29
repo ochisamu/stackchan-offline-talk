@@ -1,0 +1,82 @@
+mame-tts
+Copyright 2026 shunmoridev
+
+このソフトウェアは Apache License 2.0 で配布します。全文は LICENSE を参照してください。
+
+----------------------------------------------------------------------
+chibi-tts
+https://github.com/simulacra-inc/chibi-tts
+Copyright 2026 Sakasegawa
+Apache License 2.0 (LICENSES/chibi-tts.txt)
+
+mame-tts は chibi-tts を次のように利用し、変更しています。
+- src/chibi-tts-looped-cnn.js: 音素とピッチの入力形式、無声化の規則、波形を作る信号処理を、
+  Python から JavaScript へ書き直しました。
+- models/chibi-tts-looped-cnn.bin: chibi-tts-small 0.1.0 が出す「音素の長さ」と「声の設定値」を
+  手本に、構造の異なる小さなモデルを一から学習しました。手本には、あらかじめ英語の
+  音素と声を足しています。chibi-tts の重みそのものは
+  含みません。声の名前 yamato と mio は chibi-tts のものです。
+- training/chibi-tts-looped-cnn/: 学習時に chibi-tts を手本として呼び出します。
+
+chibi-tts-looped-cnn は非公式の派生モデルで、chibi-tts の作者が作成または承認した
+ものではありません。
+
+chibi-tts の README によると、同プロジェクトは声の学習に Irodori-TTS v4.1-Small と
+Semantic-DACVAE-Japanese-32dim (Aratako, MIT) の合成音声を使っています。
+
+----------------------------------------------------------------------
+tiny-voca
+https://github.com/n4ze3m/tiny-voca
+作者: Muhammed Nazeem (n4ze3m)
+Apache License 2.0 (全文は LICENSE と同じ)
+
+chibi-tts のコードの出発点になった英語TTSです。ソースフィルタ方式の波形生成と、
+声の設定値の構成 (有声側のケプストラム 80+16、雑音側 32 など) は tiny-voca から
+chibi-tts に受け継がれたもので、mame-tts は chibi-tts を通じて利用し、src/chibi-tts-looped-cnn.js で
+JavaScript へ書き直しました。tiny-voca の重みとデータは使っていません。
+
+----------------------------------------------------------------------
+Haqumei
+https://github.com/o24s/haqumei
+Apache License 2.0 (辞書の naist-jdic、UniDic、Open JTalk は BSD-3-Clause)
+
+models/mame-yomi.bin の学習で、読みとアクセントの正解を付けるために使いました。
+Haqumei のコードと辞書は含みません。
+
+----------------------------------------------------------------------
+IPA辞書 (mecab-ipadic)
+https://github.com/taku910/mecab/tree/master/mecab-ipadic
+Copyright 2000, 2001, 2002, 2003 Nara Institute of Science and Technology.
+All Rights Reserved. (LICENSES/ipadic.txt)
+
+models/mame-yomi.bin の、文字ごとの読み候補の一部を補うために使いました。
+
+----------------------------------------------------------------------
+Kokoro-82M
+https://huggingface.co/hexgrad/Kokoro-82M
+作者: hexgrad
+Apache License 2.0
+
+声の英語を学習するために、合成した英語音声を手本として使いました。声の名前 heart と
+michael は、Kokoro の af_heart と am_michael から取っています。Kokoro のコードと重みは
+含みません。
+
+----------------------------------------------------------------------
+CMUdict
+https://github.com/cmusphinx/cmudict
+Copyright (C) 1993-2015 Carnegie Mellon University (LICENSES/cmudict.txt)
+
+models/english.bin は、CMUdict の発音を学習したモデルに、間違える単語の発音を足したものです。
+
+----------------------------------------------------------------------
+chibi-yomi
+https://huggingface.co/simulacra-inc/chibi-yomi
+配布元: simulacra-inc
+Apache License 2.0 (全文は LICENSE と同じ。配布ページに著作権表示は見当たりません。2026-12-26 確認)
+
+models/english.bin の片仮名の読みは、chibi-yomi の words.tsv から学習し、モデルが間違える
+単語には words.tsv の読みとの違いを例外として入れています。chibi-yomi のコードと重みは
+含みません。
+
+----------------------------------------------------------------------
+学習に使った文章の出所は docs/DATA.md にあります。

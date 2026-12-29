@@ -3,7 +3,7 @@ const {chromium}=require('playwright')
 const assert=require('node:assert/strict')
 const fs=require('node:fs')
 async function main(){
- const root=process.argv[2]||'http://127.0.0.1:8047/lab/'
+ const root=process.argv[2]||'http://127.0.0.1:8047/lab/compare.html'
  const b=await chromium.launch({executablePath:process.env.CHROME||'/usr/bin/google-chrome',args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
  try{
  const p=await b.newPage({viewport:{width:1280,height:950}})

@@ -1,0 +1,13 @@
+tsubu-tts
+
+This page and its program contain or build on the following works.
+
+- awa-tts (https://github.com/sizumita/awa-tts), Copyright 2026 awa-tts contributors, Apache License 2.0
+  The kanji reader (awa_g2p.wasm and awa-g2p-5kb.ag2u) is included unchanged inside tsubu.bin.
+  The kana front end of the speech engine (src/engine.js) is a JavaScript port, changed for tsubu-tts.
+- chibi-tts (https://github.com/simulacra-inc/chibi-tts), Apache License 2.0
+  Phoneme set and accent handling follow it.
+- VoxCPM2 (https://github.com/OpenBMB/VoxCPM), Apache License 2.0
+  The speech used to train the voice was generated with it. No part of it is included here.
+
+Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0

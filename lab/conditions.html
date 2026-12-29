@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="../demo/src/icon-192.png"><title>モデルと利用条件｜スタックチャンの音声ラボ</title>
+<link rel="stylesheet" href="studio.css">
+<style>
+main.terms{max-width:780px;width:90%;margin:2rem auto;line-height:1.9}section{margin:20px 0;background:white;padding:clamp(1rem,4vw,2rem);border-radius:18px;border:1px solid var(--line)}h2{margin-bottom:10px}p+p,dd{margin-top:8px}dt{font-weight:bold;margin-top:16px}dd{margin-left:0}main a{color:var(--teal)}ul{padding-left:1.4em}
+</style></head>
+<body><main class="terms">
+<a href="./">← 音声ラボに戻る</a>
+<section>
+<h1>音声モデルと利用条件</h1>
+<p>入力した文章をブラウザでかなに変換し、各エンジンで波形を作ります。音声の再生には、極端な音量差を抑えるため文ごとに一定のゲインをかけています。録音や入力文をサーバーに送信する機能はありません。</p>
+<p>サイズは音響データのバイト数です。1 KB は1,000バイトです。形式や圧縮方法、収録話者数が異なり、読みモデルやプログラムの容量は含みません。一括計測は各エンジンに同じかなを渡してから波形ができるまでの処理です。初回のモデル取得、漢字からの読み変換、再生は含みません。</p>
+</section>
+<section id="koyori">
+<h2>音声合成：Koyori-TTS（Koyori）</h2>
+<p>話者は Koyori です。Nano、Pico、Zero には <a href="voices/Koyori-TTS-Nano/LICENSE-model.md">Koyori Model License 2.0</a> と <a href="voices/Koyori-TTS-Nano/speakers/koyori/NOTICE.md">Koyori Voice Terms 1.0</a> が適用されます。</p>
+<ul>
+<li>生成音声は完成作品や製品に組み込んで公開・販売できます。生成音声のクレジットは任意です。</li>
+<li>音声素材集や学習用データセットなど、第三者が再利用するための音声素材としての配布・販売はできません。</li>
+<li>生成音声から学習・蒸留したモデルを第三者に配布するなど、声質の再提供は禁止されています。</li>
+<li>本人の明示的な同意のない声の複製やなりすまし、詐欺、欺く目的の偽音声、虚偽情報の拡散に使用しないでください。</li>
+</ul>
+<p>モデルを再配布する際は、共通規約・話者規約・必要な権利表示とライセンスを同梱し、変更点を記載してください。次の配布先にも同じ条件の引き継ぎを求めてください。各版の規約と権利表示は以下に同梱しています。</p>
+<dl>
+<dt><a href="https://github.com/yossy79/Koyori-TTS-Nano">Koyori-TTS Nano</a> · yossy</dt>
+<dd>公式ブラウザ版の Wasm 部分を取り出し、読みをかなで直接入力します。表示は音響用の配列の合計です。<a href="voices/Koyori-TTS-Nano/THIRD_PARTY_NOTICES.md">権利表示</a> · <a href="voices/Koyori-TTS-Nano/WASM-NOTICES.txt">Wasm</a> · <a href="voices/Koyori-TTS-Nano/speakers/koyori/tatoeba.tsv">Tatoeba</a></dd>
+<dt><a href="https://github.com/yossy79/Koyori-TTS-Pico">Koyori-TTS Pico</a> · yossy</dt>
+<dd>公式の JS エンジンに996バイトのモデルを渡します。<a href="voices/Koyori-TTS-Pico/THIRD_PARTY_NOTICES.md">権利表示</a> · <a href="voices/Koyori-TTS-Pico/speakers/koyori/tatoeba.tsv">Tatoeba</a></dd>
+<dt><a href="https://github.com/yossy79/Koyori-TTS-Zero">Koyori-TTS Zero</a> · yossy</dt>
+<dd>マイコン用の C 実装からシリアル入出力を置き換えて Wasm 化しました。16 kHz の波形を出力します。サイズは公式モデルカードの話者データ合計です。<a href="voices/Koyori-TTS-Zero/THIRD_PARTY_NOTICES.md">権利表示</a></dd>
+</dl>
+</section>
+<section>
+<h2>mio と軽量モデル</h2>
+<p>本ページは非公式の試聴用実装です。作者や実在の人物のなりすまし、無断の声の模倣、誤情報の拡散に使用しないでください。</p>
+<dl>
+<dt><a href="https://github.com/simulacra-inc/chibi-tts">chibi-tts</a> · 逆瀬川さん / Simulacra, Inc.</dt>
+<dd>原版は chibi-runtime の INT4 音響重みと Wasm を使用。読み・音素は mame の処理で用意します。蒸留版とハイブリッドには、<a href="https://github.com/Corvelis/chibi-tts-esp32">あいろぐさん（ailog）の chibi-tts-esp32</a> の成果を使用しています。<a href="../demo/licenses/chibi-NOTICE.md">変更点</a> · <a href="../demo/licenses/chibi-tts-esp32-NOTICE.txt">権利表示</a></dd>
+<dt><a href="https://github.com/shunmoridev/mame-tts">mame-tts</a> · shunmoridev</dt>
+<dd>音響モデルと漢字入力の mame-yomi を使用。実機版の mame × chibi は mame のエンコーダーと蒸留デコーダーを組み合わせたものです。<a href="voices/mame-tts/NOTICE">NOTICE</a></dd>
+<dt><a href="https://github.com/satoru-net/kome-tts">kome-tts</a> · satoru-net</dt>
+<dd>min、30k、標準は上流の圧縮済みデータとスタンドアロン版を使います。kome-30k 実機版は mio を再蒸留して実機用に変換したものです。サイズには圧縮方法の違いも含まれます。<a href="voices/kome-tts/NOTICE">NOTICE</a></dd>
+<dt><a href="https://github.com/sizumita/awa-tts">awa-tts</a> · sizumita</dt>
+<dd>日本語版の4種類の音声モデルと Wasm を使用。実機用のかな・アクセント処理には同じく sizumita さんの <a href="../demo/licenses/LexiBit-Yomi.md">LexiBit-Yomi</a> を使っています。</dd>
+<dt><a href="https://github.com/852wa/tsubu-tts">tsubu-tts</a> · 852wa</dt>
+<dd>505バイトのささやき声モデルを使用し、公式の JS エンジンをモジュールとして読み込めるようにしました。<a href="voices/tsubu-tts/NOTICE.txt">NOTICE</a></dd>
+</dl>
+<p>実機への移植では <a href="https://github.com/kyoro/tts-esp32">kyoro さんの ESP32 向け実装</a> も参考にしています。</p>
+</section>
+<section>
+<h2>音声認識と3Dの部屋</h2>
+<p><a href="../demo/licenses/chibi-asr-NOTICE.md">chibi-asr と移植元</a> · <a href="../demo/licenses/FLEURS.md">Google FLEURS</a> · <a href="../demo/licenses/three.txt">Three.js</a> · <a href="../demo/credits.html">3Dの部屋のクレジット</a></p>
+<p><a href="../demo/licenses/LICENSE">Apache-2.0</a> · <a href="../demo/licenses/NOTICE">プロジェクトの権利表示</a> · <a href="voices/versions.json">モデルの取得元と版</a> · <a href="https://github.com/ochisamu/stackchan-offline-talk/tree/gh-pages/lab">変更点とソース</a></p>
+</section></main></body></html>
