@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f7f8f4">
+<title>スタックチャンの音声ラボ｜ASR・TTSを比べる</title>
+<link rel="icon" href="../demo/src/icon-192.png">
+<meta name="description" content="認識モデル6種類とmio音声合成3種類。スタックチャンの容量、ブラウザでの処理速度と認識結果を、同じ声で比べてみよう。">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.mjs"></script>
+</head>
+<body>
+<header><div class="wrap top">
+ <a class="brand" href="../"><svg viewBox="0 0 44 40" width="40" aria-hidden="true"><rect x="2" y="2" width="40" height="32" rx="10" fill="#194642"/><g fill="#d0fbea"><circle cx="13" cy="17" r="2.4"/><circle cx="31" cy="17" r="2.4"/></g><path d="M19 20q3 5 6 0" fill="none" stroke="#d0fbea" stroke-width="2.2" stroke-linecap="round"/><rect x="12" y="35" width="20" height="4" rx="2" fill="#194642"/></svg>スタックチャン<span>音声ラボ</span></a>
+ <a class="back" href="../demo/">3Dの部屋へ <span>↗</span></a>
+</div></header>
+<main class="wrap">
+ <section class="intro">
+  <div><h1>音声モデルを比べる</h1><p>声はどちらも mio。認識と合成の組み合わせを変えてみよう。</p></div>
+  <div class="actions"><button id="share" class="light">リンクをコピー</button><button id="reset">初期設定に戻す</button></div>
+ </section>
+ <section aria-label="構成を選ぶ" class="pair configs" id="configs"></section>
+ <nav aria-label="比較の種類" id="tabs">
+  <button data-page="summary" aria-pressed="true">比較結果</button>
+  <button data-page="try">声で試す</button>
+  <button data-page="all">全18構成</button>
+  <button data-page="detail">ベンチマーク</button>
+  <button data-page="board">実機の記録</button>
+ </nav>
+ <section id="measure">
+  <div><strong id="source">参考値を読み込み中</strong><small id="caption">ブラウザでの処理時間・メモリ・認識結果</small></div>
+  <div class="actions"><button id="defaultStats" hidden>参考値に戻す</button><button id="csv">CSV ↓</button>
+  <button class="primary" id="bench" title="初回は約44 MiB を読み込みます">この端末で測る</button></div>
+ </section>
+ <div class="status" id="status" hidden><div><span id="message" role="status"></span><button id="cancel">中止</button></div><progress id="progress" max="1"></progress></div>
+ <div class="alert" id="error" role="alert" hidden></div>
+ <section data-view="summary">
+  <div class="panel flash">
+   <div class="title"><h2>フラッシュ使用量 <small>概算</small></h2><span class="pill">ESP32-S3 &nbsp; 16 MiB</span></div>
+   <div id="bars"></div>
+   <div id="legend" class="legend"></div>
+   <details><summary>容量の内訳と設定</summary>
+    <div class="options"><label><input type="checkbox" id="extra" checked> 対話拡張を含める</label><label><input type="checkbox" id="wake" checked> 呼びかけを含める</label></div>
+    <div id="sizes"></div>
+    <p class="note">試作113のアプリと対話モデルに、選んだ音声データを足した試算です。オプションは容量にだけ反映します。領域の境界、テスト用音声、ビルドによる差があるため、空きがあっても実機に載るとは限りません。</p>
+   </details>
+  </div>
+  <div class="pair" id="metrics"></div>
+  <div class="next"><button data-open="try">同じ声で試す →</button><button data-open="detail">認識結果を1件ずつ見る →</button></div>
+ </section>
+ <section data-view="try" hidden>
+  <div class="panel">
+   <div class="title"><h2>mio で聴き比べる</h2><span class="pill">TTS · 24 kHz</span></div>
+   <p class="note">同じ文章から音声を合成します。読みが違ったら、かなに書き換えてください。</p>
+   <form id="speak"><input id="sentence" type="text" value="今日は疲れました" maxlength="48" aria-label="読み上げる日本語" required autocomplete="off"><button class="primary" type="submit">音声をつくる</button></form>
+   <div id="examples" class="chips"></div><p id="reading" role="status"></p>
+   <div id="clips" class="pair"></div>
+  </div>
+  <div class="panel">
+   <div class="title"><h2>同じ音声で認識を試す</h2><span class="pill">ASR · 16 kHz</span></div>
+   <p class="note">12秒以内の録音、または上で合成した音声を使えます。音声はブラウザの中で処理し、サーバーに送信しません。</p>
+   <div class="actions"><button id="mic" class="primary">録音する</button><button id="fileBtn">音声ファイルを選ぶ</button><input type="file" id="file" accept="audio/*" hidden></div>
+   <p id="recording" role="status"></p>
+   <div id="sample" hidden><div class="actions"><strong id="sampleName"></strong><button id="listen">元の音を再生</button><button id="again">再認識</button><button id="forget">音声を消す</button></div>
+    <label class="answer">正解の読み（任意）<input id="truth" type="text" maxlength="120" placeholder="ひらがな・カタカナで入力" autocomplete="off"></label>
+   </div>
+   <div id="texts" class="pair" aria-live="polite"></div>
+  </div>
+ </section>
+ <section data-view="all" hidden><div class="panel">
+  <div class="title"><h2>全18構成の比較</h2><select id="gridType" aria-label="比較する項目">
+   <option value="flash">フラッシュ使用量</option><option value="weights">音声モデルの重み</option><option value="time">ASR ＋ TTS 処理時間</option><option value="memory">Wasm メモリ合計</option><option value="match">声ごとの認識一致</option>
+  </select></div>
+  <div class="actions"><p class="note">マスを押して構成を変更</p><select id="target" aria-label="変更する構成"><option value="1">B を変更</option><option value="0">A を変更</option></select></div>
+  <div id="grid"></div><p id="gridNote" class="note"></p>
+ </div></section>
+ <section data-view="detail" hidden><div class="panel">
+  <div class="title"><h2>同じ18本で音声認識</h2><button id="download">測定データ ↓</button></div>
+  <p class="note">日本語6文を3種類の TTS で合成し、全モデルに同じ音声を入力します。文字の誤りがある結果に色を付けています。</p>
+  <div id="totals"></div>
+  <div class="title gap"><h3>入力と認識結果</h3><select id="filter" aria-label="合成モデルで絞り込み"><option value="">すべての音声</option></select></div>
+  <div id="rows"></div>
+ </div>
+ <div class="panel"><h2>6文の音声合成</h2><div id="speechRows"></div></div>
+ </section>
+ <section data-view="board" hidden><div class="panel">
+  <div class="title"><h2>実機での認識待ち時間</h2><span class="pill">K151 · ESP32-S3</span></div>
+  <p class="note">開発当時の診断ビルドで、それぞれ同じ録音を1回ずつ再生した結果です。上の構成で選んだ ASR に印を付けます。単独の4層・6層は同じ条件の記録がありません。</p>
+  <div id="historical"></div>
+  <p class="note">待ち時間は発話終了の判定から文字の確定まで。録音中に処理を進めているので、2 ms の例は判定時点でほぼ処理済みです。12層では終了判定も変わり、処理した区間が約200 ms 短くなっています。PSRAM は各診断時の最小空き容量です。</p>
+ </div><div class="panel"><h2>人の読み上げでの認識精度</h2>
+  <p class="note">開発当時に PC で評価した日本語 FLEURS 238件と、間や音量を変えた合成短文382件。12層版は初回評価です。短文の一部は調整にも使っています。</p>
+  <div id="fleurs"></div>
+  <p class="note">評価の詳細　<a href="https://github.com/ochisamu/stackchan-offline-talk/blob/main/stackchan/asr_s3/distill/NINE.md">9層の蒸留</a>　<a href="https://github.com/ochisamu/stackchan-offline-talk/blob/main/stackchan/asr_s3/distill/FULL12.md">12層の量子化</a></p><p class="note"><a href="../quick.html">実機の声を聴く　mio の蒸留と高速化の記録 ↗</a></p>
+ </div></section>
+ <details class="panel" id="method"><summary>測定方法と数字の読み方</summary>
+  <p>端末で測ると、初回はモデルを含め約44 MiB を読み込みます。速度は WebAssembly SIMD・1スレッドでの推論時間です。実機の2コア処理、録音中の先読み、発話終了の判定、対話モデル、ダウンロード、初期化と再生待ちは含みません。端末や負荷によって変わります。</p>
+  <p>各モデルを1回動かしてから、1文につき合成を3回、認識を2回測り、中央値の平均を表示します。RTF は処理時間の合計を音声の長さの合計で割った値です。小さいほど高速です。</p>
+  <p>合成は指定したかなから波形が完成するまで。最後の波形を 16 kHz に変換し、前後に各240 ms の無音を足して認識します。4＋6層と4＋9層は短文の確信度などを使って再判定し、2.5秒を超える入力では深い方を使います。</p>
+  <p>文字誤り率（CER）はひらがなにそろえた後の挿入・削除・置換の合計を正解の総文字数で割った値です。長音や表記の違いも数えます。mio の合成音声だけを使った小規模テストなので、実際の会話での精度とは異なります。</p>
+  <p>メモリはテスト終了時の各 Wasm の sbrk(0) です。重み・静的領域・予約スタック1 MiB・ヒープの終端までを含みます。ブラウザ全体の使用量や ESP32-S3 の PSRAM 使用量は示しません。1 MiB は 1,048,576 バイトです。</p>
+ </details>
+</main>
+<footer class="wrap"><span>StackChan Offline Talk</span><a href="../demo/credits.html">クレジット</a><a href="https://github.com/ochisamu/stackchan-offline-talk/tree/gh-pages/lab/src">ソース・測定手順 ↗</a></footer>
+<noscript>比較には JavaScript を有効にしてください。</noscript>
+</body>
+</html>

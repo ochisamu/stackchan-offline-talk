@@ -1,0 +1,1599 @@
+{
+ "version": "137.0.7151.119",
+ "arch": "linux x64",
+ "results": {
+  "4": {
+   "records": [
+    {
+     "i": 0,
+     "voice": "kome",
+     "duration": 1589.31,
+     "ms": 19.8,
+     "times": [
+      20.2,
+      19.4
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "kome",
+     "duration": 1749.31,
+     "ms": 22.4,
+     "times": [
+      21.8,
+      23
+     ],
+     "heard": "はれーかべたい",
+     "errors": 2
+    },
+    {
+     "i": 2,
+     "voice": "kome",
+     "duration": 2144,
+     "ms": 28.75,
+     "times": [
+      28.8,
+      28.7
+     ],
+     "heard": "じょうわつかれました",
+     "errors": 1
+    },
+    {
+     "i": 3,
+     "voice": "kome",
+     "duration": 2069.31,
+     "ms": 27.45,
+     "times": [
+      27.3,
+      27.6
+     ],
+     "heard": "いちょうがんわれで",
+     "errors": 5
+    },
+    {
+     "i": 4,
+     "voice": "kome",
+     "duration": 2165.31,
+     "ms": 30.25,
+     "times": [
+      31.1,
+      29.4
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "kome",
+     "duration": 2688,
+     "ms": 35.45,
+     "times": [
+      35.8,
+      35.1
+     ],
+     "heard": "あしたいっしょにわそぼん",
+     "errors": 4
+    },
+    {
+     "i": 0,
+     "voice": "hybrid",
+     "duration": 1525.31,
+     "ms": 20.2,
+     "times": [
+      20.2,
+      20.2
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "hybrid",
+     "duration": 1813.31,
+     "ms": 22.85,
+     "times": [
+      22.5,
+      23.2
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "hybrid",
+     "duration": 2197.31,
+     "ms": 30,
+     "times": [
+      29.4,
+      30.6
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "hybrid",
+     "duration": 2026.63,
+     "ms": 26.8,
+     "times": [
+      27.3,
+      26.3
+     ],
+     "heard": "たいちょうがわれいです",
+     "errors": 1
+    },
+    {
+     "i": 4,
+     "voice": "hybrid",
+     "duration": 2229.31,
+     "ms": 28.6,
+     "times": [
+      28.9,
+      28.3
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "hybrid",
+     "duration": 2624,
+     "ms": 34.6,
+     "times": [
+      34.3,
+      34.9
+     ],
+     "heard": "あしたもいっしょにあそぼんね",
+     "errors": 1
+    },
+    {
+     "i": 0,
+     "voice": "chibi",
+     "duration": 1429.31,
+     "ms": 18.6,
+     "times": [
+      18.2,
+      19
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "chibi",
+     "duration": 1856,
+     "ms": 24.35,
+     "times": [
+      24.6,
+      24.1
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "chibi",
+     "duration": 1962.63,
+     "ms": 26.15,
+     "times": [
+      26.3,
+      26
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "chibi",
+     "duration": 2112,
+     "ms": 27.1,
+     "times": [
+      27.4,
+      26.8
+     ],
+     "heard": "たいちょうがわれいです",
+     "errors": 1
+    },
+    {
+     "i": 4,
+     "voice": "chibi",
+     "duration": 2186.63,
+     "ms": 29.85,
+     "times": [
+      30.8,
+      28.9
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "chibi",
+     "duration": 2645.31,
+     "ms": 35.5,
+     "times": [
+      35.9,
+      35.1
+     ],
+     "heard": "あしたもいっしゃにあそぼんね",
+     "errors": 2
+    }
+   ],
+   "extent": 6406144,
+   "allocated": 3942144,
+   "loaded": 5914624,
+   "ms": 27.15,
+   "rtf": 0.0132,
+   "errors": 17,
+   "chars": 168,
+   "matches": 10
+  },
+  "6": {
+   "records": [
+    {
+     "i": 0,
+     "voice": "kome",
+     "duration": 1589.31,
+     "ms": 32.7,
+     "times": [
+      33.3,
+      32.1
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "kome",
+     "duration": 1749.31,
+     "ms": 34.15,
+     "times": [
+      33.9,
+      34.4
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "kome",
+     "duration": 2144,
+     "ms": 41.8,
+     "times": [
+      41.2,
+      42.4
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "kome",
+     "duration": 2069.31,
+     "ms": 39.65,
+     "times": [
+      40.2,
+      39.1
+     ],
+     "heard": "たいちょうがんわれいです",
+     "errors": 2
+    },
+    {
+     "i": 4,
+     "voice": "kome",
+     "duration": 2165.31,
+     "ms": 43.05,
+     "times": [
+      42.8,
+      43.3
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "kome",
+     "duration": 2688,
+     "ms": 50.25,
+     "times": [
+      51.3,
+      49.2
+     ],
+     "heard": "あしたのいっしょにわそぼうね",
+     "errors": 2
+    },
+    {
+     "i": 0,
+     "voice": "hybrid",
+     "duration": 1525.31,
+     "ms": 31.6,
+     "times": [
+      32.6,
+      30.6
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "hybrid",
+     "duration": 1813.31,
+     "ms": 35.85,
+     "times": [
+      35.2,
+      36.5
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "hybrid",
+     "duration": 2197.31,
+     "ms": 43.75,
+     "times": [
+      44.1,
+      43.4
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "hybrid",
+     "duration": 2026.63,
+     "ms": 41.2,
+     "times": [
+      40.9,
+      41.5
+     ],
+     "heard": "たいちょうがわるいです",
+     "errors": 0
+    },
+    {
+     "i": 4,
+     "voice": "hybrid",
+     "duration": 2229.31,
+     "ms": 41.6,
+     "times": [
+      41.4,
+      41.8
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "hybrid",
+     "duration": 2624,
+     "ms": 49.35,
+     "times": [
+      49.4,
+      49.3
+     ],
+     "heard": "あしたもいっしょにあそぼうね",
+     "errors": 0
+    },
+    {
+     "i": 0,
+     "voice": "chibi",
+     "duration": 1429.31,
+     "ms": 29.1,
+     "times": [
+      28.4,
+      29.8
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "chibi",
+     "duration": 1856,
+     "ms": 37.05,
+     "times": [
+      37.1,
+      37
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "chibi",
+     "duration": 1962.63,
+     "ms": 39.5,
+     "times": [
+      38.7,
+      40.3
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "chibi",
+     "duration": 2112,
+     "ms": 40.35,
+     "times": [
+      39.8,
+      40.9
+     ],
+     "heard": "たいちょうがわるいです",
+     "errors": 0
+    },
+    {
+     "i": 4,
+     "voice": "chibi",
+     "duration": 2186.63,
+     "ms": 44.05,
+     "times": [
+      43.1,
+      45
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "chibi",
+     "duration": 2645.31,
+     "ms": 50.7,
+     "times": [
+      50,
+      51.4
+     ],
+     "heard": "あしたもいっしゃにあそぼうね",
+     "errors": 1
+    }
+   ],
+   "extent": 8089600,
+   "allocated": 5621824,
+   "loaded": 7593984,
+   "ms": 40.32,
+   "rtf": 0.0196,
+   "errors": 5,
+   "chars": 168,
+   "matches": 15
+  },
+  "9": {
+   "records": [
+    {
+     "i": 0,
+     "voice": "kome",
+     "duration": 1589.31,
+     "ms": 41.15,
+     "times": [
+      40.6,
+      41.7
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "kome",
+     "duration": 1749.31,
+     "ms": 47.3,
+     "times": [
+      48.4,
+      46.2
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "kome",
+     "duration": 2144,
+     "ms": 55.15,
+     "times": [
+      55.6,
+      54.7
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "kome",
+     "duration": 2069.31,
+     "ms": 52.75,
+     "times": [
+      52.6,
+      52.9
+     ],
+     "heard": "たいちょうがんわるいです",
+     "errors": 1
+    },
+    {
+     "i": 4,
+     "voice": "kome",
+     "duration": 2165.31,
+     "ms": 56.1,
+     "times": [
+      56,
+      56.2
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "kome",
+     "duration": 2688,
+     "ms": 67.15,
+     "times": [
+      67.2,
+      67.1
+     ],
+     "heard": "あしたのいっしょにわそぼうね",
+     "errors": 2
+    },
+    {
+     "i": 0,
+     "voice": "hybrid",
+     "duration": 1525.31,
+     "ms": 40.95,
+     "times": [
+      41.2,
+      40.7
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "hybrid",
+     "duration": 1813.31,
+     "ms": 45.7,
+     "times": [
+      45.8,
+      45.6
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "hybrid",
+     "duration": 2197.31,
+     "ms": 58.75,
+     "times": [
+      57.6,
+      59.9
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "hybrid",
+     "duration": 2026.63,
+     "ms": 56.55,
+     "times": [
+      57,
+      56.1
+     ],
+     "heard": "たいちょうがわるいです",
+     "errors": 0
+    },
+    {
+     "i": 4,
+     "voice": "hybrid",
+     "duration": 2229.31,
+     "ms": 57.75,
+     "times": [
+      58.9,
+      56.6
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "hybrid",
+     "duration": 2624,
+     "ms": 66.3,
+     "times": [
+      65.7,
+      66.9
+     ],
+     "heard": "あしたもいっしょにあそぼうね",
+     "errors": 0
+    },
+    {
+     "i": 0,
+     "voice": "chibi",
+     "duration": 1429.31,
+     "ms": 41.95,
+     "times": [
+      43.6,
+      40.3
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "chibi",
+     "duration": 1856,
+     "ms": 51.3,
+     "times": [
+      52.4,
+      50.2
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "chibi",
+     "duration": 1962.63,
+     "ms": 52.65,
+     "times": [
+      51.9,
+      53.4
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "chibi",
+     "duration": 2112,
+     "ms": 56.35,
+     "times": [
+      54.3,
+      58.4
+     ],
+     "heard": "たいちょうがわるいです",
+     "errors": 0
+    },
+    {
+     "i": 4,
+     "voice": "chibi",
+     "duration": 2186.63,
+     "ms": 57.8,
+     "times": [
+      57.6,
+      58
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "chibi",
+     "duration": 2645.31,
+     "ms": 67.3,
+     "times": [
+      68.3,
+      66.3
+     ],
+     "heard": "あしたもいっしょにあそぼうね",
+     "errors": 0
+    }
+   ],
+   "extent": 10661888,
+   "allocated": 8142152,
+   "loaded": 10113024,
+   "ms": 54.05,
+   "rtf": 0.0263,
+   "errors": 3,
+   "chars": 168,
+   "matches": 16
+  },
+  "12": {
+   "records": [
+    {
+     "i": 0,
+     "voice": "kome",
+     "duration": 1589.31,
+     "ms": 47.5,
+     "times": [
+      47.7,
+      47.3
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "kome",
+     "duration": 1749.31,
+     "ms": 52.2,
+     "times": [
+      52.3,
+      52.1
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "kome",
+     "duration": 2144,
+     "ms": 64.6,
+     "times": [
+      63.7,
+      65.5
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "kome",
+     "duration": 2069.31,
+     "ms": 60.55,
+     "times": [
+      59.8,
+      61.3
+     ],
+     "heard": "たいちょうがわるいです",
+     "errors": 0
+    },
+    {
+     "i": 4,
+     "voice": "kome",
+     "duration": 2165.31,
+     "ms": 61.75,
+     "times": [
+      61.3,
+      62.2
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "kome",
+     "duration": 2688,
+     "ms": 82.85,
+     "times": [
+      83.9,
+      81.8
+     ],
+     "heard": "あしたもいっしょにあそぼうね",
+     "errors": 0
+    },
+    {
+     "i": 0,
+     "voice": "hybrid",
+     "duration": 1525.31,
+     "ms": 46.65,
+     "times": [
+      44.2,
+      49.1
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "hybrid",
+     "duration": 1813.31,
+     "ms": 55.1,
+     "times": [
+      55.4,
+      54.8
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "hybrid",
+     "duration": 2197.31,
+     "ms": 62.2,
+     "times": [
+      62.4,
+      62
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "hybrid",
+     "duration": 2026.63,
+     "ms": 57.5,
+     "times": [
+      57.4,
+      57.6
+     ],
+     "heard": "たいちょうがわるいです",
+     "errors": 0
+    },
+    {
+     "i": 4,
+     "voice": "hybrid",
+     "duration": 2229.31,
+     "ms": 64.65,
+     "times": [
+      65.9,
+      63.4
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "hybrid",
+     "duration": 2624,
+     "ms": 76.95,
+     "times": [
+      77.3,
+      76.6
+     ],
+     "heard": "あしたもいっしょにあそぼうね",
+     "errors": 0
+    },
+    {
+     "i": 0,
+     "voice": "chibi",
+     "duration": 1429.31,
+     "ms": 43.6,
+     "times": [
+      43.5,
+      43.7
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "chibi",
+     "duration": 1856,
+     "ms": 51.15,
+     "times": [
+      51.4,
+      50.9
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "chibi",
+     "duration": 1962.63,
+     "ms": 56.05,
+     "times": [
+      55.5,
+      56.6
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "chibi",
+     "duration": 2112,
+     "ms": 58.3,
+     "times": [
+      59.5,
+      57.1
+     ],
+     "heard": "たいちょうがわるいです",
+     "errors": 0
+    },
+    {
+     "i": 4,
+     "voice": "chibi",
+     "duration": 2186.63,
+     "ms": 60.45,
+     "times": [
+      60.7,
+      60.2
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "chibi",
+     "duration": 2645.31,
+     "ms": 75.7,
+     "times": [
+      75,
+      76.4
+     ],
+     "heard": "あしたもいっしょにあそぼうね",
+     "errors": 0
+    }
+   ],
+   "extent": 10915840,
+   "allocated": 8400688,
+   "loaded": 10371072,
+   "ms": 59.88,
+   "rtf": 0.0291,
+   "errors": 0,
+   "chars": 168,
+   "matches": 18
+  },
+  "46": {
+   "records": [
+    {
+     "i": 0,
+     "voice": "kome",
+     "duration": 1589.31,
+     "ms": 19.8,
+     "times": [
+      19.7,
+      19.9
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "kome",
+     "duration": 1749.31,
+     "ms": 51.35,
+     "times": [
+      50.2,
+      52.5
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "kome",
+     "duration": 2144,
+     "ms": 60.7,
+     "times": [
+      61,
+      60.4
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "kome",
+     "duration": 2069.31,
+     "ms": 57.8,
+     "times": [
+      59.2,
+      56.4
+     ],
+     "heard": "たいちょうがんわれいです",
+     "errors": 2
+    },
+    {
+     "i": 4,
+     "voice": "kome",
+     "duration": 2165.31,
+     "ms": 62.7,
+     "times": [
+      61.2,
+      64.2
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "kome",
+     "duration": 2688,
+     "ms": 51.25,
+     "times": [
+      50.1,
+      52.4
+     ],
+     "heard": "あしたのいっしょにわそぼうね",
+     "errors": 2
+    },
+    {
+     "i": 0,
+     "voice": "hybrid",
+     "duration": 1525.31,
+     "ms": 20.55,
+     "times": [
+      19.9,
+      21.2
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "hybrid",
+     "duration": 1813.31,
+     "ms": 50.55,
+     "times": [
+      50.7,
+      50.4
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "hybrid",
+     "duration": 2197.31,
+     "ms": 61.55,
+     "times": [
+      61.4,
+      61.7
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "hybrid",
+     "duration": 2026.63,
+     "ms": 58,
+     "times": [
+      58.2,
+      57.8
+     ],
+     "heard": "たいちょうがわるいです",
+     "errors": 0
+    },
+    {
+     "i": 4,
+     "voice": "hybrid",
+     "duration": 2229.31,
+     "ms": 59.95,
+     "times": [
+      59.4,
+      60.5
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "hybrid",
+     "duration": 2624,
+     "ms": 51.65,
+     "times": [
+      51.7,
+      51.6
+     ],
+     "heard": "あしたもいっしょにあそぼうね",
+     "errors": 0
+    },
+    {
+     "i": 0,
+     "voice": "chibi",
+     "duration": 1429.31,
+     "ms": 41.35,
+     "times": [
+      41.2,
+      41.5
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "chibi",
+     "duration": 1856,
+     "ms": 24,
+     "times": [
+      24.5,
+      23.5
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "chibi",
+     "duration": 1962.63,
+     "ms": 55.95,
+     "times": [
+      54.5,
+      57.4
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "chibi",
+     "duration": 2112,
+     "ms": 59.25,
+     "times": [
+      58.8,
+      59.7
+     ],
+     "heard": "たいちょうがわるいです",
+     "errors": 0
+    },
+    {
+     "i": 4,
+     "voice": "chibi",
+     "duration": 2186.63,
+     "ms": 63.1,
+     "times": [
+      62.5,
+      63.7
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "chibi",
+     "duration": 2645.31,
+     "ms": 51.3,
+     "times": [
+      50.9,
+      51.7
+     ],
+     "heard": "あしたもいっしゃにあそぼうね",
+     "errors": 1
+    }
+   ],
+   "extent": 8486912,
+   "allocated": 5969144,
+   "loaded": 7942144,
+   "ms": 50.04,
+   "rtf": 0.0243,
+   "errors": 5,
+   "chars": 168,
+   "matches": 15
+  },
+  "49": {
+   "records": [
+    {
+     "i": 0,
+     "voice": "kome",
+     "duration": 1589.31,
+     "ms": 20.95,
+     "times": [
+      20.9,
+      21
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "kome",
+     "duration": 1749.31,
+     "ms": 60.8,
+     "times": [
+      61.9,
+      59.7
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "kome",
+     "duration": 2144,
+     "ms": 75.05,
+     "times": [
+      77.4,
+      72.7
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "kome",
+     "duration": 2069.31,
+     "ms": 73.8,
+     "times": [
+      74.7,
+      72.9
+     ],
+     "heard": "たいちょうがんわるいです",
+     "errors": 1
+    },
+    {
+     "i": 4,
+     "voice": "kome",
+     "duration": 2165.31,
+     "ms": 76.8,
+     "times": [
+      77.6,
+      76
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "kome",
+     "duration": 2688,
+     "ms": 68.15,
+     "times": [
+      68.4,
+      67.9
+     ],
+     "heard": "あしたのいっしょにわそぼうね",
+     "errors": 2
+    },
+    {
+     "i": 0,
+     "voice": "hybrid",
+     "duration": 1525.31,
+     "ms": 20.55,
+     "times": [
+      21,
+      20.1
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "hybrid",
+     "duration": 1813.31,
+     "ms": 61.7,
+     "times": [
+      61.7,
+      61.7
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "hybrid",
+     "duration": 2197.31,
+     "ms": 76,
+     "times": [
+      76.3,
+      75.7
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "hybrid",
+     "duration": 2026.63,
+     "ms": 71.6,
+     "times": [
+      71.1,
+      72.1
+     ],
+     "heard": "たいちょうがわるいです",
+     "errors": 0
+    },
+    {
+     "i": 4,
+     "voice": "hybrid",
+     "duration": 2229.31,
+     "ms": 74.75,
+     "times": [
+      75.3,
+      74.2
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "hybrid",
+     "duration": 2624,
+     "ms": 65.4,
+     "times": [
+      65,
+      65.8
+     ],
+     "heard": "あしたもいっしょにあそぼうね",
+     "errors": 0
+    },
+    {
+     "i": 0,
+     "voice": "chibi",
+     "duration": 1429.31,
+     "ms": 49.95,
+     "times": [
+      49,
+      50.9
+     ],
+     "heard": "こんにちわ",
+     "errors": 0
+    },
+    {
+     "i": 1,
+     "voice": "chibi",
+     "duration": 1856,
+     "ms": 23.95,
+     "times": [
+      23.9,
+      24
+     ],
+     "heard": "かれーたべたい",
+     "errors": 0
+    },
+    {
+     "i": 2,
+     "voice": "chibi",
+     "duration": 1962.63,
+     "ms": 68.35,
+     "times": [
+      68.6,
+      68.1
+     ],
+     "heard": "きょうわつかれました",
+     "errors": 0
+    },
+    {
+     "i": 3,
+     "voice": "chibi",
+     "duration": 2112,
+     "ms": 73,
+     "times": [
+      73.2,
+      72.8
+     ],
+     "heard": "たいちょうがわるいです",
+     "errors": 0
+    },
+    {
+     "i": 4,
+     "voice": "chibi",
+     "duration": 2186.63,
+     "ms": 77.25,
+     "times": [
+      77.1,
+      77.4
+     ],
+     "heard": "おなかがすきました",
+     "errors": 0
+    },
+    {
+     "i": 5,
+     "voice": "chibi",
+     "duration": 2645.31,
+     "ms": 67.65,
+     "times": [
+      67.9,
+      67.4
+     ],
+     "heard": "あしたもいっしょにあそぼうね",
+     "errors": 0
+    }
+   ],
+   "extent": 11014144,
+   "allocated": 8489504,
+   "loaded": 10461184,
+   "ms": 61.43,
+   "rtf": 0.0299,
+   "errors": 3,
+   "chars": 168,
+   "matches": 16
+  },
+  "kome": {
+   "records": [
+    {
+     "i": 0,
+     "voice": "kome",
+     "duration": 1109.33,
+     "ms": 6.1,
+     "times": [
+      6.1,
+      9.3,
+      5.2
+     ]
+    },
+    {
+     "i": 1,
+     "voice": "kome",
+     "duration": 1269.33,
+     "ms": 6,
+     "times": [
+      6,
+      6.2,
+      5.9
+     ]
+    },
+    {
+     "i": 2,
+     "voice": "kome",
+     "duration": 1664,
+     "ms": 8.1,
+     "times": [
+      8.1,
+      8.1,
+      8.1
+     ]
+    },
+    {
+     "i": 3,
+     "voice": "kome",
+     "duration": 1589.33,
+     "ms": 7.6,
+     "times": [
+      7.7,
+      7.6,
+      7.5
+     ]
+    },
+    {
+     "i": 4,
+     "voice": "kome",
+     "duration": 1685.33,
+     "ms": 8.1,
+     "times": [
+      7.9,
+      8.3,
+      8.1
+     ]
+    },
+    {
+     "i": 5,
+     "voice": "kome",
+     "duration": 2208,
+     "ms": 10.4,
+     "times": [
+      10.3,
+      10.5,
+      10.4
+     ]
+    }
+   ],
+   "extent": 3346432,
+   "allocated": 932808,
+   "loaded": 2375680,
+   "ms": 7.72,
+   "rtf": 0.0049
+  },
+  "hybrid": {
+   "records": [
+    {
+     "i": 0,
+     "voice": "hybrid",
+     "duration": 1045.33,
+     "ms": 5,
+     "times": [
+      5.2,
+      5,
+      4.7
+     ]
+    },
+    {
+     "i": 1,
+     "voice": "hybrid",
+     "duration": 1333.33,
+     "ms": 6.2,
+     "times": [
+      6.7,
+      6.2,
+      5.7
+     ]
+    },
+    {
+     "i": 2,
+     "voice": "hybrid",
+     "duration": 1717.33,
+     "ms": 7.1,
+     "times": [
+      7,
+      7.1,
+      7.1
+     ]
+    },
+    {
+     "i": 3,
+     "voice": "hybrid",
+     "duration": 1546.67,
+     "ms": 7.1,
+     "times": [
+      7,
+      7.4,
+      7.1
+     ]
+    },
+    {
+     "i": 4,
+     "voice": "hybrid",
+     "duration": 1749.33,
+     "ms": 7.1,
+     "times": [
+      7.3,
+      7.1,
+      6.9
+     ]
+    },
+    {
+     "i": 5,
+     "voice": "hybrid",
+     "duration": 2144,
+     "ms": 9.3,
+     "times": [
+      9.4,
+      9.3,
+      8.9
+     ]
+    }
+   ],
+   "extent": 6410240,
+   "allocated": 1679808,
+   "loaded": 3506176,
+   "ms": 6.97,
+   "rtf": 0.0044
+  },
+  "chibi": {
+   "records": [
+    {
+     "i": 0,
+     "voice": "chibi",
+     "duration": 949.33,
+     "ms": 7.2,
+     "times": [
+      7.2,
+      7.3,
+      6.7
+     ]
+    },
+    {
+     "i": 1,
+     "voice": "chibi",
+     "duration": 1376,
+     "ms": 8.6,
+     "times": [
+      9.9,
+      8.6,
+      8.6
+     ]
+    },
+    {
+     "i": 2,
+     "voice": "chibi",
+     "duration": 1482.67,
+     "ms": 10.8,
+     "times": [
+      11.1,
+      10.8,
+      10.6
+     ]
+    },
+    {
+     "i": 3,
+     "voice": "chibi",
+     "duration": 1632,
+     "ms": 11.2,
+     "times": [
+      11.2,
+      10.8,
+      11.5
+     ]
+    },
+    {
+     "i": 4,
+     "voice": "chibi",
+     "duration": 1706.67,
+     "ms": 10.9,
+     "times": [
+      10.9,
+      10.5,
+      11.3
+     ]
+    },
+    {
+     "i": 5,
+     "voice": "chibi",
+     "duration": 2165.33,
+     "ms": 13.8,
+     "times": [
+      13.8,
+      14.1,
+      13.6
+     ]
+    }
+   ],
+   "extent": 7696384,
+   "allocated": 3083248,
+   "loaded": 4935680,
+   "ms": 10.42,
+   "rtf": 0.0067
+  }
+ }
+}
