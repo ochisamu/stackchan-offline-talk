@@ -72,6 +72,21 @@ API const char* recognize(int start,int end){
  }catch(exception &e){puts(e.what());}
  return "";
 }
+// K151 pre-roll. Provide the missing left context without delaying capture.
+// The mono signal is already conditioned by the browser. Do not copy a
+// desktop mic through the embedded stereo gain controller a second time.
+API const char* decode_turn(){
+ const int start=vad.firstSample(),end=vad.endSample(),pad=vad.padSamples();
+ if(!pad)return recognize(start,end);
+ if(!rec||start<0||end<=start||end>16*16000||pad<0||pad>16000)return "";
+ std::vector<float> clip(pad+end-start);
+ std::copy(input+start,input+end,clip.begin()+pad);
+ try{
+    auto result=rec->recognize(clip.data(),clip.size());
+    if(to_hiragana(result.kana,out,sizeof out))return out;
+ }catch(exception &e){puts(e.what());}
+ return "";
+}
 API void forget(){memory={};klm_reset(lm);}
 API int pathway(){return klm_path(lm);}
 API const char* reply(const char*text){

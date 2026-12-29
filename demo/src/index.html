@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="manifest" href="room.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
 <meta name="theme-color" content="#f4e6cf">
 <meta name="description" content="机の上のスタックチャンと日本語でおしゃべり。声の認識から返事の生成、音声合成まで、ブラウザの中で動きます。">
 <meta property="og:title" content="スタックチャンの部屋">
@@ -14,7 +16,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <title>スタックチャンの部屋 · StackChan Offline Talk</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%23233738'/%3E%3Cpath d='M11 16v5M29 16v5' stroke='white' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M16 25Q20 30 24 25' stroke='white' fill='none' stroke-width='2'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="r113/style.css">
+<link rel="stylesheet" href="r113/room2/style.css">
 </head>
 <body>
 <canvas id="space" aria-label="机の上のスタックチャン。ドラッグで視点を変更できます。"></canvas>
@@ -49,9 +51,13 @@
  <div class="row"><input id="volume" type="range" step="1" min="0" max="100" value="70"><output for="volume">70%</output></div>
  <div class="row choice"><label for="speed">返事の速さ</label><select id="speed"><option value="device">実機に近いテンポ</option><option value="fast">ブラウザ最速</option></select></div>
  <p>実機に近いテンポでは、ESP32-S3 の計測値をもとに返事までの間を再現します。端末によって時間は変わります。</p>
+ <div class="row" id="offline" hidden>
+  <div><strong>オフラインで使う</strong><p id="stored" role="status"></p></div>
+  <button type="button" id="save">この端末に保存</button>
+ </div>
  <h3>話しかけ方</h3>
  <p>頭をタップして話しかけてみてください。長押しでなでることもできます。左のキーボードからは、かなで入力したり、話題を選んだりできます。右の耳のボタンで呼びかけ待ちにすると「スタックちゃん」と呼んでから話せます。もう一度押すとマイクが切れます。</p>
- <p>音声と入力した文字は、このブラウザ内で処理します。ライトをタップすると昼夜が切り替わり、机のノートをタップすると会話を振り返れます。マイクを使うには許可が必要です。</p>
+ <p>音声と入力した文字は、このブラウザ内で処理します。ライトをタップすると昼夜が切り替わり、机のノートから返事をもう一度聞けます。マイクを使うには許可が必要です。</p>
  <details><summary>中で動いているもの</summary>
  <p>実機の試作113に合わせた専用の呼びかけ検出、12層の chibi-asr、短期記憶つき対話モデル、LexiBit-Yomi と純kome-30k（mio）を使います。話題は約1分間覚えます。短い日常会話向けで、聞き間違いもあります。</p>
  <div id="stats">まだ会話の記録がありません。</div>
@@ -61,11 +67,11 @@
 </dialog>
 <dialog id="notebook" aria-labelledby="noteTitle">
  <div class="row"><h2 id="noteTitle">おしゃべりノート</h2><button id="closeLog" aria-label="ノートを閉じる"></button></div>
- <p>話題を覚えているのは約1分。ノートには直近20件が残り、ページを読み直すと消えます。</p>
+ <p>🔈 を押すと返事をもう一度聞けます。話題を覚えているのは約1分。ノートには直近20件が残り、ページを読み直すと消えます。</p>
  <div id="transcript"></div>
  <div class="row"><button id="erase">記憶と履歴を消す</button><button id="try">話題を選ぶ</button></div>
 </dialog>
 <noscript>このお部屋を開くには JavaScript が必要です。</noscript>
-<script type="module" src="r113/main.js"></script>
+<script type="module" src="r113/room2/main.js"></script>
 </body>
 </html>

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import {room} from './room'
+import {offline} from './save'
+offline()
 const $=s=>document.querySelector(s)
 const icons={
+ repeat:'M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6m3-9q6 6 0 12',
  history:'M5 4h13q2 0 2 2v14H6a3 3 0 0 1-3-3V6a2 2 0 0 1 2-2ZM7 4v16m4-11h5m-5 4h3',
  closeLog:'M6 6l12 12M18 6 6 18',
  lights:'M21 14a9 9 0 0 1-11-11 9.4 9.4 0 1 0 11 11Z',
@@ -54,7 +57,19 @@ function logbook(){
  for(let turn of exchanges){
   for(let [who,msg] of [['あなた',turn.q],['スタックチャン',turn.a]]){
    const entry=document.createElement('div'),tag=document.createElement('small')
-   tag.textContent=who;entry.append(tag,document.createTextNode(msg));list.append(entry)
+   tag.textContent=who
+   if(who==='スタックチャン'){
+    const repeat=document.createElement('button')
+    repeat.className='repeat';repeat.innerHTML=icon('repeat')
+    repeat.setAttribute('aria-label','もう一度聞く　'+msg)
+    repeat.onclick=()=>{
+     notebook.close();cancel()
+     try{audio()}catch{audioDenied=true}
+     spoken=turn.q;state('think');send('repeat',{q:turn.q,a:turn.a})
+    }
+    entry.append(repeat)
+   }
+   entry.append(tag,document.createTextNode(msg));list.append(entry)
   }
  }
  if(!exchanges.length)list.textContent='まだお話ししていません。'
@@ -81,7 +96,8 @@ function draw(now){
  }
  requestAnimationFrame(draw)
 }
-function bubble(q='',a=''){
+function bubble(q='',a='',partial=false){
+ $('#user').classList.toggle('partial',partial)
  for(let [sel,x] of [['#user',q],['#words',a]]){
   const el=$(sel);el.textContent=x;el.hidden=!x
  }
@@ -166,6 +182,7 @@ async function listen(wake=false){
 }
 function tap(){
  if(!ready||$('dialog[open]'))return
+ if(!form.hidden){hideTyping();return}
  if(action==='wake'){clearTimeout(clearing);bubble();state('listen','どうぞ、話してね');send('listen');return}
  if(action==='idle')listen()
  else cancel()
@@ -201,7 +218,8 @@ worker.onmessage=async({data:d})=>{
  switch(d.type){
  case 'speech':clearTimeout(clearing);bubble();hint.textContent='';break
  case 'wake':clearTimeout(clearing);bubble();state('listen','どうぞ、話してね');break
- case 'timeout':settle('もう一度、話しかけてね');break
+ case 'partial':if(action==='listen')bubble(d.q,'',!!d.q);break
+ case 'timeout':bubble();settle('もう一度、話しかけてね');break
  case 'invalid':case 'error':
   hush();if(d.answer)bubble(spoken,d.answer)
   settle(d.answer?'声を出せませんでした':'もう少し短く話してみてね');break
@@ -224,8 +242,8 @@ function hush(){
 }
 function queue(d){
  if(d.at===0){
-  const pause=d.mode==='device'?Math.max(0,(d.asr===null?0:Math.min(3700,260+155*d.q.length))+420-d.first-d.lm-(d.asr||0)):0
-  current={id:d.id,nodes:new Set(),begun:false,segments:[],cursor:0,q:d.q,a:d.answer}
+  const pause=!d.replay&&d.mode==='device'?Math.max(0,(d.asr===null?0:Math.min(3700,260+155*d.q.length))+420-d.first-d.lm-(d.asr||0)):0
+  current={id:d.id,nodes:new Set(),begun:false,segments:[],cursor:0,q:d.q,a:d.answer,replay:d.replay}
   if(pause>0)renderTimer=setTimeout(()=>startVoice(d.id),pause)
   else current.begun=true
  }
@@ -237,7 +255,7 @@ function startVoice(id){
  const c=current
  if(!c||id!==session||document.hidden)return
  if(!c.cursor){
-  bubble(c.q,c.a);remember(c.q,c.a)
+  bubble(c.q,c.a);if(!c.replay)remember(c.q,c.a)
   if(audioDenied||!ac||ac.state!=='running'){hush();settle('音声を再生できませんでした');return}
   state('talk');view?.express?.(c.a)
   c.cursor=ac.currentTime+.052

@@ -305,6 +305,19 @@ export function room(canvas,tap,lightSwitch,openBook){
   c.lineWidth=4;c.strokeStyle='#bc4e38';c.beginPath();c.moveTo(257,68);c.bezierCurveTo(229,34,264,27,263,45);c.bezierCurveTo(281,16,301,56,257,68);c.stroke()
  })
  plane(notebook,new T.MeshBasicMaterial({map:doodle,transparent:true,depthWrite:false}),0,.11,.05,1.5,.93).rotation.x=-pi/2
+ // Light leaks through a branch outside. Paint the diffuse penumbra
+ // once, leaving the robot and props to cast their own dynamic shadows.
+ const dapples=texture(768,512,(c,w,h)=>{
+  c.filter='blur(7px)'
+  c.fillStyle='#67463536'
+  for(let i=0;i<200;i++){
+   const a=i*.53,r=105*Math.sin(i*.29)
+   const x=(i<110?96:650)+r*Math.cos(a),y=125+Math.sin(i*.12)*184+r*Math.sin(a)
+   c.beginPath();c.ellipse(x,y,26,9,a,0,pi*2);c.fill()
+  }
+ })
+ const leaves=plane(scene,new T.MeshBasicMaterial({map:dapples,transparent:true,depthWrite:false,opacity:.46}),-.27,.003,-.09,6.9,5.1)
+ leaves.rotation.x=-pi/2
  const sunDust=[]
  for(let i=0;i<55;i++)sunDust.push(rand()*7-3.5,rand()*3,-rand()*3)
  const motes=new T.Points(new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute(sunDust,3)),new T.PointsMaterial({size:.014,transparent:true,opacity:.62,color:0xfff8d0,depthWrite:false}))
@@ -323,13 +336,29 @@ export function room(canvas,tap,lightSwitch,openBook){
   b.material.color.set(0xfff6ee);b.material.blending=T.AdditiveBlending
   mug.add(b);steam.push(b)
  }
- let night=false
+ const nightWall=plane(wall,new T.MeshBasicMaterial({map:dark,transparent:true,depthWrite:false,opacity:0}),0,0,.006,16,8)
+ nightWall.visible=false
+ // Slivers of soft light at the edge of the diffuser above the screen.
+ const aura=new T.Sprite(new T.SpriteMaterial({map:spill,color:0x50ffbb,transparent:true,depthWrite:false,blending:T.AdditiveBlending}))
+ head.add(aura);aura.position.set(0,-.541,.61);aura.scale.setScalar(.28)
+ const skyDay=sky.color.clone(),skyNight=new T.Color(0xbcc9ff)
+ const sunDay=sun.color.clone(),sunNight=new T.Color(0x96bfff)
+ let night=false,blend=0
+ function updateLighting(value){
+  blend=value
+  nightWall.visible=value>.001;nightWall.material.opacity=value
+  bloom.material.opacity=.18+.49*value
+  sky.color.lerpColors(skyDay,skyNight,value);sky.intensity=1.76-1.08*value
+  sun.color.lerpColors(sunDay,sunNight,value);sun.intensity=2.15-1.51*value
+  front.intensity=1.08-.52*value;reading.intensity=.86+3.84*value
+  screen.material.color.setScalar(1-.12*value)
+  rays.material.opacity=.57*(1-value);motes.material.opacity=.62*(1-value)
+  leaves.material.opacity=.55*(1-value)
+  motes.visible=rays.visible=leaves.visible=value<.999
+ }
  function lighting(n){
-  bloom.material.opacity=n?.67:.18;night=n;wall.material.map=n?dark:day;rays.visible=motes.visible=!n
-  sky.color.set(n?0xbcc9ff:0xfff8ec);sky.intensity=n?.68:1.76
-  sun.color.set(n?0x96bfff:0xffedd0);sun.intensity=n?.64:2.15
-  front.intensity=n?.56:1.08;reading.intensity=n?4.7:.86
-  screen.material.color.setScalar(n?.88:1)
+  night=n
+  if(reduced.matches)updateLighting(Number(n))
  }
  let last='',blinkTime=2.3,dir=0,blink=1,smile=0,soft=0,tilt=0,signal=0,pet=0
  function express(answer){
@@ -343,7 +372,9 @@ export function room(canvas,tap,lightSwitch,openBook){
   blink=t<blinkTime?1:Math.min(1,Math.abs(t-blinkTime-.088)/.08)
   const talk=action==='talk',busy=action==='think',live=action==='listen'
   const step=Math.floor(t*3)%3,joy=smile>t,calm=soft>t
-  const key=[action,Math.round(blink*15),Math.round(opening*16),gaze,up,joy,calm,live?Math.floor(signal*6):0,heard,busy||live?step:0].join()
+  const heart=pet>t?Math.round((pet-t)*16):0
+  const glint=Math.round((yaw-swivel.rotation.y)*58)
+  const key=[heart,glint,action,Math.round(blink*15),Math.round(opening*16),gaze,up,joy,calm,live?Math.floor(signal*6):0,heard,busy||live?step:0].join()
   if(key===last)return;last=key
   let c=ctx
   c.clearRect(0,0,768,768)
@@ -370,6 +401,15 @@ export function room(canvas,tap,lightSwitch,openBook){
     if(opening>.35)oval(384,465+opening*15,18,7+opening*6,coral)
   }else if(live)oval(384,454,13,10,ink)
   else curve(384,444,34,joy?42:30,ink,9)
+  if(heart>0&&!busy&&!live&&!talk){
+   c.save()
+   c.translate(384,240-(1.2-heart/16)*44)
+   c.scale(1+.085*Math.sin(t*10),1+.085*Math.sin(t*10))
+   c.fillStyle='#ff8e86';c.globalAlpha=Math.min(1,heart/7)
+   c.beginPath();c.moveTo(0,26)
+   c.bezierCurveTo(-63,-10,-24,-44,0,-16)
+   c.bezierCurveTo(24,-44,63,-10,0,26);c.fill();c.restore()
+  }
   c.shadowBlur=0
   if(busy||live){
     c.fillStyle='#b1f9e6';c.textAlign='center';c.font='bold 26px sans-serif'
@@ -381,9 +421,15 @@ export function room(canvas,tap,lightSwitch,openBook){
     else for(let i=0;i<3;i++)oval(351+i*33,550,7,i===step?10:6,i===step?'#94f7df':'#476979')
   }
   c.strokeStyle='#665554';c.lineWidth=5;c.beginPath();c.arc(384,703,21,0,2*pi);c.stroke()
-  g=c.createLinearGradient(56,142,620,386)
+  g=c.createLinearGradient(85+glint*3,142,649+glint*3,386)
   for(let [x,a] of [[0,.07],[.13,.023],[.134,.09],[.28,.045],[.283,.008],[1,.012]])g.addColorStop(x,'rgba(235,248,255,'+a+')')
   fillRect(1,1,766,766,53,g)
+  // The window reflection slides on the glass when the head or camera turns.
+  c.save();c.beginPath();c.roundRect(1,1,766,766,53);c.clip()
+  c.transform(1,0,-.32,1,0,0)
+  c.fillStyle='rgba(255,244,212,'+(.025-.016*blend)+')'
+  c.fillRect(186+glint*2,0,9,790);c.fillRect(205+glint*2,0,31,790)
+  c.restore()
   face.needsUpdate=true
  }
  const ray=new T.Raycaster(),point=new T.Vector2()
@@ -401,7 +447,13 @@ export function room(canvas,tap,lightSwitch,openBook){
   }
   canvas.style.cursor=drag?'grabbing':inside?'pointer':'grab'
  }
- let pointers=new Map(),pinch=0
+ let pointers=new Map(),pinch=0,petStart=0
+ canvas.oncontextmenu=e=>e.preventDefault()
+ function stroke(t){
+  if(!drag||drag.moved||drag.inside!==tap||state!=='idle'||t-drag.stamp<.56)return
+  if(!drag.pet){drag.pet=true;petStart=t}
+  pet=smile=t+1.16
+ }
  const dist=()=>{const [a,b]=[...pointers.values()];return Math.hypot(b.x-a.x,b.y-a.y)}
  canvas.onpointerdown=e=>{
   cursor(e);canvas.setPointerCapture(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
@@ -412,6 +464,13 @@ export function room(canvas,tap,lightSwitch,openBook){
   if(pointers.has(e.pointerId))pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
   if(pointers.size===2){const d=dist();zoom=clamp(zoom*d/Math.max(1,pinch),.82,1.48);pinch=d;return}
   if(drag){
+   stroke(clock())
+   if(drag.pet){
+    drag.lean=clamp((e.clientX-drag.x)*.002,-.15,.15)
+    return
+   }
+   if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<9&&!drag.moved)return
+   drag.moved=true
    targetYaw=clamp(drag.yaw-(e.clientX-drag.x)*.005,-.91,.91)
    targetPitch=clamp(drag.pitch+(e.clientY-drag.y)*.004,.03,.77)
   }else cursor(e)
@@ -419,8 +478,9 @@ export function room(canvas,tap,lightSwitch,openBook){
  }
  canvas.onpointerup=e=>{
   pointers.delete(e.pointerId)
-  if(drag?.inside&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<9){
-   if(drag.inside===tap&&clock()-drag.stamp>.62&&state==='idle'){smile=pet=clock()+1.18;drag=null;return}
+  stroke(clock())
+  if(drag?.pet){drag=null;return}
+  if(!drag?.moved&&drag?.inside&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<9){
    if(drag.inside===tap)smile=clock()+.46
    drag.inside()
   }
@@ -452,11 +512,20 @@ export function room(canvas,tap,lightSwitch,openBook){
  function frame(t,action,volume,heard,level=0){
   signal=level
   let delta=Math.min(.12,t-prev);prev=t
-  if(state!==action){state=action;changed=t}
+  if(state!==action){
+   state=action;changed=t
+   if(state!=='idle')pet=0
+  }
+  stroke(t)
+  if(blend!==Number(night)){
+   let d=Number(night)-blend
+   updateLighting(Math.abs(d)<.003?Number(night):blend+d*(1-Math.exp(-delta*7.4)))
+   last=''
+  }
   const elapsed=t-changed,live=action==='listen',thinking=action==='think',speaking=action==='talk'
   const f=1-Math.exp(-delta*10),idle=reduced.matches?0:1
   yaw+=(targetYaw-yaw)*f;pitch+=(targetPitch-pitch)*f
-  const distance=(cam.aspect<1?Math.max(5.44,3.93/cam.aspect):5.44)/zoom
+  const distance=(cam.aspect<1?Math.max(5.44,3.87/cam.aspect):5.44)/zoom
   const center=cam.aspect<.92?.74:.83
   cam.position.set(Math.sin(yaw)*Math.cos(pitch)*distance,center+distance*Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch)*distance)
   cam.lookAt(0,center,0)
@@ -464,14 +533,16 @@ export function room(canvas,tap,lightSwitch,openBook){
   wall.rotation.y=yaw*.83
   wall.position.set(-Math.sin(yaw*.83)*5.6,2.08,-Math.cos(yaw*.83)*5.6)
   const nod=(speaking&&elapsed<.71?Math.sin(elapsed*pi/.71)*.115:0)+(live&&elapsed<.43?.084*Math.sin(elapsed*pi/.43):0)
-  const petAngle=pet>t?.175*Math.sin((pet-t)*13)*Math.min(1,(pet-t)*2):0
+  const petAngle=pet>t?.175*Math.sin((t-petStart)*8.3)*Math.min(1,(pet-t)*2)+(drag?.lean||0)*.7:0
   if(t>filled){dir=rand()-.5;filled=t+1.8+rand()*2.7}
   let y=live||speaking?clamp(yaw-.12,-.5,.5):thinking?.14:idle*(dir*.151+.038*Math.sin(t*1.21))
   y+=idle*(petAngle+(t<tilt?.148:0))
   let p=(live?-.204:thinking?-.26:-.132)+idle*(.012*Math.sin(t*1.58)+nod+(pet>t?-.11:0)+(speaking?openness*.043:0))
   for(let j=0;j<fronds.length;j++)fronds[j].rotation.z=idle*.022*Math.cos(.78*t+j*.82)
   swivel.rotation.y+=(y-swivel.rotation.y)*f*.63;neck.rotation.x+=(p-neck.rotation.x)*f*.65
-  if(elapsed<.72&&!slow)r.shadowMap.needsUpdate=true
+  if(!slow&&(elapsed<.72||pet>t||Math.abs(swivel.rotation.y-y)>.025))r.shadowMap.needsUpdate=true
+  leaves.position.x=-.27+idle*Math.sin(t*.45)*.12
+  aura.visible=live;aura.material.opacity=.25+signal*.54
   ring.visible=live;led.color.set(live?0x55ffbf:0xd9dcd5);glow.intensity=live?.23:0
   openness=volume>openness?volume:openness*.42+volume*.58
   paint(t,state,openness,Math.round(thinking?23:live||speaking?0:clamp(dx*17+dir*12,-19,19)),Math.round(thinking?-18:live?0:-dy*11),heard)

@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+// Run against localhost (or the published demo) in a temporary Chrome profile.
+const {chromium}=require('playwright')
+const assert=require('node:assert/strict')
+;(async()=>{
+ const b=await chromium.launch({executablePath:process.env.CHROME,args:['--enable-unsafe-swiftshader','--use-angle=swiftshader','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream',...(process.env.TEST_WAV?['--use-file-for-fake-audio-capture='+process.env.TEST_WAV]:[])]})
+ const root=process.env.ROOM_URL||'http://127.0.0.1:8045/demo/'
+ try{
+  const ctx=await b.newContext({viewport:{width:390,height:800}})
+  const p=await ctx.newPage()
+  const errors=[]
+  p.on('pageerror',e=>errors.push(e.message))
+  p.on('console',m=>{if(m.type()==='error')console.warn(m.text().slice(0,140))})
+  const state=s=>p.waitForSelector('[data-state="'+s+'"]',{state:'attached'})
+  await p.goto(root)
+  await p.waitForSelector('#talk:enabled')
+  await p.click('#prefs')
+  await p.selectOption('#speed','fast')
+  await p.click('#save')
+  await p.waitForFunction(()=>!document.querySelector('#save').disabled)
+  const msg=await p.textContent('#stored'); console.log(msg);assert.match(msg,/オフラインでも/)
+  await p.evaluate(()=>navigator.serviceWorker.ready)
+  await p.waitForFunction(()=>!!navigator.serviceWorker.controller)
+  await ctx.setOffline(true)
+  const got=await p.reload({waitUntil:'domcontentloaded'})
+  assert.ok(got.fromServiceWorker());await p.waitForSelector('#talk:enabled')
+  console.log('offline reload verified')
+  await p.click('#type');await p.fill('form input','めんせつがふあん');await p.click('#send')
+  await state('talk');const first=await p.textContent('#words')
+  await p.click('#talk');await p.click('#history')
+  await p.click('.repeat');await state('talk');assert.equal(first,await p.textContent('#words'))
+  await p.click('#talk');await p.click('#history')
+  assert.equal(await p.locator('#transcript div').count(),2)
+  await p.click('#closeLog');await p.click('#type');await p.fill('form input','うんおねがい');await p.click('#send')
+  await state('talk');assert.match(await p.textContent('#words'),/じこしょうかい/)
+  console.log('offline speech and replay, context intact')
+  await p.click('#talk')
+  if(process.env.TEST_WAV){
+   await p.click('#hands');await state('listen')
+   await p.waitForSelector('#words:not([hidden])',{timeout:20000})
+   console.log('offline wake and ASR',await p.textContent('#user'),await p.textContent('#words'))
+   assert.match(await p.textContent('#user'),/つかれ/)
+   await p.click('#hands')
+  }
+  await p.click('#prefs')
+  await p.click('#save')
+  await p.waitForFunction(()=>!document.querySelector('#save').disabled)
+  assert.match(await p.textContent('#stored'),/削除/)
+  assert.ok(await p.evaluate(async()=>!(await caches.keys()).some(k=>k.startsWith('stackchan-room:'))))
+  console.log('cache removed, errors',errors);assert.deepEqual(errors,[])
+ }finally{await b.close()}
+})().catch(e=>{console.error(e);process.exitCode=1})

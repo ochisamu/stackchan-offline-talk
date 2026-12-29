@@ -83,3 +83,14 @@ main:has(form:not([hidden])) #hint{margin-bottom:53px}
 main:has(form:not([hidden])){bottom:calc(var(--keyboard,0px) + max(10px,env(safe-area-inset-bottom)))}
 #choices{mask-image:linear-gradient(to right,#000 93%,transparent);padding-right:32px;overscroll-behavior-x:contain}
 #choices:focus-within{mask-image:none}
+
+#offline{border-block:1px solid #284c4022;padding:12px 0;margin-top:15px;gap:8px}
+#offline p{margin:3px 0 0;font-size:12px;line-height:1.5;color:#486159}
+#offline strong{font-size:14px}
+#save{width:auto;padding:0 12px;min-height:40px;height:auto;background:#1b685a;color:white;font-size:13px;font-weight:600}
+#save:disabled{opacity:.6}
+#transcript .repeat{float:right;width:36px;height:36px;color:#186557;background:#fffc;margin:0 -4px 0 10px}
+#transcript .repeat svg{width:19px}
+#user.partial{color:white;background:#223b3bbc}
+#user.partial::after{content:'…';margin-left:5px}
+@media(max-width:360px){dialog{padding:18px 16px}.links{font-size:12px}#notebook .row{gap:4px}}

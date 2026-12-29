@@ -20,6 +20,51 @@ static void chibi_dot8_tile(const int8_t *x,const int8_t *w,int k,int rows,int32
     }
 }
 #endif
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+// Quantized projection in the browser. Keep four outputs and two frames
+// in registers. Extending each row once per tile preserves every signed
+// product, with the same integer sum as the portable path.
+static inline int32_t asr_sum4(v128_t v) {
+    v = wasm_i32x4_add(v,wasm_i32x4_shuffle(v,v,2,3,0,1));
+    return wasm_i32x4_extract_lane(v,0) + wasm_i32x4_extract_lane(v,1);
+}
+static inline void browser_rows(const int8_t *x,const int8_t *weights,
+        int stride,int rows,int frames,int32_t *out) {
+    if ((stride & 7) || (rows & 3) || rows*stride>4864) {
+        for (int t=0;t<frames;++t)
+            chibi_dot8_tile(x+t*stride,weights,stride,rows,out+16*t);
+        return;
+    }
+    // Reuse the expanded rows across the batch. Increasing the local
+    // scratch size here is specific to the browser build.
+    alignas(16) int16_t wide[4864];
+    for (int i=0;i<rows*stride;i+=8)
+        wasm_v128_store(wide+i,wasm_i16x8_load8x8(weights+i));
+    int t=0;
+    for (;t+1<frames;t+=2) {
+        for (int r=0;r<rows;r+=4) {
+            v128_t sums[2][4]={};
+            for (int i=0;i<stride;i+=8) {
+                const auto a=wasm_i16x8_load8x8(x+t*stride+i);
+                const auto b=wasm_i16x8_load8x8(x+(t+1)*stride+i);
+                #pragma clang loop unroll(full)
+                for (int j=0;j<4;++j) {
+                    const auto w=wasm_v128_load(wide+(r+j)*stride+i);
+                    sums[0][j]=wasm_i32x4_add(sums[0][j],wasm_i32x4_dot_i16x8(a,w));
+                    sums[1][j]=wasm_i32x4_add(sums[1][j],wasm_i32x4_dot_i16x8(b,w));
+                }
+            }
+            #pragma clang loop unroll(full)
+            for (int j=0;j<4;++j) {
+                out[t*16+r+j]=asr_sum4(sums[0][j]);
+                out[(t+1)*16+r+j]=asr_sum4(sums[1][j]);
+            }
+        }
+    }
+    if (t<frames) chibi_dot8_tile(x+t*stride,weights,stride,rows,out+16*t);
+}
+#endif
 // ASR6 has 256, 1024, 1152 and 2432 input columns. Fit at least two
 // complete weight rows in local SRAM, even for the widest projection.
 constexpr int s3_tile_bytes = 2 * 2432;
@@ -89,8 +134,12 @@ static inline void s3_full_rows(const int8_t *__restrict x,const uint8_t *__rest
         if constexpr (Width==256 || Width==1024) {
             unpack_q3_tile(reinterpret_cast<const uint8_t *>(src),tile,rows*stride);
             src += words*3/4;
+#ifdef __wasm_simd128__
+            browser_rows(x,tile,stride,rows,frames,out+o);
+#else
             for (int t=0; t<frames; ++t)
                 dot(x+stride*t,tile,stride,rows,out+16*t+o);
+#endif
             continue;
         }
 #endif
@@ -106,8 +155,12 @@ static inline void s3_full_rows(const int8_t *__restrict x,const uint8_t *__rest
             dst[2*j+1]=(word>>4) & 0x0f0f0f0fu;
         }
         src += words;
+#ifdef __wasm_simd128__
+        browser_rows(x,tile,stride,rows,frames,out+o);
+#else
         for (int t=0; t<frames; ++t)
             dot(x+stride*t,tile,stride,rows,out+16*t+o);
+#endif
     }
 }
 static inline void s3_rows(const int8_t *x,const uint8_t *w,int stride,int frames,int32_t *out,int8_t *tile) {
