@@ -65,8 +65,8 @@ function flash(){
  const max=Math.max(...totals,limit)
  $('bars').innerHTML=sizes.map((xs,i)=>{
   const free=limit-totals[i]
-  return '<div class="bar">'+tag(i)+'<div class="rail">'+xs.map((x,j)=>'<span style="width:'+100*x/max+'%;background:'+palette[j]+'" title="'+categories[j]+' '+x.toLocaleString('ja')+' B"></span>').join('')+
-  (max>limit?'<span class="cut" style="left:'+100*limit/max+'%"></span>':'')+'</div><b>'+mib(totals[i])+' MiB</b><strong class="'+(free<0?'over':'')+'">'+(free<0?'超過 ':'空き ')+mib(Math.abs(free))+' MiB</strong></div>'
+  return '<div class="bar">'+tag(i)+'<div class="rail" style="--tick:'+100*unit/max+'%">'+xs.map((x,j)=>'<span style="width:'+100*x/max+'%;background:'+palette[j]+'" title="'+categories[j]+' '+x.toLocaleString('ja')+' B"></span>').join('')+
+  (max>limit?'<span class="boundary'+(free<0?' cut':'')+'" style="left:'+100*limit/max+'%;width:'+100*Math.max(0,-free)/max+'%"></span>':'')+'</div><b>'+mib(totals[i])+' MiB</b><strong class="'+(free<0?'over':'')+'">'+(free<0?'超過 ':'空き ')+mib(Math.abs(free))+' MiB</strong></div>'
  }).join('')
  $('legend').innerHTML=categories.map((k,j)=>sizes[0][j]?'<span><i style="background:'+palette[j]+'"></i>'+k+'</span>':'').join('')+'<b>B − A　'+delta((totals[1]-totals[0])/unit)+' MiB</b>'
  $('sizes').innerHTML=table(['容量（バイト）','A','B','差分 B − A'],categories.map((k,j)=>[k,...sizes.map(x=>x[j].toLocaleString('ja')),delta(sizes[1][j]-sizes[0][j],0)]))
