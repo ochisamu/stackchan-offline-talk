@@ -8,8 +8,8 @@
 <link rel="icon" href="../demo/src/icon-192.png">
 <meta name="description" content="非公式の比較デモです。認識モデル7種類とmio音声合成3種類。スタックチャンの容量、ブラウザでの処理速度と認識結果を、同じ声で比べてみよう。">
 <link rel="stylesheet" href="style.css">
-<script type="module" src="app.mjs"></script>
-<link rel="stylesheet" href="references.css">
+<script type="module" src="app.mjs?vad=1"></script>
+<link rel="stylesheet" href="references.css?vad=1">
 </head>
 <body>
 <header><div class="wrap top">
@@ -62,6 +62,7 @@
    <div class="title"><h2>同じ音声で認識を試す</h2><span class="pill">ASR · 16 kHz</span></div>
    <p class="note">12秒以内の録音、または上で合成した音声を使えます。音声はブラウザの中で処理し、サーバーに送信しません。</p>
    <div class="actions"><button id="mic" class="primary">録音する</button><button id="fileBtn">音声ファイルを選ぶ</button><input type="file" id="file" accept="audio/*" hidden></div>
+   <label class="vadChoice"><input type="checkbox" id="autoStop" checked>話し終わったら自動で停止</label>
    <p id="recording" role="status"></p>
    <div id="sample" hidden><div class="actions"><strong id="sampleName"></strong><button id="listen">元の音を再生</button><button id="again">再認識</button><button id="forget">音声を消す</button></div>
     <label class="answer">正解の読み（任意）<input id="truth" type="text" maxlength="120" placeholder="ひらがな・カタカナで入力" autocomplete="off"></label>

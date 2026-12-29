@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import {record} from './record.mjs'
 import {ASR,edit,normalize} from './core.mjs'
 import {voices,lookup,bytes,phrases} from './catalog.mjs'
 import {icon} from './marks.mjs'
@@ -455,53 +456,46 @@ $('file').onchange=async()=>{
  stop()
  try{await decode(f,'音声ファイル',job)}catch(e){fail(e)}
 }
-function endRecord(discard){
- if(!recorder)return
- const {rec,stream,timer,mic}=recorder
- recorder=null;clearInterval(timer)
- mic.disconnect();meter=null
- if(discard)rec.onstop=null
- if(rec.state!=='inactive')rec.stop()
- stream.getTracks().forEach(t=>t.stop())
+function resetMic(){
+ recorder=meter=null
+ $('autoStop').disabled=false
  $('record').classList.remove('active')
  $('record').innerHTML=icon('mic')+'録音する'
  state('idle',idle)
 }
-$('record').onclick=async()=>{
- if(recorder){endRecord(false);return}
+function endRecord(discard){
+ if(!recorder)return
+ recorder(discard)
+ if(discard)resetMic()
+}
+$('record').onclick=()=>{
+ if(recorder){endRecord(!meter);return}
  stop()
  const token=job
- let stream
  try{
-  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw Error('録音できない環境です。音声ファイルを選んでください。')
   const ctx=audio()
-  stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1}})
-  if(job!==token){stream.getTracks().forEach(t=>t.stop());return}
-  const rec=new MediaRecorder(stream),chunks=[]
-  rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)}
-  rec.onerror=()=>{endRecord(true);error('録音できませんでした。')}
-  rec.onstop=async()=>{
-   if(recorder?.rec===rec)endRecord(false)
-   if(token!==job)return
-   try{await decode(new Blob(chunks,{type:rec.mimeType}),'マイク録音',token)}
-   catch(e){fail(e)}
-  }
-  const mic=ctx.createMediaStreamSource(stream)
-  meter=ctx.createAnalyser();meter.fftSize=256;mic.connect(meter)
-  rec.start()
-  const begin=performance.now()
-  const timer=setInterval(()=>{
-   const s=(performance.now()-begin)/1000
-   $('state').textContent='録音中　'+s.toFixed(1)+' 秒'
-   if(s>11.4)endRecord(false)
-  },100)
-  recorder={rec,stream,mic,timer}
-  $('record').classList.add('active');$('record').innerHTML=icon('stop')+'停止して認識'
-  state('listen','聞いています')
- }catch(e){
-  stream?.getTracks().forEach(t=>t.stop());meter=null
-  fail(e.name==='NotAllowedError'?Error('マイクを使えません。音声ファイルからも試せます。'):e)
- }
+  $('record').innerHTML=icon('stop')+'キャンセル'
+  $('autoStop').disabled=true
+  state('think','マイクを準備中')
+  recorder=record(ctx,{
+   automatic:$('autoStop').checked,
+   status:text=>{$('state').textContent=text},
+   ready:(analyser,automatic)=>{
+    meter=analyser
+    $('record').classList.add('active')
+    $('record').innerHTML=icon('stop')+'停止して認識'
+    state('listen',automatic?'声を待っています':'手動停止')
+   },
+   complete:async({err,pcm,file})=>{
+    if(token!==job)return
+    resetMic()
+    if(err){error(err);return}
+    if(pcm){accept(pcm,'マイク録音');return}
+    try{await decode(file,'マイク録音',token)}
+    catch(e){if(token===job)fail(e)}
+   }
+  })
+ }catch(e){resetMic();fail(e)}
 }
 
 let running=false,scores=[],last=''

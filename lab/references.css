@@ -85,3 +85,7 @@ footer .labNotice{flex-basis:100%;margin:0 0 -8px}
  .modelRow .modelText strong{font-size:12px}
  .modelRow .meta{font-size:10px}
 }
+
+.vadChoice{display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer;margin:12px 0 0;font-weight:500}
+.vadChoice input{margin:0;accent-color:#166452;width:18px;height:18px;flex:none}
+.vadChoice input:focus-visible{outline:2px solid #187768;outline-offset:2px}

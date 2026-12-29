@@ -4,6 +4,18 @@
 
 [試聴画面の使い方と17種類のモデルの出典](VOICES.md)をまとめました。好きな一文を入力して、同じ読みで声を聴き比べられます。
 
+## マイクの自動停止
+
+「音声認識」と詳細比較の「録音する」を押すと、発話の終わりを検出して認識に進みます。長く間を置くときは「話し終わったら自動で停止」を外してください。録音中でも「停止して認識」を押せます。録音は最長約12秒です。録音中にタブを離れると破棄します。
+
+[record.mjs](../record.mjs) は AudioWorklet から 16 kHz モノラルの音声を20 msずつ受け取ります。[libfvad v1.0](https://github.com/dpirch/libfvad/tree/v1.0) と[部屋の発話区間検出](../../demo/src/utterance.hpp)を使い、冒頭は最大800 msさかのぼり、最後の音声の後ろに最大280 msの余白を残します。検出の待ち時間は通常約1.1秒、短い発話では約1.4秒です。一定の雑音だけで録音が終了しないように開始後の音量変化も確認します。端末や音の状態によっては、無音が続くまで止まらないことや、途中で区切られることがあります。
+
+自動停止を外した場合や AudioWorklet・VAD を読み込めない場合は MediaRecorder を使います。音声ファイルと「この声を認識」の入力は変更していません。認識時間の計測には発話終了の判定時間を含めません。検証には Playwright で合成音声のみを使います。
+
+~~~sh
+node src/vad-test.cjs http://127.0.0.1:8047/lab/
+~~~
+
 ## 実機向けの詳細比較
 
 [詳細比較](https://ochisamu.github.io/stackchan-offline-talk/lab/compare.html)では認識7種と実機向けの合成3種を組み合わせ、2つの構成を比べられます。「声で試す」では入力した文を各 TTS で合成し、一方の波形を両 ASR に渡せます。マイクや音声ファイルでも同じ比較ができます。録音・入力文を送信する機能や保存する機能はありません。構成リンクにはモデル名、容量オプション、タブのみが入ります。
@@ -75,6 +87,7 @@ node src/measure.cjs http://127.0.0.1:8047/lab/ /tmp/lab-reference.json
 ~~~sh
 python3 src/split.py assets/asr46.bin assets/asr49.bin
 bash src/build.sh
+FVAD=/absolute/path/to/libfvad-1.0 bash src/build-vad.sh
 bash src/ralomi/build.sh
 bash voices/sanoTTS-jp/build.sh
 ~~~

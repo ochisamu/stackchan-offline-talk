@@ -9,8 +9,8 @@
  <link rel="icon" href="../demo/src/icon-192.png">
  <link rel="stylesheet" href="studio.css">
  <script>if(new URLSearchParams(location.search).has('A')||['#detail','#summary','#all','#board','#try'].includes(location.hash))location.replace('compare.html'+location.search+location.hash)</script>
- <script type="module" src="studio.mjs"></script>
-<link rel="stylesheet" href="references.css">
+ <script type="module" src="studio.mjs?vad=1"></script>
+<link rel="stylesheet" href="references.css?vad=1">
 </head>
 <body>
 <header>
@@ -58,6 +58,7 @@
   <div id="asr" hidden>
    <div class="row"><h2>認識に使う音声</h2><button id="delete" hidden>録音を消す</button></div>
    <div class="options row"><button id="record"><i data-i="mic"></i><span>録音する</span></button><button id="fileBtn"><i data-i="upload"></i>音声を開く</button><input id="file" type="file" accept="audio/*" hidden></div>
+   <label class="vadChoice"><input type="checkbox" id="autoStop" checked>話し終わったら自動で停止</label>
    <p class="reading" id="clipLabel"></p>
    <div id="heardNow" hidden aria-live="polite"></div>
    <label class="truth">正解の読み <small>任意</small><input id="answer" placeholder="ひらがな・カタカナで入力" autocomplete="off" maxlength="100"></label>

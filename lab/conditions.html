@@ -17,6 +17,7 @@ main.terms{max-width:780px;width:90%;margin:2rem auto;line-height:1.9}section{ma
 <h1>音声モデルと利用条件<b class="unofficial">非公式</b></h1>
 <p>スタックチャンの音声ラボは個人制作の非公式デモです。M5Stack や各モデルの開発元から独立して運営しています。移植や蒸留、入力の前処理によって、音声・認識結果・処理時間は配布元のデモと異なることがあります。</p>
 <p><a href="#references">各モデルの出典</a>　<a href="#ranking">グラフと計測方法</a>　<a href="#sano">音声の利用条件</a></p>
+<p>マイクの自動停止には <a href="../demo/licenses/libfvad-LICENSE.txt">WebRTC VAD（libfvad）</a> と「スタックチャンの部屋」の発話終了判定を使います。<a href="../demo/licenses/libfvad-PATENTS.txt">特許に関する告知</a>。録音は最長約12秒です。音声ファイルと合成した声には自動停止を適用しません。</p>
 <p><a href="https://github.com/shunmoridev/mame-tts">shunmoridev さんの mame-yomi</a> を使って、ブラウザ内で漢字を含む入力文をかなに変換し、各エンジンで波形を作ります。音声の再生には、極端な音量差を抑えるため文ごとに一定のゲインをかけています。録音や入力文をサーバーに送信する機能はありません。</p>
 <p>サイズは音響データのバイト数です。1 KB は1,000バイトです。形式や圧縮方法、収録話者数が異なり、読みモデルやプログラムの容量は含みません。一括計測は各エンジンに同じかなを渡してから波形ができるまでの処理です。初回のモデル取得、漢字からの読み変換、再生は含みません。</p>
 </section>

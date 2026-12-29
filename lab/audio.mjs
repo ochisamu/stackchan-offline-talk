@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import {record} from './record.mjs'
 import {ASR,TTS,cases,normalize,resample,edit} from './core.mjs'
 const $=id=>document.getElementById(id)
 const el=(type,text,cls)=>{
@@ -178,50 +179,46 @@ export function initAudio({getPair,measure,handle,error,lock}){
   try{await decode(file,'ファイル',++pending)}
   catch(e){handle(e.name==='EncodingError'?Error('音声を開けません。短い WAV などを試してください。'):e)}
  }
- function finish(discard=false){
-  if(!recording)return
-  const {stream,recorder,timer}=recording
-  clearInterval(timer)
-  if(discard)recorder.onstop=null
+ function resetMic(){
   recording=null
-  if(recorder.state!=='inactive')recorder.stop()
-  stream.getTracks().forEach(t=>t.stop())
   $('mic').textContent='録音する';$('mic').classList.remove('on')
   $('recording').textContent=''
+  $('autoStop').disabled=false
   lock(false)
  }
- $('mic').onclick=async()=>{
-  if(recording){finish();return}
+ function finish(discard=false){
+  if(!recording)return
+  recording(discard)
+  if(discard)resetMic()
+ }
+ $('mic').onclick=()=>{
+  if(recording){finish(!$('mic').classList.contains('on'));return}
   clearSample();error()
   const ticket=++pending
-  let stream
   try{
-   if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)throw Error('録音を利用できません。音声ファイルを選んでください。')
-   context()
-   stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1}})
-   if(ticket!==pending){stream.getTracks().forEach(t=>t.stop());return}
-   const recorder=new MediaRecorder(stream),chunks=[]
-   recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)}
-   recorder.onerror=()=>{finish(true);error('録音に失敗しました。')}
-   recorder.onstop=async()=>{
-    if(recording?.recorder===recorder)finish()
-    if(ticket!==pending)return
-    try{await decode(new Blob(chunks,{type:recorder.mimeType}),'マイク録音',ticket)}
-    catch(e){handle(e)}
-   }
-   recorder.start()
-   const start=performance.now()
-   const timer=setInterval(()=>{
-    const elapsed=(performance.now()-start)/1000
-    $('recording').textContent='録音中　'+elapsed.toFixed(1)+' 秒'
-    if(elapsed>11.4)finish()
-   },100)
-   recording={recorder,stream,timer}
-   lock(true);$('mic').textContent='停止して認識';$('mic').classList.add('on')
-  }catch(e){
-   stream?.getTracks().forEach(t=>t.stop())
-   error(e.name==='NotAllowedError'?'マイクの利用が許可されていません。':e.message)
-  }
+   const ctx=context()
+   lock(true)
+   $('autoStop').disabled=true
+   $('mic').textContent='キャンセル'
+   $('recording').textContent='マイクを準備中'
+   recording=record(ctx,{
+    automatic:$('autoStop').checked,
+    status:text=>{$('recording').textContent=text},
+    ready:(_,automatic)=>{
+     $('mic').textContent='停止して認識';$('mic').classList.add('on')
+     $('recording').textContent=automatic?'声を待っています':'手動停止'
+    },
+    complete:async({err,pcm,file})=>{
+     if(ticket!==pending)return
+     resetMic()
+     if(err){error(err);return}
+     try{
+      if(pcm)await setSample(pcm,'マイク録音')
+      else await decode(file,'マイク録音',ticket)
+     }catch(e){if(ticket===pending)handle(e)}
+    }
+   })
+  }catch(e){resetMic();handle(e)}
  }
  function leave(){pending++;finish(true);stop()}
  window.addEventListener('pagehide',leave)

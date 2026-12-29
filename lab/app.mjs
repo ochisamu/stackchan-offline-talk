@@ -2,7 +2,7 @@
 import {ASR,TTS,cases} from './core.mjs'
 import {referenceButton} from './references.mjs'
 import {release} from './releases.mjs'
-import {initAudio} from './audio.mjs'
+import {initAudio} from './audio.mjs?vad=1'
 const $=id=>document.getElementById(id)
 const all=q=>[...document.querySelectorAll(q)]
 const recent=(a,b)=>release(b).epoch-release(a).epoch
