@@ -4,15 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#f7f8f4">
-<title>スタックチャンの音声ラボ｜ASR・TTSを比べる</title>
+<title>スタックチャンの音声ラボ（非公式）｜ASR・TTSを比べる</title>
 <link rel="icon" href="../demo/src/icon-192.png">
-<meta name="description" content="認識モデル7種類とmio音声合成3種類。スタックチャンの容量、ブラウザでの処理速度と認識結果を、同じ声で比べてみよう。">
+<meta name="description" content="非公式の比較デモです。認識モデル7種類とmio音声合成3種類。スタックチャンの容量、ブラウザでの処理速度と認識結果を、同じ声で比べてみよう。">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.mjs"></script>
+<link rel="stylesheet" href="references.css">
 </head>
 <body>
 <header><div class="wrap top">
- <a class="brand" href="../"><svg viewBox="0 0 44 40" width="40" aria-hidden="true"><rect x="2" y="2" width="40" height="32" rx="10" fill="#194642"/><g fill="#d0fbea"><circle cx="13" cy="17" r="2.4"/><circle cx="31" cy="17" r="2.4"/></g><path d="M19 20q3 5 6 0" fill="none" stroke="#d0fbea" stroke-width="2.2" stroke-linecap="round"/><rect x="12" y="35" width="20" height="4" rx="2" fill="#194642"/></svg>スタックチャン<span>音声ラボ</span></a>
+ <a class="brand" href="../"><svg viewBox="0 0 44 40" width="40" aria-hidden="true"><rect x="2" y="2" width="40" height="32" rx="10" fill="#194642"/><g fill="#d0fbea"><circle cx="13" cy="17" r="2.4"/><circle cx="31" cy="17" r="2.4"/></g><path d="M19 20q3 5 6 0" fill="none" stroke="#d0fbea" stroke-width="2.2" stroke-linecap="round"/><rect x="12" y="35" width="20" height="4" rx="2" fill="#194642"/></svg>スタックチャン<span>音声ラボ</span><b class="unofficial">非公式</b></a>
  <a class="back" href="./">試聴に戻る <span>↗</span></a>
 </div></header>
 <main class="wrap">
@@ -103,7 +104,7 @@
   <p>メモリはテスト終了時の各 Wasm の sbrk(0) です。重み・静的領域・予約スタック1 MiB・ヒープの終端までを含みます。ブラウザ全体の使用量や ESP32-S3 の PSRAM 使用量は示しません。1 MiB は 1,048,576 バイトです。</p>
  </details>
 </main>
-<footer class="wrap"><span>StackChan Offline Talk</span><a href="../demo/credits.html">クレジット</a><a href="https://github.com/ochisamu/stackchan-offline-talk/tree/gh-pages/lab/src">ソース・測定手順 ↗</a></footer>
+<footer class="wrap"><span>StackChan Offline Talk · 非公式の比較デモ</span><a href="conditions.html#references">各モデルの出典</a><a href="../demo/credits.html">クレジット</a><a href="https://github.com/ochisamu/stackchan-offline-talk/tree/gh-pages/lab/src">ソース・測定手順 ↗</a></footer>
 <noscript>比較には JavaScript を有効にしてください。</noscript>
 </body>
 </html>

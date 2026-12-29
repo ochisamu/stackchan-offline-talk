@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import {sourceFor,referenceButton,referenceLink} from './references.mjs'
 import {valueLabel} from './ranking.mjs'
 import {icon} from './marks.mjs'
 
@@ -85,6 +86,7 @@ export function showPlot(rank,mic,hasInput,axis,play){
  $('plotTitle').textContent=mic?'音声認識を比べる':'声を比べる'
  const show=()=>{
   picker.value=focus.id
+  $('plotRef').replaceChildren(referenceLink(sourceFor(focus.id).original),referenceButton(focus.id,'出典の詳細'))
   $('figures').replaceChildren()
   for(const [k,label] of [['size','サイズ'],['ms','処理時間'],['rtf','RTF'],['memory','メモリ増分']]){
    const card=document.createElement('div'),title=document.createElement('small'),value=document.createElement('strong')

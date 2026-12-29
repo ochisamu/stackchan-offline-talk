@@ -3,23 +3,24 @@
 <head>
  <meta charset="utf-8">
  <meta name="viewport" content="width=device-width,initial-scale=1">
- <title>スタックチャンの音声ラボ</title>
+ <title>スタックチャンの音声ラボ（非公式）</title>
  <meta name="theme-color" content="#f7f7f1">
- <meta name="description" content="スタックチャンに好きな一文を話してもらおう。17種類の音声合成と7種類の音声認識をブラウザで試し、サイズ・速度・メモリをグラフで比べられます。">
+ <meta name="description" content="スタックチャンの非公式音声ラボです。17種類の音声合成と7種類の音声認識をブラウザで試し、サイズ・速度・メモリをグラフで比べられます。">
  <link rel="icon" href="../demo/src/icon-192.png">
  <link rel="stylesheet" href="studio.css">
  <script>if(new URLSearchParams(location.search).has('A')||['#detail','#summary','#all','#board','#try'].includes(location.hash))location.replace('compare.html'+location.search+location.hash)</script>
  <script type="module" src="studio.mjs"></script>
+<link rel="stylesheet" href="references.css">
 </head>
 <body>
 <header>
  <div class="shell">
-  <a href="./" class="brand"><svg viewBox="0 0 48 46" width="43" height="41" aria-hidden="true"><rect x="3" y="3" width="42" height="34" rx="11" fill="#173e37"/><g fill="#eeffe3"><ellipse cx="15" cy="19" rx="2.3" ry="3.3"/><ellipse cx="33" cy="19" rx="2.3" ry="3.3"/></g><path d="M21 23q3 4 6 0" stroke="#eeffe3" stroke-width="2" stroke-linecap="round" fill="none"/><path d="M11 26h4m18 0h4" stroke="#ff9f87" stroke-width="2.3" stroke-linecap="round"/><rect x="13" y="39" width="22" height="4" fill="#173e37" rx="2"/></svg><div>スタックチャンの<span>音声ラボ</span></div></a>
+  <a href="./" class="brand"><svg viewBox="0 0 48 46" width="43" height="41" aria-hidden="true"><rect x="3" y="3" width="42" height="34" rx="11" fill="#173e37"/><g fill="#eeffe3"><ellipse cx="15" cy="19" rx="2.3" ry="3.3"/><ellipse cx="33" cy="19" rx="2.3" ry="3.3"/></g><path d="M21 23q3 4 6 0" stroke="#eeffe3" stroke-width="2" stroke-linecap="round" fill="none"/><path d="M11 26h4m18 0h4" stroke="#ff9f87" stroke-width="2.3" stroke-linecap="round"/><rect x="13" y="39" width="22" height="4" fill="#173e37" rx="2"/></svg><div>スタックチャンの<span>音声ラボ</span></div><b class="unofficial">非公式</b></a>
   <nav aria-label="試す機能">
    <button id="listenTab" aria-pressed="true"><i data-i="waves"></i>声を聴く</button>
    <button id="hearTab" aria-pressed="false"><i data-i="mic"></i>音声認識</button>
   </nav>
-  <a class="back" href="../demo/"><i data-i="house"></i>3Dの部屋へ<i data-i="arrow"></i></a>
+  <a class="back" href="../demo/"><i data-i="house"></i>3Dの部屋<i data-i="arrow"></i></a>
  </div>
 </header>
 <main class="shell">
@@ -69,14 +70,14 @@
    <div class="sorting" role="group" aria-label="並べ替え"></div>
    <div class="guide" aria-live="polite"></div>
    <div class="voices" id="voices"></div>
-   <div class="under">音響データの<a href="conditions.html">サイズと出典</a>　·　<a href="conditions.html#koyori">Koyori</a>・<a href="conditions.html#sano" target="_blank" rel="noopener">sanoTTSの利用条件</a></div>
+   <div class="under"><a href="conditions.html#references">全モデルの出典</a>　·　<a href="conditions.html#koyori">Koyori</a>・<a href="conditions.html#sano" target="_blank" rel="noopener">sanoTTSの利用条件</a></div>
   </div>
   <div id="recognizers" hidden>
    <div class="row"><h1>聞き取り結果 <small>7 種類</small></h1><div class="rankActions"><button class="plotBtn" disabled><i data-i="scatter"></i>グラフ</button><button class="run" id="runAsr"><i data-i="chart"></i>一括認識</button></div></div>
    <div class="sorting" role="group" aria-label="並べ替え"></div>
    <div class="guide" aria-live="polite"></div>
    <div class="voices" id="asrRows"></div>
-   <div class="under">録音は12秒まで。音声は端末の外に送信しません。</div>
+   <div class="under"><a href="conditions.html#references">全モデルの出典</a>　·　録音は端末内で処理します。</div>
   </div>
   <a class="advanced" href="compare.html"><i data-i="sliders"></i><span>実機向けの構成を比較する<small>容量・メモリ・認識精度・実機の測定記録</small></span><i data-i="arrow"></i></a>
  </div>
@@ -85,7 +86,7 @@
  <button id="return" aria-label="プレーヤーに戻る"><canvas id="peek" width="180" height="116"></canvas><span><strong id="shortName"></strong><small id="shortState"></small></span></button>
  <button id="smallPlay" aria-label="再生または停止"></button><button id="smallNext" aria-label="次のモデル"><i data-i="next"></i></button>
 </aside>
-<footer class="shell"><span><i data-i="local"></i>音声はすべてブラウザ内で処理</span><a href="conditions.html">モデル・クレジット</a><a href="https://github.com/ochisamu/stackchan-offline-talk/tree/gh-pages/lab">GitHub ↗</a></footer>
+<footer class="shell"><p class="labNotice">この音声ラボは個人制作の非公式デモです。各モデルの比較には、このラボでの測定値を使っています。</p><span><i data-i="local"></i>音声はすべてブラウザ内で処理</span><a href="conditions.html">モデル・クレジット</a><a href="https://github.com/ochisamu/stackchan-offline-talk/tree/gh-pages/lab">GitHub ↗</a></footer>
 <dialog id="sanoTerms" aria-labelledby="sanoHeading">
  <h2 id="sanoHeading">sanoTTS-jp の声を試す前に</h2>
  <p>本ソフトウェアの音声合成には、フリー素材キャラクター「つくよみちゃん」（© Rei Yumesaki）が無料公開している<a href="https://tyc.rei-yumesaki.net/material/corpus/" target="_blank" rel="noopener">音声データ</a>を使用しています。</p>
@@ -100,15 +101,16 @@
  <div class="row"><button id="sanoBack">閉じる</button><button class="run" id="sanoGo">この条件で試す</button></div>
 </dialog>
 <dialog id="plot" aria-labelledby="plotTitle">
- <div class="row"><h2 id="plotTitle"></h2><button id="plotClose" aria-label="グラフを閉じる"><i data-i="close"></i></button></div>
+ <div class="row"><h2><span id="plotTitle"></span><b class="unofficial">非公式</b></h2><button id="plotClose" aria-label="グラフを閉じる"><i data-i="close"></i></button></div>
  <div class="row plotOptions"><div id="axis" role="group" aria-label="縦軸"><button data-y="ms">処理時間</button><button data-y="rtf">RTF</button><button data-y="memory">メモリ</button></div><a href="conditions.html#ranking">計測方法</a></div>
  <p id="sourceText"></p>
  <div id="scatter"></div>
  <div class="plotPicker"><button id="plotPrev" aria-label="前の点"><i data-i="prev"></i></button><select id="point" aria-label="モデルを選択"></select><button id="plotNext" aria-label="次の点"><i data-i="next"></i></button><button id="tryPoint"></button></div>
  <div id="figures"></div>
+ <div id="plotRef"></div>
 </dialog>
 <dialog id="sheet">
- <div class="row"><h2>同じ文で17種類を測る</h2><button id="close" aria-label="閉じる"><i data-i="close"></i></button></div>
+ <div class="row"><h2>同じ文で17種類を測る<b class="unofficial">非公式</b></h2><button id="close" aria-label="閉じる"><i data-i="close"></i></button></div>
  <p id="benchText"></p>
  <p class="reading">この端末で各モデルを1回動かしたあと、3回の合成時間の中央値を測ります。初回の読み込みと再生時間は除きます。RTF は合成時間 ÷ 音声の長さです。</p>
  <div class="row"><button id="measure">計測を始める</button><button id="csv" disabled>CSVを保存</button></div>

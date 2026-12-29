@@ -3,6 +3,7 @@ import {ASR,edit,normalize} from './core.mjs'
 import {voices,lookup,bytes,phrases} from './catalog.mjs'
 import {icon} from './marks.mjs'
 import {ranking,ordered,mib,unitTime} from './ranking.mjs'
+import {referenceButton} from './references.mjs'
 import {release} from './releases.mjs'
 import {showPlot} from './plot.mjs'
 
@@ -530,7 +531,10 @@ function chart(){
  for(const r of sortedScores()){
   const tr=document.createElement('tr')
   for(const v of [r.name,bytes(r.bytes),r.error?'未計測':unitTime(r.ms),r.error?'—':r.rtf.toFixed(4),reference?mib(reference[r.id].memory):'—']){
-   const td=document.createElement('td');td.textContent=v;tr.append(td)
+   const td=document.createElement('td')
+   if(!tr.cells.length)td.append(referenceButton(r.id,r.name))
+   else td.textContent=v
+   tr.append(td)
   }
   $('scores').append(tr)
  }

@@ -2,21 +2,22 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="../demo/src/icon-192.png"><title>モデルと利用条件｜スタックチャンの音声ラボ</title>
+<link rel="icon" href="../demo/src/icon-192.png"><title>モデルと利用条件｜スタックチャンの音声ラボ（非公式）</title>
 <link rel="stylesheet" href="studio.css">
 <style>
 main.terms{max-width:780px;width:90%;margin:2rem auto;line-height:1.9}section{margin:20px 0;background:white;padding:clamp(1rem,4vw,2rem);border-radius:18px;border:1px solid var(--line)}h2{margin-bottom:10px}p+p,dd{margin-top:8px}dt{font-weight:bold;margin-top:16px}dd{margin-left:0}main a{color:var(--teal)}ul{padding-left:1.4em}
-#ranking td,#ranking th{font-size:clamp(11px,2.8vw,14px);line-height:1.6}
-#ranking td:nth-child(2){white-space:nowrap}
-#ranking h3{margin:1.2em 0 .25em}
-#ranking details{margin-top:1em}
-#ranking summary{cursor:pointer;color:var(--teal);font-weight:600}
-</style><script type="module" src="src/reading-guide.mjs"></script></head>
+#references td,#references th{font-size:clamp(11px,2.8vw,14px);line-height:1.6}
+#references td:nth-child(2){white-space:nowrap}
+#references h3{margin:1.2em 0 .25em}
+</style><script type="module" src="src/reading-guide.mjs"></script><link rel="stylesheet" href="references.css">
+</head>
 <body><main class="terms">
 <a href="./">← 音声ラボに戻る</a>
 <section>
-<h1>音声モデルと利用条件</h1>
-<p>入力した文章をブラウザでかなに変換し、各エンジンで波形を作ります。音声の再生には、極端な音量差を抑えるため文ごとに一定のゲインをかけています。録音や入力文をサーバーに送信する機能はありません。</p>
+<h1>音声モデルと利用条件<b class="unofficial">非公式</b></h1>
+<p>スタックチャンの音声ラボは個人制作の非公式デモです。M5Stack や各モデルの開発元から独立して運営しています。移植や蒸留、入力の前処理によって、音声・認識結果・処理時間は配布元のデモと異なることがあります。</p>
+<p><a href="#references">各モデルの出典</a>　<a href="#ranking">グラフと計測方法</a>　<a href="#sano">音声の利用条件</a></p>
+<p><a href="https://github.com/shunmoridev/mame-tts">shunmoridev さんの mame-yomi</a> を使って、ブラウザ内で漢字を含む入力文をかなに変換し、各エンジンで波形を作ります。音声の再生には、極端な音量差を抑えるため文ごとに一定のゲインをかけています。録音や入力文をサーバーに送信する機能はありません。</p>
 <p>サイズは音響データのバイト数です。1 KB は1,000バイトです。形式や圧縮方法、収録話者数が異なり、読みモデルやプログラムの容量は含みません。一括計測は各エンジンに同じかなを渡してから波形ができるまでの処理です。初回のモデル取得、漢字からの読み変換、再生は含みません。</p>
 </section>
 <section id="ranking">
@@ -36,12 +37,14 @@ main.terms{max-width:780px;width:90%;margin:2rem auto;line-height:1.9}section{ma
 <dd>確保済みの空き領域も含まれます。処理中のピークや端末全体の消費量、ESP32-S3 の RAM 使用量は分かりません。<a href="compare.html#summary">実機向けの詳細比較</a>の Wasm メモリはヒープ終端までを数えているため、集計範囲が異なります。</dd>
 </dl>
 <p><a href="profiles.json">測定データ</a>　<a href="https://github.com/ochisamu/stackchan-offline-talk/blob/gh-pages/lab/src/profile.cjs">測定コード</a></p>
-<details open><summary>公開日と出典</summary>
+</section>
+<section id="references">
+<h2>各モデルの出典</h2>
+<p>この非公式デモで使っているモデルの原作者と配布元を、モデル名の下に記載しています。「出典」を押すと、移植元や学習に使ったモデルを確認できます。日付を押すと、その構成のリリースや収録履歴が開きます。</p>
 <h3>音声合成</h3>
-<table><thead><tr><th>モデル</th><th>公開日</th><th>出典</th></tr></thead><tbody id="ttsDates"></tbody></table>
+<table><thead><tr><th>モデル・配布元</th><th>公開日</th><th>詳細</th></tr></thead><tbody id="ttsDates"></tbody></table>
 <h3>音声認識</h3>
-<table><thead><tr><th>モデル</th><th>公開日</th><th>出典</th></tr></thead><tbody id="asrDates"></tbody></table>
-</details>
+<table><thead><tr><th>モデル・配布元</th><th>公開日</th><th>詳細</th></tr></thead><tbody id="asrDates"></tbody></table>
 </section>
 <section id="sano">
 <h2>sanoTTS-jp v4 · つくよみちゃん</h2>
@@ -81,9 +84,9 @@ main.terms{max-width:780px;width:90%;margin:2rem auto;line-height:1.9}section{ma
 <dd>マイコン用の C 実装からシリアル入出力を置き換えて Wasm 化しました。16 kHz の波形を出力します。サイズは公式モデルカードの話者データ合計です。<a href="voices/Koyori-TTS-Zero/THIRD_PARTY_NOTICES.md">権利表示</a></dd>
 </dl>
 </section>
-<section>
+<section id="tts">
 <h2>mio と軽量モデル</h2>
-<p>本ページは非公式の試聴用実装です。作者や実在の人物のなりすまし、無断の声の模倣、誤情報の拡散に使用しないでください。</p>
+<p>作者や実在の人物のなりすまし、無断の声の模倣、誤情報の拡散に使用しないでください。</p>
 <dl>
 <dt><a href="https://github.com/simulacra-inc/chibi-tts">chibi-tts</a> · 逆瀬川さん / Simulacra, Inc.</dt>
 <dd>原版は chibi-runtime の INT4 音響重みと Wasm を使用。読み・音素は mame の処理で用意します。蒸留版とハイブリッドには、<a href="https://github.com/Corvelis/chibi-tts-esp32">あいろぐさん（ailog）の chibi-tts-esp32</a> の成果を使用しています。<a href="../demo/licenses/chibi-NOTICE.md">変更点</a> · <a href="../demo/licenses/chibi-tts-esp32-NOTICE.txt">権利表示</a></dd>
@@ -98,8 +101,9 @@ main.terms{max-width:780px;width:90%;margin:2rem auto;line-height:1.9}section{ma
 </dl>
 <p>実機への移植では <a href="https://github.com/kyoro/tts-esp32">kyoro さんの ESP32 向け実装</a> も参考にしています。</p>
 </section>
-<section>
+<section id="asr">
 <h2>音声認識と3Dの部屋</h2>
+<p>chibi-asr の6構成では <a href="https://huggingface.co/simulacra-inc/chibi-asr">Simulacra, Inc. のモデル</a>と <a href="https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X">nnn112358 さんの C++ 移植</a>を使用しています。量子化や層の構成はこのプロジェクトで調整しました。</p>
 <p><a href="../demo/licenses/chibi-asr-NOTICE.md">chibi-asr と移植元</a> · <a href="../demo/licenses/FLEURS.md">Google FLEURS</a> · <a href="../demo/licenses/three.txt">Three.js</a> · <a href="../demo/credits.html">3Dの部屋のクレジット</a></p>
 <p><a href="../demo/licenses/LICENSE">Apache-2.0</a> · <a href="../demo/licenses/NOTICE">プロジェクトの権利表示</a> · <a href="voices/versions.json">モデルの取得元と版</a> · <a href="https://github.com/ochisamu/stackchan-offline-talk/tree/gh-pages/lab">変更点とソース</a></p>
 </section></main></body></html>

@@ -1,0 +1,87 @@
+/* Shared attribution controls for listening, recognition and A/B views. */
+.unofficial{
+ display:inline-block;vertical-align:middle;flex:none;padding:3px 7px;
+ background:#f6eddc;color:#795326;border:1px solid #e8dabe;border-radius:6px;
+ font:650 11px/1.2 "Helvetica Neue",Arial,"Noto Sans JP",sans-serif;letter-spacing:.04em;white-space:nowrap
+}
+h1 .unofficial,h2 .unofficial{margin-left:9px;vertical-align:3px}
+.brand .unofficial{margin-left:-3px}
+.brand{white-space:nowrap}
+footer .labNotice{flex-basis:100%;margin:0 0 -8px}
+.refButton{
+ display:inline-flex;align-items:center;justify-content:center;border:0;
+ padding:3px 5px;min-height:34px;min-width:34px;cursor:pointer;
+ color:#306c61;background:transparent;font-size:12px;font-weight:550;
+ white-space:nowrap;border-radius:8px;text-decoration:underline;
+ text-decoration-color:#9bbcb4;text-underline-offset:4px
+}
+.refButton:hover,.refButton:focus-visible{background:#deeee7;color:#11493e}
+.modelRow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 6px}
+.modelRow .refButton{min-height:40px}
+.modelRow .answer{grid-column:1/-1}
+.modelRow .m{min-width:0}
+.modelRow .modelText{overflow-wrap:anywhere}
+#plotRef,.configRefs{display:flex;align-items:center;justify-content:space-between;gap:5px}
+#plotRef{margin-top:7px}
+#plotRef a{font-size:13px;color:#216657;overflow-wrap:anywhere}
+.configRefs{margin-top:5px;justify-content:end;flex-wrap:wrap}
+.configRefs button{min-height:28px}
+#scores .refButton{white-space:normal;text-align:left;justify-content:start;font-size:inherit;line-height:1.35;padding:0;min-height:30px}
+#references td:first-child strong{display:block}
+#references td:first-child a{display:inline-block;overflow-wrap:anywhere}
+#references td:nth-child(2) a{font-variant-numeric:tabular-nums}
+#references td:last-child{width:54px}
+#refSheet{
+ width:min(468px,94vw);padding:20px 24px 22px;border:0;border-radius:22px;
+ background:#fffffc;box-shadow:0 24px 100px #0a25172e;max-height:90vh;max-height:90dvh;
+ color:var(--ink);line-height:1.6;font-size:14px;overflow-wrap:anywhere
+}
+#refSheet::backdrop{background:#0c272070;backdrop-filter:blur(4px)}
+#refSheet .refHeader{display:flex;align-items:center;justify-content:space-between}
+#refSheet .refHeader small{color:#55746a;font-size:13px;font-weight:650}
+#refSheet button{border:none;border-radius:50%;font-size:22px;line-height:1;color:#3b5f56;background:#edf2ec;padding:0;width:35px;min-height:35px}
+#refSheet h2{font-size:21px;line-height:1.3;margin:5px 0 9px;letter-spacing:0}
+#refSheet a{color:#126759;text-decoration:underline;text-decoration-color:#9dbbb1;text-underline-offset:3px}
+#refSheet .upstream a{display:inline-block;font-size:15px;font-weight:650}
+#refSheet .refNote{margin:13px 0 16px}
+#refSheet h3{font-size:13px;font-weight:650;line-height:1.4;margin:0 0 6px}
+#refSheet .related a{display:block;padding:5px 0;font-size:13px}
+#refSheet .refFoot{border-top:1px solid var(--line);padding-top:12px;margin-top:12px;display:flex;gap:6px 15px;flex-wrap:wrap;font-size:12px}
+#refSheet .disclosure{margin:13px 0 0;color:#566d64;font-size:12px}
+@media(max-width:1030px){
+ .brand .unofficial{font-size:10px;padding:3px 5px}
+ header .brand{gap:6px;font-size:16px}
+}
+@media(max-width:760px){
+ .configRefs{justify-content:space-between;gap:1px}
+ .configRefs .refButton{font-size:11px;padding:2px;min-height:30px}
+ .modelRow .meta{white-space:normal}
+ .modelRow{column-gap:4px}
+ #plotRef a{font-size:12px}
+}
+@media(max-width:400px){
+ .unofficial{font-size:10px;padding:2px 4px}
+ header .brand{font-size:14px;gap:4px;letter-spacing:0}
+ header .brand .unofficial{margin:0;padding:2px 4px}
+ header .back{font-size:11px;white-space:nowrap}
+ .top,.shell .back{gap:3px}
+ #refSheet{padding:13px 18px 17px}
+ #refSheet .related a{font-size:12px}
+ #references td:last-child{width:36px}
+ #references .refButton{font-size:11px;padding:0}
+ .modelRow{column-gap:1px}
+ .modelRow .refButton{font-size:11px}
+ .modelRow .rankValue{font-size:11px}
+ .modelRow .modelText strong{font-size:13px}
+ #sheet h2{font-size:16px}
+ #sheet .unofficial{margin-left:4px}
+}
+@media(max-width:355px){
+ header .brand svg{width:25px}
+ .shell .back i:last-child,.top .back span{display:none}
+ .configRefs .refButton{font-size:10px;padding:0 1px}
+ .modelRow .glyph{height:30px;width:28px}
+ .modelRow .m{gap:4px}
+ .modelRow .modelText strong{font-size:12px}
+ .modelRow .meta{font-size:10px}
+}

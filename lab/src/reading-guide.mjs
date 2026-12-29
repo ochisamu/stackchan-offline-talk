@@ -2,20 +2,18 @@
 import {voices} from '../catalog.mjs'
 import {recognizers} from '../ranking.mjs'
 import {release} from '../releases.mjs'
+import {sourceFor,referenceLink,referenceButton} from '../references.mjs'
 
 for(const [target,items] of [['ttsDates',voices],['asrDates',recognizers]]){
  const body=document.getElementById(target)
  for(const v of [...items].sort((a,b)=>release(b.id).epoch-release(a.id).epoch)){
   const {date,url,label}=release(v.id)
-  const tr=document.createElement('tr'),source=document.createElement('a')
-  source.href=url
-  source.textContent=label+' ↗'
-  source.setAttribute('aria-label',v.name+' の出典 '+label)
-  for(const value of [v.name,date,source]){
-   const td=document.createElement('td')
-   td.append(value)
-   tr.append(td)
-  }
-  body.append(tr)
+  const tr=body.insertRow(),model=tr.insertCell(),record=referenceLink([date,url])
+  record.setAttribute('aria-label',v.name+' の公開日 '+date+' '+label)
+  const title=document.createElement('strong')
+  title.textContent=v.name
+  model.append(title,referenceLink(sourceFor(v.id).original))
+  tr.insertCell().append(record)
+  tr.insertCell().append(referenceButton(v.id))
  }
 }

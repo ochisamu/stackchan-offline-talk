@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import {ASR,TTS,cases} from './core.mjs'
+import {referenceButton} from './references.mjs'
 import {release} from './releases.mjs'
 import {initAudio} from './audio.mjs'
 const $=id=>document.getElementById(id)
@@ -38,7 +39,7 @@ for(const i of [0,1]){
 for(const id of ['extra','wake'])$(id).checked=params.get(id)!=='0'
 $('configs').innerHTML=pair.map((_,i)=>'<div class="config '+(i?'b':'a')+'">'+tag(i)+robot(i)+'<section>'+
  '<label>音声認識 · ASR<small class="weight"></small><select id="asr'+i+'" aria-label="'+labels[i]+' 音声認識"></select></label>'+
- '<label>音声合成 · TTS<small class="weight"></small><select id="tts'+i+'" aria-label="'+labels[i]+' 音声合成"></select></label></section></div>').join('')
+ '<label>音声合成 · TTS<small class="weight"></small><select id="tts'+i+'" aria-label="'+labels[i]+' 音声合成"></select></label><div class="configRefs"></div></section></div>').join('')
 const compact=matchMedia('(max-width:760px)')
 function selectors(){
  for(const [i,[a,t]] of pair.entries()){
@@ -46,6 +47,8 @@ function selectors(){
   $('tts'+i).innerHTML=opts(TTS,voices,compact.matches)
   $('asr'+i).value=a
   $('tts'+i).value=t
+  $('tts'+i).closest('section').querySelector('.configRefs').replaceChildren(
+   referenceButton(a,'ASR 出典'),referenceButton(t,'TTS 出典'))
   for(const [key,n] of [['asr',ASR[a].bytes],['tts',TTS[t].bytes]]){
    const info=$(key+i).previousElementSibling
    info.textContent=n<unit?format(n/1024,1)+' KiB':mib(n)+' MiB'

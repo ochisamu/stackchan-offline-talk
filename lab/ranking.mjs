@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {bytes,voices} from './catalog.mjs'
 import {ASR} from './core.mjs'
+import {referenceButton} from './references.mjs'
 import {release} from './releases.mjs'
 import {glyph,icon} from './marks.mjs'
 
@@ -63,7 +64,7 @@ export function ranking({mic=false,activate,reorder,initial,reverse}){
   main.innerHTML=glyph(item.icon)+'<span class="modelText"><strong></strong><span class="meta"></span></span><span class="rankValue"></span><span class="playRow"></span><span class="meter" aria-hidden="true"><i></i></span>'
   main.querySelector('strong').textContent=item.name
   main.onclick=()=>activate(item.id)
-  row.append(main)
+  row.append(main,referenceButton(item.id))
   if(mic){
    const answer=document.createElement('div')
    answer.hidden=true;answer.className='answer';row.append(answer)
