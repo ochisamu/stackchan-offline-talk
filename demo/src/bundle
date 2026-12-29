@@ -4,9 +4,10 @@ cd "$(dirname "$0")"
 dir=${1:-..}
 assets="$dir/r113/room2"
 mkdir -p "$assets" "$dir/licenses"
-node_modules/.bin/esbuild main.js worker.js --bundle --target=es2022 --minify --format=esm --external:./voice.mjs --outdir="$assets"
+node_modules/.bin/esbuild japanese=main.js worker.js --bundle --loader:.bin=binary --target=es2022 --minify --format=esm --external:./voice.mjs --outdir="$assets"
 cp index.html credits.html room.webmanifest icon-*.png "$dir/"
-cp style.css mic.js "$assets/"
+cp mic.js "$assets/"
+cp style.css "$assets/japanese.css"
 cp node_modules/three/LICENSE "$dir/licenses/three.txt"
 ( cd "$dir/r113" && sha256sum *.bin room2/voice.wasm > room2/SHA256SUMS )
 node make-cache.mjs "$dir"

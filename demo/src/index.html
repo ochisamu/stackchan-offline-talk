@@ -16,7 +16,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <title>スタックチャンの部屋 · StackChan Offline Talk</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%23233738'/%3E%3Cpath d='M11 16v5M29 16v5' stroke='white' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M16 25Q20 30 24 25' stroke='white' fill='none' stroke-width='2'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="r113/room2/style.css">
+<link rel="stylesheet" href="r113/room2/japanese.css">
 </head>
 <body>
 <canvas id="space" aria-label="机の上のスタックチャン。ドラッグで視点を変更できます。"></canvas>
@@ -41,8 +41,13 @@
  <form hidden>
   <div id="choices"></div>
   <button type="button" id="back" aria-label="閉じる"></button>
-  <input placeholder="ひらがなで話しかけてね" aria-label="ひらがなで話しかける" enterkeyhint="send" autocomplete="off" maxlength="80" required>
+  <input id="message" placeholder="話したいことを入力" aria-label="メッセージ" enterkeyhint="send" autocomplete="off" maxlength="80" required>
   <button type="submit" id="send" disabled aria-label="送信"></button>
+  <label id="reading" hidden>
+   <span>よみ</span>
+   <input id="readingKana" aria-label="読みを修正" placeholder="かなで読みを入力" enterkeyhint="send" autocomplete="off" spellcheck="false" disabled>
+   <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="m4 16 12-12 4 4L8 20l-5 1zM14 6l4 4"/></svg>
+  </label>
  </form>
 </main>
 <dialog aria-labelledby="settingTitle">
@@ -56,10 +61,10 @@
   <button type="button" id="save">この端末に保存</button>
  </div>
  <h3>話しかけ方</h3>
- <p>頭をタップして話しかけてみてください。長押しでなでることもできます。左のキーボードからは、かなで入力したり、話題を選んだりできます。右の耳のボタンで呼びかけ待ちにすると「スタックちゃん」と呼んでから話せます。もう一度押すとマイクが切れます。</p>
+ <p>頭をタップして話しかけてみてください。長押しでなでることもできます。キーボードからは漢字でも話しかけられます。人名などの読みが違うときは、送る前に「よみ」を直せます。右の耳のボタンで呼びかけ待ちにすると「スタックちゃん」と呼んでから話せます。もう一度押すとマイクが切れます。</p>
  <p>音声と入力した文字は、このブラウザ内で処理します。ライトをタップすると昼夜が切り替わり、机のノートから返事をもう一度聞けます。マイクを使うには許可が必要です。</p>
  <details><summary>中で動いているもの</summary>
- <p>実機の試作113に合わせた専用の呼びかけ検出、12層の chibi-asr、短期記憶つき対話モデル、LexiBit-Yomi と純kome-30k（mio）を使います。話題は約1分間覚えます。短い日常会話向けで、聞き間違いもあります。</p>
+ <p>実機の試作113に合わせた専用の呼びかけ検出、12層の chibi-asr、短期記憶つき対話モデル、LexiBit-Yomi と純kome-30k（mio）を使います。文字入力の読みは mame-yomi で変換します。話題は約1分間覚えます。短い日常会話向けで、聞き間違いもあります。</p>
  <div id="stats">まだ会話の記録がありません。</div>
  <p>表示はこの端末での処理時間です。マイク待ちと演出の時間は含みません。</p>
  </details>
@@ -67,11 +72,11 @@
 </dialog>
 <dialog id="notebook" aria-labelledby="noteTitle">
  <div class="row"><h2 id="noteTitle">おしゃべりノート</h2><button id="closeLog" aria-label="ノートを閉じる"></button></div>
- <p>🔈 を押すと返事をもう一度聞けます。話題を覚えているのは約1分。ノートには直近20件が残り、ページを読み直すと消えます。</p>
+ <p>スピーカーを押すと返事をもう一度聞けます。話題を覚えているのは約1分。ノートには直近20件が残り、ページを読み直すと消えます。</p>
  <div id="transcript"></div>
  <div class="row"><button id="erase">記憶と履歴を消す</button><button id="try">話題を選ぶ</button></div>
 </dialog>
 <noscript>このお部屋を開くには JavaScript が必要です。</noscript>
-<script type="module" src="r113/room2/main.js"></script>
+<script type="module" src="r113/room2/japanese.js"></script>
 </body>
 </html>

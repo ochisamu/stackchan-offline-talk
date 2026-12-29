@@ -94,3 +94,12 @@ main:has(form:not([hidden])){bottom:calc(var(--keyboard,0px) + max(10px,env(safe
 #user.partial{color:white;background:#223b3bbc}
 #user.partial::after{content:'…';margin-left:5px}
 @media(max-width:360px){dialog{padding:18px 16px}.links{font-size:12px}#notebook .row{gap:4px}}
+#reading{position:absolute;bottom:calc(100% + 9px);left:6px;right:6px;display:flex;align-items:center;gap:10px;background:#fffcf4f5;color:#255e50;padding:8px 14px;margin:0;border-radius:22px;box-shadow:var(--edge);font-size:13px;cursor:text}
+#reading:focus-within{box-shadow:0 0 0 2px #1b786e,var(--edge)}
+#reading span,#reading svg{flex:none}
+#reading svg{width:16px;height:16px}
+#readingKana{color:#244944;outline:none;font-weight:500;padding:2px 0}
+#readingKana::placeholder{font-size:13px}
+main:has(#reading[hidden]):has(#choices[hidden]) #hint{margin-bottom:0}
+#message{outline:none;padding:4px 2px}
+form:has(#message:focus-visible){box-shadow:0 0 0 2px #1b786e,var(--edge)}

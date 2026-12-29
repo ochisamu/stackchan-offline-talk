@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {room} from './room'
 import {offline} from './save'
+import {japaneseInput} from './japanese-input'
 offline()
 const $=s=>document.querySelector(s)
 const icons={
@@ -19,22 +20,24 @@ const icons={
 const icon=id=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="'+(id==='stop'?'currentColor':'none')+'" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[id]+'"/></svg>'
 for(let b of document.querySelectorAll('button[id]'))if(icons[b.id])b.innerHTML=icon(b.id)
 let view,night=false,ready=false,session=0,action='idle',hands=false,ac,stream,mic,source,playing,gain,worklet,analyser,clearing,spoken='',last=0
-const talk=$('#talk'),hint=$('#hint'),form=$('form'),field=$('form input'),ear=$('#hands')
+const talk=$('#talk'),hint=$('#hint'),form=$('form'),field=$('#message'),ear=$('#hands')
+const keyboard=japaneseInput(form,hint)
+let original=''
 const worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'})
 const delay=n=>new Promise(ok=>setTimeout(ok,n))
 const mono=new Float32Array(512)
 let audioDenied=false,level=0,current=null,renderTimer=0
 const notebook=$('#notebook')
 const exchanges=[]
-const examples=['めんせつがふあん','あめがふってる','ねこがすき','なんかはなして','きょうはつかれた']
+const examples=['面接が不安','雨が降ってる','猫が好き','何か話して','今日は疲れた']
 function suggest(){
  let choices=examples
  const turn=exchanges.at(-1)
  if(turn&&Date.now()-turn.time<59000){
   let quick=['ほかには','どうして','うん','ありがとう']
-  if(/めんせつ/.test(turn.a))quick=['うんおねがい','いやだ']
-  else if(/ねこ|いぬ/.test(turn.q))quick=['ぼくのすきなどうぶつは','きみはどう']
-  else if(/あめ/.test(turn.q))quick=['おすすめは','ありがとう']
+  if(/めんせつ/.test(turn.a))quick=['うん、お願い','いやだ']
+  else if(/ねこ|いぬ/.test(turn.reading))quick=['僕の好きな動物は？','君はどう？']
+  else if(/あめ/.test(turn.reading))quick=['おすすめは','ありがとう']
   else if(/まくら/.test(turn.a))quick=['まるかな','ほかには']
   choices=quick.concat(examples)
  }
@@ -45,8 +48,8 @@ function suggest(){
   return b
  }))
 }
-function remember(q,a){
- exchanges.push({q,a,time:Date.now()})
+function remember(q,a,reading){
+ exchanges.push({q,a,reading,time:Date.now()})
  if(exchanges.length>20)exchanges.shift()
 }
 function logbook(){
@@ -79,7 +82,7 @@ function logbook(){
 }
 $('#history').onclick=logbook
 $('#closeLog').onclick=()=>notebook.close()
-$('#erase').onclick=()=>{exchanges.length=0;field.value='';$('#choices').replaceChildren();send('forget');bubble();notebook.close();$('#stats').textContent='履歴と会話の記憶を消しました'}
+$('#erase').onclick=()=>{exchanges.length=0;keyboard.clear();$('#choices').replaceChildren();send('forget');bubble();notebook.close();$('#stats').textContent='履歴と会話の記憶を消しました'}
 $('#try').onclick=()=>{notebook.close();typing()}
 
 function draw(now){
@@ -128,7 +131,7 @@ function release(){
 function cancel(){
  session++;clearTimeout(clearing);hands=false;release()
  hush()
- send('stop');spoken='';bubble();state('idle')
+ send('stop');spoken=original='';bubble();state('idle')
 }
 function settle(msg=''){
  clearTimeout(clearing)
@@ -137,7 +140,7 @@ function settle(msg=''){
  clearing=setTimeout(()=>{bubble();hint.textContent=hands?'「スタックちゃん」と呼んでみて':''},5400)
 }
 function typing(msg){
- cancel();suggest();form.hidden=false;$('.actions').hidden=true
+ cancel();suggest();keyboard.refresh();form.hidden=false;$('.actions').hidden=true
  hint.textContent=msg||''
  field.focus({preventScroll:true});$('#choices').scrollLeft=0;keepAboveKeyboard()
 }
@@ -193,11 +196,13 @@ $('#type').onclick=()=>typing()
 $('#back').onclick=()=>{hideTyping();cancel()}
 form.onsubmit=e=>{
  e.preventDefault()
- if(!ready)return
- const q=field.value.normalize('NFKC').replace(/[ァ-ヶ]/g,x=>String.fromCharCode(x.charCodeAt(0)-96)).replace(/[、。！!？?….,\s]+/gu,'')
- if(!/^[ぁ-ゖァ-ヶー]{1,80}$/u.test(q)){hint.textContent='ひらがな・カタカナで入力してね';return}
+ if(!ready||form.hidden)return
+ const message=keyboard.submission()
+ if(!message)return
  try{audio()}catch{audioDenied=true}
- field.value='';hideTyping();cancel();state('think');send('text',q)
+ keyboard.clear();hideTyping();cancel()
+ original=message.original
+ state('think');send('text',message.q)
 }
 function failed(){
  cancel();ready=false
@@ -226,7 +231,7 @@ worker.onmessage=async({data:d})=>{
  case 'heard':
   clearTimeout(clearing)
   if(!hands)release()
-  spoken=d.q;bubble(d.q);state('think');break
+  spoken=original||d.q;bubble(spoken);state('think');break
  case 'stats':{
   const desc=d.asr===null?'文字入力':'認識 '+d.asr+' ms'
   $('#stats').textContent=(d.route?d.route+'　':'')+desc+'　対話 '+d.lm+' ms　合成 '+d.tts+' ms　最初の音声 '+d.first+' ms　RTF '+(d.tts/d.ms).toFixed(3)
@@ -243,7 +248,7 @@ function hush(){
 function queue(d){
  if(d.at===0){
   const pause=!d.replay&&d.mode==='device'?Math.max(0,(d.asr===null?0:Math.min(3700,260+155*d.q.length))+420-d.first-d.lm-(d.asr||0)):0
-  current={id:d.id,nodes:new Set(),begun:false,segments:[],cursor:0,q:d.q,a:d.answer,replay:d.replay}
+  current={id:d.id,nodes:new Set(),begun:false,segments:[],cursor:0,q:original||d.q,reading:d.q,a:d.answer,replay:d.replay}
   if(pause>0)renderTimer=setTimeout(()=>startVoice(d.id),pause)
   else current.begun=true
  }
@@ -255,7 +260,7 @@ function startVoice(id){
  const c=current
  if(!c||id!==session||document.hidden)return
  if(!c.cursor){
-  bubble(c.q,c.a);if(!c.replay)remember(c.q,c.a)
+  bubble(c.q,c.a);if(!c.replay)remember(c.q,c.a,c.reading)
   if(audioDenied||!ac||ac.state!=='running'){hush();settle('音声を再生できませんでした');return}
   state('talk');view?.express?.(c.a)
   c.cursor=ac.currentTime+.052

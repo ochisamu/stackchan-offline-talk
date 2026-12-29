@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {join} from 'node:path'
 const dir=process.argv[2]||'..'
 const files=['index.html','credits.html','room.webmanifest','icon-192.png','icon-512.png',
- ...['main.js','style.css','mic.js','worker.js','voice.mjs','voice.wasm'].map(f=>'r113/room2/'+f),
+ ...['japanese.js','japanese.css','mic.js','worker.js','voice.mjs','voice.wasm'].map(f=>'r113/room2/'+f),
  ...['833000.bin','asr.bin','dialogue.bin','mio.bin','model.bin','wake.bin'].map(f=>'r113/'+f)]
 const hash=data=>createHash('sha256').update(data).digest('hex')
 const assets=Object.fromEntries(files.map(n=>[n,hash(readFileSync(join(dir,n)))]))
