@@ -33,7 +33,9 @@ inline bool init() {
     canvas.setPsram(true);
     canvas.setColorDepth(16);
     if (!canvas.createSprite(320, 240)) return false;
-    canvas.setFont(&fonts::efontJA_16);
+    #include "../generated/ui_font.inc"
+    static const lgfx::U8g2font font(uiGlyphs);
+    canvas.setFont(&font);
     return true;
 }
 
@@ -67,6 +69,7 @@ inline void caption(const char *text) {
     if (!line.empty()) lines.push_back(line);
 }
 
+inline uint8_t handsMode=0;
 inline uint8_t volumeChoice = 1, speedChoice = 0;
 inline void settingsButton(int x, int y, int width, const char *label, bool selected) {
     canvas.fillRoundRect(x + 2, y, width - 4, 42, 8, selected ? mint : 0x2A3033);
@@ -116,7 +119,7 @@ inline void drawSettings() {
     canvas.fillScreen(bg);
     canvas.setTextDatum(textdatum_t::middle_center);
     canvas.setTextColor(ink, bg);
-    canvas.drawString("声の設定", 160, 17);
+    canvas.drawString("設定", 160, 17);
     canvas.drawString("音量", 160, 49);
     const char *levels[] = {"小さめ", "ふつう", "大きめ"};
     for (int i = 0; i < 3; ++i) settingsButton(i * 320 / 3, 64, 106, levels[i], volumeChoice == i);
@@ -126,8 +129,8 @@ inline void drawSettings() {
     settingsButton(160, 140, 160, "ふつう", speedChoice == 1);
     if (showVoiceSwitch) settingsButton(0, 193, 160, chibiSelected ? "声：chibi" : "声：Sano", true);
     else {
-        canvas.setTextColor(ink, bg);
-        canvas.drawString("chibi-tts", 80, 214);
+        const char *modes[]={"TAP","WAKE","TALK"};
+        settingsButton(0,193,160,modes[handsMode],handsMode!=0);
     }
     settingsButton(160, 193, 160, "完了", false);
     drawBattery();
@@ -404,6 +407,21 @@ inline void tick(float voice = 0) {
     if (sleeping || now - painted < 50000) return;
     if (state == State::Settings && now < batteryDue) return;
     mouth = voice > mouth ? voice : .40f * mouth + .60f * voice;
+    // In standby most frames change only the eyes. A full PSRAM/LCD
+    // transfer competes with ASR on both cores and can drain the mic FIFO.
+    if(state==State::Ready && !reviewing && now<batteryDue && subtitleAt(now)==visible){
+        if(!(gaze(now)==lastGaze)){
+            for(int x:{98,222})canvas.fillRect(x-24,faceY-23,49,44,bg);
+            eyes(faceY,now);
+            for(int x:{98,222}){
+                M5.Display.setClipRect(x-24,faceY-23,49,44);
+                canvas.pushSprite(0,0);
+            }
+            M5.Display.clearClipRect();
+        }
+        painted=now;
+        return;
+    }
     // Keep the high-priority capture task off the LCD bus between blinks.
     if (state == State::Listening && now < batteryDue && gaze(now) == lastGaze) {
         canvas.fillRect(108, 170, 104, 50, bg);

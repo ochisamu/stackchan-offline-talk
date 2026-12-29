@@ -11,7 +11,21 @@
 #include "esp_timer.h"
 static const int8_t *chibi_decoder;
 #ifdef K151_LEXIBIT
-extern "C" const float fades[] asm("_binary_fade48_bin_start");
+// Use the same device arithmetic that generated the old 75,264 entries.
+#include "esp_rom_crc.h"
+extern "C" __attribute__((noinline,noclone)) void fadeRow(float *row,int edge,int a){
+    for(int j=0;j<64;j++)row[j]=.5f-.5f*cosf(3.14159265f*(a+j)/edge);
+}
+extern "C" bool check_fades(){
+    uint32_t crc=0;
+    float row[64];
+    for(int edge=64;edge<=48*64;edge+=64)
+        for(int i=0;i<edge;i+=64){
+            fadeRow(row,edge,i);
+            crc=esp_rom_crc32_le(crc,reinterpret_cast<const uint8_t*>(row),sizeof row);
+        }
+    return crc==1501920743u;
+}
 #endif
 #ifndef CHIBI_MAPPED
 #include "lzma/LzmaDec.h"
@@ -63,8 +77,9 @@ using Head = HeadRows<F>;
 // Only encoder, duration and distilled heads run before waveform generation.
 // Reuse their scratch for the two audio streams. Nothing aliases live coefficients.
 struct alignas(128) Scratch {
-#ifdef K151_MAME_HYBRID
-    // Keep phone activations separate from the two decoder banks.
+#ifdef K151_LEXIBIT
+    // Only the encoder uses attention. Its time dimension is bounded by
+    // MaxTokens (padded to 32), not the number of synthesized frames.
     union {
         struct {
             HeadRows<(MaxTokens + 31) & ~31> externalHeads[2];
@@ -74,6 +89,7 @@ struct alignas(128) Scratch {
         };
         float wave[F * Hop];
     };
+    bool compact,packed;
     float *audio[2], *source[2], *wide;
     int16_t *pcm;
 #else
@@ -107,7 +123,7 @@ struct alignas(128) Scratch {
 #endif
     uint16_t center[F],neighbor[F+6];
 };
-#ifdef K151_MAME_HYBRID
+#ifdef K151_LEXIBIT
 // Encoder/decoder finish before either vocoder starts. Reuse their two
 // widest activations for excitation and noise, then source[0] for PCM.
 constexpr int bankFloats = F * 288;
@@ -115,7 +131,13 @@ static_assert(bankFloats >= F * Hop + 1024 && bankFloats >= MaxTokens * 640);
 static_assert(sizeof(Scratch) <= bankFloats * sizeof(float));
 Scratch *s;
 constexpr int coefficientCount = F * (98 + 36 + 1);
-static bool initBanks() {
+// Reuse one window per source, followed by independent decoder scratch.
+// 60 input frames, 1 left pad, 1 lookahead, 1 pad at end.
+constexpr int inputFloats=63*Hop, windowFloats=inputFloats+115*80;
+constexpr int featureFrames=63;
+static bool compareFull=false;
+static bool initBanks(bool compact,bool packed) {
+    s->compact=compact;
     auto bank = [](size_t n) {
 #ifdef ESP_PLATFORM
         return static_cast<float *>(heap_caps_aligned_alloc(128, n * sizeof(float), MALLOC_CAP_SPIRAM));
@@ -124,19 +146,28 @@ static bool initBanks() {
 #endif
     };
     s->audio[0] = s->wave;
-    s->source[0] = bank(bankFloats);
-    s->source[1] = bank(bankFloats);
-    s->audio[1] = bank(F * Hop);
-    s->h = bank(coefficientCount);
+    // Within wave: alternating 60/40 frame outputs; 60 noise frames; input/history
+    // windows; 63 rows of features; finally the live decoder states.
+    static_assert(160*Hop + 2*windowFloats + featureFrames*135 <= F*(Hop-80));
+    static_assert(MaxTokens*80 <= 90*Hop);
+    s->packed=compact && packed;
+    if(s->packed) {
+        s->audio[1]=s->wave+100*Hop;
+        s->source[0]=s->wave+160*Hop;
+        s->source[1]=s->source[0]+windowFloats;
+        s->h=s->source[1]+windowFloats;
+    } else {
+        s->audio[1] = bank(60*Hop);
+        s->source[0] = bank(compact ? windowFloats : bankFloats);
+        s->source[1] = bank(compact ? windowFloats : bankFloats);
+        s->h = bank(compact ? featureFrames*135 : coefficientCount);
+    }
     s->wide = s->source[0];
     s->pcm = reinterpret_cast<int16_t *>(s->source[0]);
     return s->source[0] && s->source[1] && s->audio[1] && s->h;
 }
-#else
-#ifdef K151_LEXIBIT
-static_assert(sizeof(Scratch) <= 2400 * 1024, "Keep room for caller PCM after mic capture");
-constexpr int coefficientCount = F * (98 + 36 + 1);
 #endif
+#ifndef K151_LEXIBIT
 Scratch *s;
 #endif
 Result stats;
@@ -546,9 +577,6 @@ void stack(int n, const Block (&blocks)[Count], Pair finalNorm, bool sparse = fa
     rows(n, [&](int t) { norm<C>(x + t * C, s->state + t * C, finalNorm); });
 }
 static float rate = 1.f;
-#if defined(K151_MAME_TEACHER) && !defined(ESP_PLATFORM)
-static float durationTargets[MaxTokens][2];
-#endif
 int durations(int n, const int *id, int *counts) {
     memcpy(s->enc, s->state, n * C * sizeof(float));
     // Use 3 consecutive rows as the input of each duration convolution.
@@ -580,9 +608,6 @@ int durations(int n, const int *id, int *counts) {
     for (int i = 0; i < n; i++) {
         float d[2];
         small(s->y + i * 128, d, duration_out, 128, 2);
-#if defined(K151_MAME_TEACHER) && !defined(ESP_PLATFORM)
-        memcpy(durationTargets[i], d, sizeof(d));
-#endif
         bool keep = id[i] == 1 || id[i] == 2 || id[i] == 4 || id[i] >= 8 || d[1] > 0;
         counts[i] = keep ? std::max(1, nearest(expm1f(std::clamp(d[0], 0.f, 5.993961f)))) : 0;
         if (rate < .99f && counts[i]) counts[i] = nearest(counts[i] / rate);
@@ -591,7 +616,7 @@ int durations(int n, const int *id, int *counts) {
     return frames;
 }
 #if !defined(CHIBI_TEACHER) && CHIBI_DISTILL
-#include "decoder.inc"
+
 #endif
 int hex(char c) {
     if (c >= '0' && c <= '9')
@@ -629,19 +654,18 @@ extern "C" void student_prepare(){
         float x = (i - 512) * .01f;
         gelus[i] = .5f * x * (1 + erff(x * .70710678f));
     }
-#ifndef K151_MAME_HYBRID
 #ifdef ESP_PLATFORM
-    fixedRotation = static_cast<RotationRow *>(heap_caps_malloc(sizeof(RotationRow)*MaxTokens,MALLOC_CAP_SPIRAM));
+    fixedRotation = nullptr;
 #else
     static RotationRow cache[MaxTokens];
     fixedRotation = cache;
 #endif
     if (fixedRotation) makeRotation(fixedRotation);
 #endif
-#endif
     prepared=true;
 }
-bool init(const void *weights) {
+bool canPulseStream();
+static bool initVoice(const void *weights,bool compact,bool packed=false) {
 #ifdef ESP_PLATFORM
 #ifdef CHIBI_MAPPED
     const auto p = weights;
@@ -650,11 +674,8 @@ bool init(const void *weights) {
 #endif
     s = (Scratch *)heap_caps_aligned_alloc(128, sizeof(Scratch), MALLOC_CAP_SPIRAM);
     if (!s) return false;
-#ifdef K151_MAME_HYBRID
-    if (!initBanks()) return false;
-#elif defined(K151_LEXIBIT)
-    s->h = static_cast<float *>(heap_caps_aligned_alloc(128, coefficientCount * sizeof(float), MALLOC_CAP_SPIRAM));
-    if (!s->h) return false;
+#ifdef K151_LEXIBIT
+    if (!initBanks(compact,packed)) return false;
 #endif
     if (!p) return false;
 
@@ -667,15 +688,13 @@ bool init(const void *weights) {
     auto p = new int8_t[modelBytes];
 #endif
     s = new Scratch;
-#ifdef K151_MAME_HYBRID
-    if (!initBanks()) return false;
-#elif defined(K151_LEXIBIT)
-    s->h = new float[coefficientCount];
+#ifdef K151_LEXIBIT
+    if (!initBanks(compact,packed)) return false;
 #endif
 #endif
 #ifdef K151_LEXIBIT
-    s->g = s->h + F * 98;
-    s->pitch = s->g + F * 36;
+    s->g = s->h + (compact?featureFrames:F) * 98;
+    s->pitch = s->g + (compact?featureFrames:F) * 36;
 #endif
     for (auto &tile : local) {
 #ifdef ESP_PLATFORM
@@ -769,10 +788,6 @@ bool init(const void *weights) {
 #endif
 #ifdef K151_LEXIBIT
     student_prepare();
-#ifndef K151_MAME_HYBRID
-    if (fixedRotation) memcpy(s->rot, fixedRotation, sizeof s->rot);
-    else makeRotation(s->rot);
-#endif
 #else
     for (int i = 0; i < 1025; i++) {
         float x = (i - 512) * .01f;
@@ -791,13 +806,18 @@ bool init(const void *weights) {
     return true;
 }
 
-#ifdef K151_MAME_HYBRID
-#include "../mame/encoder.inc"
-#endif
-static Result render(const char *line, bool fast, bool distilled, int16_t *callerPcm, int callerCapacity) {
+bool init(const void *weights){return initVoice(weights,false);}
+#include "kome.inc"
+bool canPulseStream();
+using ReadyFn = bool (*)(void*,size_t,size_t);
+void fillInput(int,int,int,int,const float*,float*,float&,int,int);
+void voiceWindow(int,const float*,const float*,float*,int,int,float*,int,int,int);
+void noiseTile(int,const float*,const float*,float*,int,int,float*,int,int,int);
+int streamFrames = 20;
+static Result render(const char *line, bool fast, bool distilled, int16_t *callerPcm, int callerCapacity, ReadyFn emit=nullptr, void *ctx=nullptr) {
     if (!distilled) return {};
     if (distilled && !CHIBI_DISTILL) return {};
-    if (distilled) fast = true;
+    fast = false;
     auto start = now();
     stats = {};
     if (!line || strncmp(line, "S ", 2))
@@ -821,42 +841,27 @@ static Result render(const char *line, bool fast, bool distilled, int16_t *calle
         if (id[t] >= 53 || !id[t] || (id[t] == 1) != (t == 0) || (id[t] == 2) != (t == n - 1))
             return {};
         phone |= id[t] >= 8;
-#ifndef K151_MAME_HYBRID
-        for (int i = 0; i < C; i++)
-            s->state[t * C + i] = fp(tokens)[id[t] * C + i] + fp(stress)[(v & 3) * C + i] + fp(voices)[C + i];
-#endif
     }
     if (!phone)
         return {};
 #ifndef K151_LEXIBIT
     memcpy(s->rot, s->orig, n * sizeof s->rot[0]);
 #endif
-#ifdef K151_MAME_HYBRID
-    int frames = encodeMame(line, n, id, counts);
-#else
-    stack(n, encoder, encoder_norm);
-    int frames = durations(n, id, counts);
-#endif
+    int frames=kencode<76>(line,n,id,counts);
     if (frames < 1 || frames > F)
         return {};
 #ifdef CHIBI_TEACHER
     memcpy(teacherCounts, counts, n * sizeof(int));
-#endif
-#if defined(K151_MAME_TEACHER) && !defined(ESP_PLATFORM)
-    // Host-only teacher records consumed by prepare.py. No audio is needed.
-    fwrite(&n, sizeof(int), 1, stdout);
-    fwrite(line, 2, n, stdout);
-    fwrite(counts, sizeof(int), n, stdout);
-    fwrite(durationTargets, sizeof(durationTargets[0]), n, stdout);
-    fwrite(s->enc, sizeof(float) * C, n, stdout);
-    return {};
 #endif
     auto encoded = now();
     const int outputFrames = frames;
     int reduced[MaxTokens];
     int64_t predicted;
 #ifdef K151_LEXIBIT
-    decode(n, id, counts, reduced, frames, predicted);
+    KStream pipeline;
+    const bool online=!compareFull && canPulseStream();
+    if(online) pipeline.start(n,counts,frames,predicted);
+    else kdecode<76>(n,counts,frames,predicted);
 #else
 #if !defined(CHIBI_TEACHER) && CHIBI_DISTILL
     if (distilled)
@@ -958,71 +963,107 @@ static Result render(const char *line, bool fast, bool distilled, int16_t *calle
     return stats;
 #endif
     auto features = now();
-#if 1
-    if (fast) {
-        // The worker starts on noise, then helps with the harmonic signal.
-        // Until the pulse train is ready no chunk can be claimed. If the
-        // worker finishes early, the producer can still render all chunks.
-        std::atomic<int> next{F};
-        both([&](int core) {
-            if (core)
-#ifdef CHIBI_MAPPED
-                renderNoise(frames, s->g, s->source[1], s->audio[1], reinterpret_cast<float*>(local[core]));
-#else
-                renderNoise(frames, s->g, s->source[1], s->audio[1]);
-#endif
-            else {
-                excite(frames, s->pitch, s->source[0]);
-                next.store(0, std::memory_order_release);
-            }
-#ifdef CHIBI_MAPPED
-            constexpr int chunk = 10;
-#else
-            constexpr int chunk = 24;
-#endif
-            for (;;) {
-                int start = next.fetch_add(chunk, std::memory_order_acq_rel);
-                if (start >= frames)
-                    break;
-#ifdef CHIBI_MAPPED
-                renderVoiced(frames, s->h, s->source[0], s->audio[0], start, std::min(frames, start + chunk), reinterpret_cast<float*>(local[core]));
-#else
-                renderVoiced(frames, s->h, s->source[0], s->audio[0], start, std::min(frames, start + chunk));
-#endif
-            }
-        });
-    } else
-#endif
-        both([&](int core) {
-            filter(core, frames, core ? s->g : s->h, s->pitch, s->audio[core], s->source[core], fast, local[core]->pair);
-        });
     const int samples = frames * Hop;
+    if (callerPcm && samples > callerCapacity) return {};
+    auto *pcm = callerPcm ? callerPcm : s->pcm;
+    const bool streaming = callerPcm && emit && streamFrames > 0;
     float *wave = s->audio[0];
-    float peaks[2];
-    both([&](int core) {
-        float peak = .99f;
-        for (int i = core * samples / 2; i < (core + 1) * samples / 2; i++) {
-            float v = s->audio[0][i] + s->audio[1][i];
-            int edge = i < counts[0] * 128 ? counts[0] * 64 : counts[n - 1] * 64;
-            int pos = i < counts[0] * 128 ? i : samples - i;
-            if (pos < 2 * edge) {
-                if (pos <= edge) v = 0.f;
-#if defined(K151_LEXIBIT) && defined(ESP_PLATFORM)
-                else if (edge <= 48 * 64) v *= fades[(edge / 64 - 1) * (edge / 2) + pos - edge];
-#endif
-                else v *= .5f - .5f * cosf(3.14159265f * (pos - edge) / edge);
-            }
-            wave[i] = v;
-            peak = std::max(peak, fabsf(v));
+    const float *pending=wave;
+    float runningPeak = .99f, previousGain = 0;
+    int committed = 0;
+    // Keep the original excitation phase, noise seed and global FFT boundaries.
+    float phase=0.f;
+    for (int base=0, previous=0; base<frames;) {
+        const int count = !base && streaming ? std::min(60,streamFrames+30) : 40;
+        const int endFrame = std::min(frames,base+count);
+        const int begin = base*Hop, end = endFrame*Hop;
+        const int firstSample=s->packed?begin:0;
+        if(online){
+            auto tic=now();
+            pipeline.slide(base);
+            pipeline.ensure(endFrame);
+            features+=now()-tic;
         }
-        peaks[core] = peak;
-    });
-    auto *pcm = callerPcm && samples <= callerCapacity ? callerPcm : s->pcm;
-    float gain = 32438.f / std::max(peaks[0], peaks[1]);
-    both([&](int core) {
-        for (int i = core * samples / 2; i < (core + 1) * samples / 2; i++)
-            pcm[i] = nearest(wave[i] * gain);
-    });
+        // Each source has just one producer. Start filtering as soon as
+        // its FFT overlap is complete. The other worker may then steal tiles.
+        std::atomic<int> next[2]{{endFrame},{endFrame}};
+        both([&](int core) {
+            fillInput(core,frames,base,endFrame,s->pitch,s->source[core],phase,
+                      s->compact?base-previous:0,pipeline.origin);
+            next[core].store(base,std::memory_order_release);
+            float *tile = reinterpret_cast<float*>(local[core]);
+            for (;;) {
+                int voice=next[0].load(std::memory_order_acquire);
+                int noise=next[1].load(std::memory_order_acquire);
+                if(voice>=endFrame && noise>=endFrame) break;
+                int kind=voice<=noise ? 0:1;
+                int at=next[kind].fetch_add(10,std::memory_order_relaxed);
+                if(at>=endFrame) continue;
+                int to=std::min(endFrame,at+10);
+                if(kind) noiseTile(frames,s->g,s->source[1],s->audio[1],at,to,tile,base,s->compact?base:0,pipeline.origin);
+                else voiceWindow(frames,s->h,s->source[0],wave,at,to,tile,firstSample/Hop,s->compact?base:0,pipeline.origin);
+            }
+        });
+        float peaks[2];
+        both([&](int core) {
+            float peak = .99f;
+#ifdef ESP_PLATFORM
+            float row[64];
+            int cachedEdge=0, cachedOffset=-1;
+#endif
+            for (int i=begin+core*(end-begin)/2; i<begin+(core+1)*(end-begin)/2; ++i) {
+                float v = wave[i-firstSample] + s->audio[1][i-begin];
+                int edge = i < counts[0] * 128 ? counts[0] * 64 : counts[n - 1] * 64;
+                int pos = i < counts[0] * 128 ? i : samples - i;
+                if (pos < 2 * edge) {
+                    if (pos <= edge) v = 0.f;
+    #if defined(K151_LEXIBIT) && defined(ESP_PLATFORM)
+                    else if (edge <= 48 * 64) {
+                        int offset=(pos-edge)&~63;
+                        if(edge!=cachedEdge || offset!=cachedOffset){
+                            fadeRow(row,edge,offset);
+                            cachedEdge=edge;cachedOffset=offset;
+                        }
+                        v*=row[(pos-edge)&63];
+                    }
+    #endif
+                    else v *= .5f - .5f * cosf(3.14159265f * (pos - edge) / edge);
+                }
+                wave[i-firstSample] = v;
+                peak = std::max(peak, fabsf(v));
+            }
+            peaks[core] = peak;
+        });
+        runningPeak = std::max(runningPeak,std::max(peaks[0],peaks[1]));
+        // Keep 30 frames private. If a louder peak follows, ease the gain
+        // down inside that guard. The speaker owns all earlier PCM.
+        const int ready = end == samples ? end : (streaming ? end - 30*Hop : 0);
+        if (ready > committed) {
+            const float gain = 32438.f / runningPeak;
+            int first = committed;
+            if (previousGain > gain) {
+                const float step = (gain-previousGain)/(begin-committed);
+                for (; first<begin; ++first)
+                    pcm[first] = nearest(pending[first-committed]*(previousGain+step*(first-committed)));
+            }
+            both([&](int core) {
+                int i=first+core*(ready-first)/2;
+                const int last=first+(core+1)*(ready-first)/2;
+                if(s->packed)
+                    for(;i<std::min(begin,last);++i) pcm[i]=nearest(pending[i-committed]*gain);
+                for(;i<last;++i) pcm[i]=nearest(wave[i-firstSample]*gain);
+            });
+            previousGain = gain;
+            // Uncommitted tail stays in place until both workers finish
+            // converting it on the next iteration. No readback from PCM.
+            pending=wave+(ready-firstSample);
+            if(s->packed) wave=wave==s->wave?s->wave+60*Hop:s->wave;
+            committed = ready;
+            if (streaming && ready < samples && !emit(ctx,ready,samples)) return {};
+        }
+        previous=base;
+        base = endFrame;
+    }
     // The StackChan player derives mouth movement from the final PCM.
     if (!callerPcm) {
         // Align the mouth to the original token durations, even in FAST mode.
@@ -1078,12 +1119,12 @@ static void finishTurn() {
     for (auto &buf : extra) { free(buf); buf = nullptr; }
 #ifdef K151_LEXIBIT
     if (s) {
-#ifdef K151_MAME_HYBRID
-        free(s->source[0]);
-        free(s->source[1]);
-        free(s->audio[1]);
-#endif
-        free(s->h);
+        if(!s->packed) {
+            free(s->audio[1]);
+            free(s->source[0]);
+            free(s->source[1]);
+            free(s->h);
+        }
     }
 #endif
     free(s); s = nullptr;
@@ -1091,12 +1132,12 @@ static void finishTurn() {
     for (auto &tile : local) { delete tile; tile = nullptr; }
 #ifdef K151_LEXIBIT
     if (s) {
-#ifdef K151_MAME_HYBRID
-        delete[] s->source[0];
-        delete[] s->source[1];
-        delete[] s->audio[1];
-#endif
-        delete[] s->h;
+        if(!s->packed) {
+            delete[] s->audio[1];
+            delete[] s->source[0];
+            delete[] s->source[1];
+            delete[] s->h;
+        }
     }
 #endif
     delete s; s = nullptr;
@@ -1113,27 +1154,23 @@ extern "C" void student_stats(int *us) {
 }
 #endif
 extern "C" int student_render(const int8_t *encoderWeights, const int8_t *studentWeights,
-                             const char *phones, float speed, int16_t *out, int capacity) {
+                             const char *phones, float speed, int16_t *out, int capacity, ReadyFn emit, void *ctx) {
 #ifdef ESP_PLATFORM
     chibi_decoder = studentWeights;
 #else
-    memcpy(chibi_decoder, studentWeights, sizeof chibi_decoder);
+    (void)studentWeights;
 #endif
     rate = speed;
     struct Release { ~Release() { finishTurn(); } } release;
 #ifdef K151_LEXIBIT
     auto stamp=now();
 #endif
-    if (!init(encoderWeights)) return -1;
+    if (!initVoice(encoderWeights,out && !compareFull && canPulseStream(),emit && streamFrames>0)) return -1;
 #ifdef K151_LEXIBIT
     setup=int(now()-stamp);
 #endif
     memset(s->state,0,sizeof(s->state));
-#if defined(K151_LEXIBIT) && defined(ESP_PLATFORM)
-    auto result = render(phones, true, true, out, capacity);
-#else
-    auto result = speak(phones, true, true);
-#endif
+    auto result = render(phones, true, true, out, capacity, emit, ctx);
     if (result.samples <= 0 || result.samples > capacity) return -2;
     if (out != result.pcm) memcpy(out, result.pcm, result.samples * sizeof(int16_t));
     return result.samples;

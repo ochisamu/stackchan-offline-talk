@@ -21,7 +21,7 @@ extern "C" int klm_project_s3(const int8_t *weights, const float *scales, int ro
     constexpr int chunk = 3072;
     static_assert(bankBytes / chunk <= chibi::transferRows);
     auto &dma = chibi::transfers;
-    if ((cols != 256 && cols != 768) || !dma.open())
+    if ((cols != 256 && cols != KLM_FF) || !dma.open())
         return 0;
     std::unique_ptr<int8_t, decltype(&free)> memory(static_cast<int8_t *>(heap_caps_aligned_alloc(
         64, 2 * bankBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)), &free);

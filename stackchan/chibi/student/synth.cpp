@@ -26,23 +26,23 @@ inline Complex mul(Complex a, Complex b) { return {a.r * b.r - a.i * b.i, a.r * 
 
 template <int N> struct Plan {
     Complex w[N / 2];
-    float win[N], inv[N / 4], inv2[N / 2], sineWin[N];
-    int rev[N];
+    // 128- and 64-point FFTs are inverse transforms only.
+    static constexpr int W=N>=256?N:1;
+    float win[W], sineWin[W];
+    uint16_t rev[N];
     void init() {
         for (int i = 0; i < N; i++) {
             int j = 0;
             for (int bit = 1; bit < N; bit *= 2)
                 j = j * 2 + !!(i & bit);
             rev[i] = j;
+            if constexpr(N>=256) {
             win[i] = .5f - .5f * cosf(Tau * i / N);
             sineWin[i] = sqrtf(std::max(0.f,win[i]));
+            }
             if (i < N / 2)
                 w[i] = {cosf(Tau * i / N), -sinf(Tau * i / N)};
         }
-        for (int i = 0; i < N / 2; i++)
-            inv2[i] = 1 / (win[i] * win[i] + win[i + N / 2] * win[i + N / 2]);
-        for (int i = 0; i < N / 4; i++)
-            inv[i] = 1 / (1.5f - win[i + 3 * N / 4] * win[i + 3 * N / 4]);
     }
     template <bool permute = true> void fft(Complex *a) const {
         if constexpr (permute) {
@@ -114,9 +114,8 @@ inline float spectralExp(float logGain) {
     memcpy(&scale, &bits, sizeof scale);
     return scale * (1.f + (logGain - k * (0.69314718f / 256)));
 }
-void pulseTable(const float *f0, int frames, float *dst) {
-    float start = 0;
-    for (int t = 0; t < frames; ++t) {
+float pulseTable(const float *f0, int frames, float *dst, int begin, int end, float start) {
+    for (int t = begin; t < end; ++t) {
         const float a = logf(f0[t]);
         const float d = (logf(f0[std::min(t + 1, frames - 1)]) - a) / Hop;
         float sum = 0, carry = 0;
@@ -155,6 +154,7 @@ void pulseTable(const float *f0, int frames, float *dst) {
         start += (sum + carry * (1.f / 65536)) * (1.f / 65536);
         start -= int(start);
     }
+    return start;
 }
 #endif
 void pulse(const float *f0, int frames, float *dst) {
@@ -201,6 +201,29 @@ void white(int samples, float *out, uint32_t skip = 0) {
     }
 }
 
+#ifdef ESP_PLATFORM
+#include "corrections.inc"
+// Correct only the low bits where device libm differs from the source table.
+// Zero skips 32 samples. Other bytes encode a gap and a signed ULP delta.
+void restoreRow(int f,float *out){
+    auto cursor=deltaBytes+rowIndex[f];
+    const auto end=deltaBytes+rowIndex[f+1];
+    while(cursor<end) {
+        int b=*cursor++;
+        if(!b){out+=32;continue;}
+        out+=b>>3;
+        int delta=b&7;
+        if(delta==7){int16_t v;memcpy(&v,cursor,2);delta=v;cursor+=2;}
+        else if(delta>3)delta-=7;
+        uint32_t bits;
+        memcpy(&bits,out,4);
+        bits+=delta;
+        memcpy(out,&bits,4);
+        ++out;
+    }
+}
+static bool correctSource=true;
+#endif
 // Pack source and cepstrum into a single forward FFT. Extract the two
 // spectra using conjugate symmetry and invert by conjugating the product.
 template <int N, bool distilled = false>
@@ -369,37 +392,42 @@ void process(const Plan<N> &plan, int frames, const float *p, const float *sourc
     if constexpr (distilled) return;
     if (fast) {
         for (int i = from * Hop; i < to * (Hop); i++)
-            out[i] *= plan.inv2[i % half];
+            { int j=i%half;out[i] *= 1.f/(window[j]*window[j]+window[j+half]*window[j+half]); }
         return;
     }
     // Four overlapping squared Hann windows sum to 3/2 except at the start.
     for (int i = 0; i < hop; i++)
-        out[i] *= plan.inv[i];
+        out[i] *= 1.f/(1.5f-window[i+3*N/4]*window[i+3*N/4]);
     for (int i = hop; i < samples; i++)
         out[i] *= 2.f / 3;
 }
 #ifdef CHIBI_MAPPED
 template<int N>
 void tiled(const Plan<N>& plan, int frames, const float *params, const float *src, float *dst,
-           int from, int to, float *scratch) {
+           int from, int to, float *scratch, int origin=0, int srcOrigin=0, int paramOrigin=0) {
     constexpr int width = N==512 ? 98 : 36;
     static_assert((2*10*Hop+N+13*width)*sizeof(float) <= 31744);
     const int n=to-from;
     auto localSource=scratch;
     auto localOut=scratch+n*Hop+N;
     auto features=localOut+n*Hop;
-    memcpy(localSource,src+from*Hop,(n*Hop+N)*sizeof(float));
+    memcpy(localSource,src+(from-srcOrigin)*Hop,(n*Hop+N)*sizeof(float));
     const int history=from>0;
     const int available=std::min(frames-from,n+2);
-    memcpy(features,params+(from-history)*width,(available+history)*width*sizeof(float));
+    memcpy(features,params+(from-history-paramOrigin)*width,(available+history)*width*sizeof(float));
     process<N,true>(plan,available,features+history*width,localSource,localOut,true,0,n,from);
-    memcpy(dst+from*Hop,localOut,n*Hop*sizeof(float));
+    memcpy(dst+(from-origin)*Hop,localOut,n*Hop*sizeof(float));
 }
 #endif
 } // namespace
 #ifdef K151_LEXIBIT
 extern "C" void student_tables(const float *samples,bool enabled) {
+#ifdef ESP_PLATFORM
+    correctSource = enabled;
+    randomSource = nullptr;
+#else
     randomSource = enabled ? samples : nullptr;
+#endif
 }
 #endif
 void synthInit() {
@@ -432,17 +460,57 @@ void synthInit() {
     inverseNoise.init();
 }
 #if 1
-#ifdef CHIBI_MAPPED
-void renderNoise(int frames, const float *params, float *source, float *out, float *scratch) {
+// The largest analysis window needs one extra frame at the right edge.
+// Preserve oscillator phase and address the noise sequence by sample index.
+bool canPulseStream(){return waves!=nullptr;}
+void fillInput(int core,int frames,int first,int end,const float *pitch,float *dst,float &phase,int shift,int paramOrigin) {
+    const int pad=core?128:256;
+    // Retain the FFT overlap and the extra frame from the previous block.
+    const int origin=shift ? first:0;
+    if(shift) memmove(dst,dst+shift*Hop,(pad+Hop)*sizeof(float));
+    if(!first) memset(dst,0,pad*sizeof(float));
+    if(end==frames) memset(dst+pad+(frames-origin)*Hop,0,2*pad*sizeof(float));
+    const int from=first?first+1:0, to=std::min(frames,end+1);
+    if(to<=from)return;
+    if(!core){
+        if(waves)phase=pulseTable(pitch,frames-paramOrigin,dst+pad+(from-origin)*Hop,from-paramOrigin,to-paramOrigin,phase);
+        else if(!first)pulse(pitch,frames,dst+pad);
+    }else{
+#ifdef ESP_PLATFORM
+        auto out=dst+pad+(from-origin)*Hop;
+        white((to-from)*Hop,out,from*Hop);
+        if(correctSource)
+            for(int f=from; f<std::min(noiseFrames,to); ++f)
+                restoreRow(f,out+(f-from)*Hop);
 #else
-void renderNoise(int frames, const float *params, float *source, float *out) {
+        const int stored=randomSource?std::min(to,std::max(from,noiseFrames)):from;
+        if(stored>from)memcpy(dst+pad+(from-origin)*Hop,randomSource+from*Hop,(stored-from)*Hop*sizeof(float));
+        if(stored<to)white((to-stored)*Hop,dst+pad+(stored-origin)*Hop,stored*Hop);
 #endif
+    }
+}
+void noiseInput(int frames,float *source) {
     const int samples = frames * Hop;
     memset(source, 0, 128 * sizeof(float));
     memset(source + 128 + samples, 0, 256 * sizeof(float));
     const int cached = randomSource ? std::min(samples, noiseFrames * Hop) : 0;
     if (cached) memcpy(source + 128, randomSource, cached * sizeof(float));
     if (samples > cached) white(samples - cached, source + 128 + cached, cached);
+}
+#ifdef CHIBI_MAPPED
+void noiseTile(int frames,const float *params,const float *src,float *out,int from,int to,float *scratch,int origin,int srcOrigin,int paramOrigin) {
+    tiled<256>(unvoiced,frames,params,src,out,from,to,scratch,origin,srcOrigin,paramOrigin);
+}
+void voiceWindow(int frames,const float *params,const float *src,float *out,int from,int to,float *scratch,int outputOrigin,int srcOrigin,int paramOrigin){
+    tiled<512>(voiced,frames,params,src,out,from,to,scratch,outputOrigin,srcOrigin,paramOrigin);
+}
+#endif
+#ifdef CHIBI_MAPPED
+void renderNoise(int frames, const float *params, float *source, float *out, float *scratch) {
+#else
+void renderNoise(int frames, const float *params, float *source, float *out) {
+#endif
+    noiseInput(frames,source);
 #ifdef CHIBI_MAPPED
     for (int a=0; a<frames; a+=10)
         tiled<256>(unvoiced, frames, params, source, out, a, std::min(a+10,frames), scratch);
@@ -454,7 +522,7 @@ void excite(int frames, const float *f0, float *source) {
     memset(source, 0, 256 * sizeof(float));
     memset(source + 256 + frames * Hop, 0, 512 * sizeof(float));
     if (waves)
-        pulseTable(f0, frames, source + 256);
+        pulseTable(f0, frames, source + 256, 0, frames, 0.f);
     else
         pulse(f0, frames, source + 256);
 }
@@ -489,3 +557,17 @@ void filter(int branch, int frames, const float *params, const float *f0, float 
     }
 }
 } // namespace chibi
+
+#ifdef ESP_PLATFORM
+#include "esp_rom_crc.h"
+extern "C" bool check_noise(){
+    uint32_t sum=0;
+    float row[256];
+    for(int frame=0; frame<384; ++frame) {
+        chibi::white(256,row,frame*256);
+        chibi::restoreRow(frame,row);
+        sum=esp_rom_crc32_le(sum,reinterpret_cast<const uint8_t*>(row),sizeof row);
+    }
+    return sum==1188540372u;
+}
+#endif

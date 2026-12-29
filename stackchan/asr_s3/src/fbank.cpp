@@ -190,3 +190,8 @@ int compute_log_mel(const float *samples, int n_samples, int pad, const Config &
 
 }  // namespace detail
 }  // namespace chibi_asr
+
+// Reuse the ASR FFT plan. No ASR weights are needed in standby.
+extern "C" void wakeSpectrum(const float *in,float *power){
+    chibi_asr::detail::rfft512_power(in,320,power);
+}

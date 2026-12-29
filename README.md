@@ -1,16 +1,26 @@
 # スタックチャンと話そう
 
-**v0.9.0** で読み上げに [mame-tts と chibi-tts を組み合わせた音響モデル](stackchan/chibi/mame/) を採用しました。話者は **mio** のままです。公開版 v0.8.0 / v0.8.1 からの更新は、アプリと `210000.bin` の2ファイルを一緒に書き込んでください。
+「スタックちゃん」と呼んで、左右の LED が点いたら「こんにちは」。**v0.10.0** から、手がふさがっていても話しかけられます。音声認識、返事の生成、読み上げは M5Stack StackChan K151 の中で完結します。Wi-Fi は不要です。
 
-**[v0.9.0 のファームをダウンロード](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.9.0/stackchan-k151-offline-talk-v0.9.0.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md) ｜ [利用と再配布](#ライセンスと音声クレジット)
+**[ファーム v0.10.0 をダウンロード（mio・ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.10.0/stackchan-k151-offline-talk-v0.10.0.zip)** ｜ [書き込み手順](stackchan/FIRMWARE_RELEASE.md) ｜ [ブラウザで話してみる](https://ochisamu.github.io/stackchan-offline-talk/demo/)
 
-頭にそっと触れて「こんにちは」。スタックチャンがこちらを向いて、日本語で返事をします。M5Stack StackChan K151 の内蔵マイクとスピーカーを使い、聞き取りから返事の生成、読み上げまで ESP32-S3 上で動きます。書き込みが済めば、Wi-Fi・APIキー・PCは不要です。
+**旧版から更新する場合も、ZIP 直下の16ファイルを一緒に書き込んでください。** モデルの配置が変わりました。
+
+## v0.10.0 で変わったこと
+
+- 「スタックちゃん」と声をかけて会話を始められます。周囲の音が続くときの話し終わりの判定も見直しました。
+- 読み上げには [kome-tts](https://github.com/satoru-net/kome-tts) の kome-30k を採用し、chibi-tts の標準話者 **mio** を教師に再学習しました。音響モデルは 844,944 バイトから 97,952 バイトになりました。
+- 返事の生成に使う重みを話題に合わせて切り替えます。総パラメータ数は v0.9.0 の約297万から約684万へ。96の話題について453例を追加学習し、直前のやり取りを最長60秒引き継ぎます。
+
+たとえば「面接が不安」に「ぼくが面接官やろっか」と返したあと、「うん、お願い」だけで「では、自己紹介をお願いします」と話が続きます。[スタックチャンの部屋](https://ochisamu.github.io/stackchan-offline-talk/demo/)では、実機がなくてもマイクや文字入力で試せます。Web 版で呼びかけを使うときは耳のボタンを押してください。
+
+## タップで始める実機デモ
 
 [![頭をタップしてからスタックチャンが返事をするまでの実機GIF](media/stackchan-conversation.gif)](https://ochisamu.github.io/stackchan-offline-talk/)
 
 [▶ 音付き実機デモを再生（12秒）](https://ochisamu.github.io/stackchan-offline-talk/)　「こんにちは」と話しかけると、スタックチャンが「こんにちは。きょうもよろしくね」と返します。
 
-## mame-tts と chibi-tts を組み合わせた音声合成
+## v0.9.0 の音声合成（mame-tts と chibi-tts）
 
 [![スタックチャンの実機映像と、ハイブリッド版のサイズ・合成時間の比較。タップして音付き動画を再生](media/stackchan-mame-hybrid-090.gif)](https://ochisamu.github.io/stackchan-offline-talk/mame.html)
 
@@ -66,7 +76,7 @@
 
 LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部分を小型化しました。空いた領域を使って返答の候補をまとめて検証し、無音を待つ間にも音声認識を進めます。この返事は 2.688 秒分の音声を平均 513 ms で合成しました（RTF 0.191）。[実測値と測定条件](stackchan/chibi/lexibit/)
 
-## mio の蒸留
+## 旧版での mio の蒸留
 
 **あいろぐさん（ailog）** の [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) から、[蒸留の手法と学習コード](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98/training)、ESP32-S3 向けの推論処理を使わせていただきました。 ありがとうございます！
 
@@ -84,42 +94,43 @@ LexiBit-Yomi Fast から、かなのアクセントと区切りを決める部�
 
 ## 実機で使う
 
-1. [K151 用ファーム v0.9.0（ZIP）](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.9.0/stackchan-k151-offline-talk-v0.9.0.zip) をダウンロードし、展開します。会話に必要なモデルはすべて同梱しています。
-2. K151をUSBで接続して、元のファームをバックアップします。
-3. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)に従い、初回と v0.7.0 以前からの更新では11ファイルをまとめて書き込みます。公開版 v0.8.0 / v0.8.1 からはアプリと `210000.bin` の2ファイルを更新します。
-4. 頭か画面を軽くタップし、左右のLEDが点いたら話しかけてください。話し終わると自動で聞き取りを終え、表情と首を動かしながら返事を読み上げます。
+1. [K151 用ファーム v0.10.0](https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.10.0/stackchan-k151-offline-talk-v0.10.0.zip) を展開し、元のフラッシュをバックアップします。
+2. [書き込み手順](stackchan/FIRMWARE_RELEASE.md)で16ファイルを書き込みます。アプリ単体での更新はできません。
+3. 起動したら「スタックちゃん」と呼び、LED が点いたら話しかけてください。
 
-返事が終わると待ち受けに戻ります。続きを話したいときは、もう一度頭か顔をタップしてください。待ち受けで顔を長押しすると音量と話速を選べます。操作せずに60秒経つと画面が消え、タップすると目を覚まします。[詳しい操作とUSBコマンド](stackchan/README.md)
+| モード | 聞き取りを始めるタイミング |
+| --- | --- |
+| **WAKE**（初期設定） | 「スタックちゃん」と呼ぶと、1回分の発話を待ちます。頭や画面のタップでも始められます。 |
+| **TALK** | 呼びかけかタップで始め、返事のあとに続きの発話を待ちます。 |
+| **TAP** | 頭や画面をタップしたときだけ聞き取ります。 |
+
+顔を長押しして設定を開き、左下のモード名をタップすると切り替わります。設定は再起動後も残ります。WAKE と TALK は待機中もマイクを使います。呼びかけの判定は本体内で行い、待機中の LED は消灯します。
 
 ## 本体の中で動くもの
 
 | 役割 | 実装 |
 | --- | --- |
-| 声の検出 | WebRTC VAD（libfvad）。発話直前の音も保持します。 |
-| 日本語の聞き取り | [chibi-asr](stackchan/asr_s3/) のかな認識。12層のエンコーダーを使います。 |
-| 返事の生成 | 約298万パラメータの[日本語対話モデル v5 追加学習版](stackchan/training/conversation11/)。3 MiB のモデル領域に収めています。 |
-| 読み上げ | mame-tts と chibi-tts のハイブリッド版（mio）、LexiBit-Yomi Fast から蒸留したかな用のモデル。 |
+| 呼びかけ・発話区間 | 専用の呼びかけモデルと WebRTC VAD（libfvad）。発話直前の音も保持します。 |
+| 日本語の聞き取り | [chibi-asr](stackchan/asr_s3/) の12層エンコーダー、3 bit 量子化、かな CTC。 |
+| 返事の生成 | [日本語対話モデル v5](stackchan/training/SLM-LICENSE.md) に話題別の重みと短期記憶を追加。約684万は生成用の重みの合計で、共有部分は一度だけ数え、話題判定は除いています。 |
+| 読み上げ | LexiBit-Yomi Fast から蒸留したかな用のモデルと [kome-30k](stackchan/chibi/student/kome.inc)（mio）。波形ができた部分から再生します。 |
 
 短いやりとりを想定した実験用ファームです。似た音の名前や長い文は聞き違えることがあり、返事が文脈から外れることもあります。[対話モデルの評価と実際の誤答例](stackchan/training/corrections/RESULTS.md)
 
 ## ソースからビルド
 
-ESP-IDF **5.5.4** の環境で実行してください。初回のビルドには依存ファイルを取得するためインターネット接続が必要です。
+ESP-IDF **5.5.4** の環境で実行します。配布 ZIP から音声認識モデルを復元し、対話用の重みをアプリに組み込みます。ビルドに必要なモデルの SHA-256 は [prepare_models.py](stackchan/prepare_models.py) に固定しています。
 
 ```sh
-git clone --recurse-submodules https://github.com/ochisamu/stackchan-offline-talk.git
+git clone --branch v0.10.0 --recurse-submodules https://github.com/ochisamu/stackchan-offline-talk.git
 cd stackchan-offline-talk
 mkdir -p .cache
-curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.9.0/stackchan-k151-offline-talk-v0.9.0.zip -o .cache/k151.zip
-unzip -o .cache/k151.zip 210000.bin 410000.bin ea0000.bin a50000.bin 3e0000.bin -d .cache
-cat .cache/410000.bin .cache/ea0000.bin .cache/a50000.bin .cache/3e0000.bin > .cache/host-only.bin
-echo "6df2da097e46be9325113567fcc9006960184fe6e1936afb2997c5f4e40ab7a7  .cache/host-only.bin" | sha256sum -c - &&
-idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON -DK151_STREAM_MODEL:FILEPATH="$PWD/.cache/host-only.bin" -DK151_MAME_ENCODER:FILEPATH="$PWD/.cache/210000.bin" build
+curl -fL https://github.com/ochisamu/stackchan-offline-talk/releases/download/v0.10.0/stackchan-k151-offline-talk-v0.10.0.zip -o .cache/k151.zip
+python stackchan/prepare_models.py .cache/k151.zip
+idf.py -C stackchan -B "$PWD/.cache/build" build
 ```
 
-**host-only.bin はビルド専用です。** 書き込み時は[11ファイルの書き込み順](stackchan/FIRMWARE_RELEASE.md)に従い、ASRの4ファイルを分けて指定してください。
-
-本体のコードは [stackchan/main](stackchan/main)、音声認識は [asr_s3](stackchan/asr_s3)、対話モデルの追加学習は [stackchan/training](stackchan/training) にあります。
+[書き込み手順](stackchan/FIRMWARE_RELEASE.md)のアプリとブートローダー、パーティションテーブルにビルド出力を使い、残りの13ファイルは同じ版の ZIP から用意してください。[フラッシュの配置と USB 操作](stackchan/README.md)も参照してください。
 
 ## ライセンスと音声クレジット
 
@@ -144,7 +155,7 @@ idf.py -C stackchan -B "$PWD/.cache/build" -DK151_LEXIBIT=ON -DK151_STREAM_MODEL
 | かな候補の採点表 | CC BY 4.0。[Google FLEURS 日本語版の出典と加工内容](licenses/FLEURS.md) |
 | 対話モデル v5・BPE 語彙・先読み候補表 | CC BY-SA 4.0。山下紗苗ほかの RealPersonaChat などを使用。[作者・学習元・加工内容](stackchan/training/SLM-LICENSE.md) |
 | かなの抑揚と区切り | CC BY-SA 4.0。sizumita さんの [LexiBit-Yomi Fast](https://huggingface.co/sizumita/lexibit-yomi) から蒸留した重みとラベル。[変更点](licenses/LexiBit-Yomi.md)・[原著者の NOTICE](licenses/LexiBit-Yomi-NOTICE.txt)・[更新版の NOTICE](licenses/LexiBit-Yomi-20261222-NOTICE.txt) |
-| 音声合成 | shunmoridev さんの [mame-tts](https://github.com/shunmoridev/mame-tts)、逆瀬川さんの [chibi-tts](https://github.com/simulacra-inc/chibi-tts) と あいろぐさんの [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) を使用。移植コードは [Apache-2.0](stackchan/chibi/student/LICENSE)。[原著者の NOTICE](stackchan/chibi/student/NOTICE)・[mio の蒸留と変更点](stackchan/chibi/student/)・[chibi-runtime などの出典](licenses/chibi-NOTICE.md) |
+| 音声合成 | [kome-tts](https://github.com/satoru-net/kome-tts)（[NOTICE](licenses/kome-NOTICE.txt)）、shunmoridev さんの [mame-tts](https://github.com/shunmoridev/mame-tts)、逆瀬川さんの [chibi-tts](https://github.com/simulacra-inc/chibi-tts) と あいろぐさんの [chibi-tts-esp32](https://github.com/Corvelis/chibi-tts-esp32/tree/14047c756ca01db448a321a3320fb3a3109d1e98) を使用。移植コードは [Apache-2.0](stackchan/chibi/student/LICENSE)。[原著者の NOTICE](stackchan/chibi/student/NOTICE)・[mio の蒸留と変更点](stackchan/chibi/student/)・[chibi-runtime などの出典](licenses/chibi-NOTICE.md) |
 
 その他の出典は [NOTICE](NOTICE) と [licenses/](licenses/) にまとめています。旧版の音声認識は [Ralomi の出典](licenses/Ralomi-NOTICE.md) を参照してください。
 

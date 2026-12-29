@@ -24,10 +24,14 @@ struct Entry { const char *reading,*labels; };
 #include "lex.inc"
 static_assert(regions[1].size == noiseOffset + noiseFrames * 256 * sizeof(float));
 extern "C" void student_prepare();
-extern "C" int student_render(const int8_t*,const int8_t*,const char*,float,int16_t*,int);
+extern "C" int student_render(const int8_t*,const int8_t*,const char*,float,int16_t*,int,Stream,void*);
 extern "C" void student_tables(const float*,bool);
 extern "C" void student_stats(int*);
 static const uint8_t *base[3]{};
+#ifdef ESP_PLATFORM
+extern "C" bool check_noise();
+extern "C" bool check_fades();
+#endif
 static bool ready, table=true;
 #ifdef ESP_PLATFORM
 void requestProgressAt(int64_t) {}
@@ -37,15 +41,14 @@ const char *kernelName(){ return table ? "lexibit" : "lexibit-no-table"; }
 
 bool verifyWeights() {
     if (ready) return true;
-    for (int i=0; i<3; ++i) {
+    for (int i=0; i<2; ++i) {
         Region r=regions[i];
-#ifdef K151_MAME_HYBRID
-        // Keep the release decoder and front end. Only the encoder is replaced.
-        if (i == 0) r = {r.address, 469840u, K151_MAME_CRC};
-#endif
 #ifdef ESP_PLATFORM
         // The paired ASR model occupies the old 0x833000 region.
-        if (r.address == 0x833000) r.address = 0xe10000;
+        if (r.address == 0x833000) {
+            // Only LexiBit is mapped. No access to the retired noise sectors.
+            r={0xe10000,noiseOffset,1503258815u};
+        }
         static spi_flash_mmap_handle_t handles[3];
         unsigned pad=r.address & 65535;
         const void *ptr;
@@ -65,6 +68,9 @@ bool verifyWeights() {
         if (sum!=r.crc) return false;
     }
     student_prepare();
+#ifdef ESP_PLATFORM
+    if(!check_noise() || !check_fades())return false;
+#endif
     return ready=true;
 }
 
@@ -313,9 +319,13 @@ bool synthesize(const char *text,int16_t *pcm,size_t &samples,Progress progress,
     auto seq=phones(in,caption&&*caption?caption:text);
     if(seq.size()>194)return false;
     if(progress&&!progress(known?"LEX:caption":"LEX:cnn")) return false;
+#ifdef ESP_PLATFORM
+    student_tables(nullptr,table);
+#else
     student_tables(reinterpret_cast<const float*>(base[1]+noiseOffset),table);
-    int n=student_render(reinterpret_cast<const int8_t*>(base[0]),reinterpret_cast<const int8_t*>(base[2]),
-                         seq.c_str(),speed,pcm,maxFrames*256);
+#endif
+    int n=student_render(reinterpret_cast<const int8_t*>(base[0]),nullptr,
+                         seq.c_str(),speed,pcm,maxFrames*256,stream,context);
     if(n<=0){if(progress)progress(n==-1?"ERROR:workspace":"ERROR:duration");return false;}
     int us[5];
     student_stats(us);

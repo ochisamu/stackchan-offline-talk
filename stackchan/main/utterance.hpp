@@ -24,7 +24,14 @@ public:
 #endif
     // The first few syllables may be followed by a hesitation. Keep the
     // candidate decode, but don't let worker scheduling commit it early.
-    static constexpr int shortVoiceFrames = 45, shortSilenceFrames = 64;
+    static constexpr int shortVoiceFrames = 45;
+#ifdef K151_ASR12
+    // Preserve the full speculative ASR tail and allow a short fragment
+    // to lead into a second word after a 1.3 s hesitation.
+    static constexpr int shortSilenceFrames = 70;
+#else
+    static constexpr int shortSilenceFrames = 64;
+#endif
     struct QuietGap {
         uint16_t after = 0, remove = 0;  // 20 ms frames relative to firstSample()
         int compact(float *audio, int count) const {
@@ -37,6 +44,8 @@ public:
     QuietGap pause() const { return gapToTrim; }
 
     enum class Result { More, Silence, End, Limit, Error };
+
+    void releaseDetector() { vad.reset(); }
 
     bool init() {
         vad.reset(fvad_new());
@@ -75,22 +84,19 @@ public:
         level = std::sqrt(energy / samples);
         const int decision = fvad_process(vad.get(), mono, samples);
         if (decision < 0) return Result::Error;
-        // A sudden change to stationary broadband noise can keep WebRTC
-        // positive for seconds. Raise the floor only after 300 ms of flat,
-        // quiet, high zero-crossing frames. Do not learn sustained vowels.
-        if (onset && !checking && level > noise*1.22f && level < 125.f) {
-            int crossings = 0;
-            for (int i = 1; i < samples; ++i)
-                crossings += (mono[i] < 0) != (mono[i-1] < 0);
-            if (crossings < samples/3) steady = 0;
-            else {
-                if (!steady || level < steadyLevel*.86f || level > steadyLevel*1.14f) {
-                    steady = 0;
-                    steadyLevel = level;
-                }
-                if (++steady >= 15) noise = steadyLevel;
+        // Track a new stationary background independently of onset.
+        // A 160 ms level plateau can also be fan noise or hum. A low
+        // crossing rate alone does not imply continuing speech.
+        if(onset && !checking){
+            sum+=level;
+            squares+=level*level;
+            if(++steady==8){
+                float mean=sum*(1.f/8);
+                if(squares*(1.f/8)<mean*mean*1.020f)bed=mean;
+                sum=squares=0;steady=0;
             }
-        } else steady = 0;
+            if(level<bed*.65f)bed*=.85f;
+        }
         // Require a stronger onset, then keep softer syllables once speech starts.
         float threshold = onset ? std::max(18.f, noise * 1.22f)
                                     : std::max(std::clamp(noise * 4, 65.f, 250.f), noise * 2.35f);
@@ -114,19 +120,21 @@ public:
         } else if (onset && level < noise) {
             noise += .16f * (std::max(8.f, level) - noise);
         }
+        if(onset)threshold=std::max(threshold,bed*1.46f);
         bool detected = decision && level >= threshold;
 #ifdef K151_ASR12
-        // After a pause, ignore a lone low-contrast click. The audio is
-        // still buffered. A second vote restores the entire intervening gap.
-        if (detected && onset && seen - lastVoice >= 12 && floorAtStart >= noisyRoom &&
-            level < floorAtStart * 4.f) {
-            detected = seen - tentative <= 2;
-            tentative = seen;
-        }
+        // A short tap should not restart the entire endpoint timer.
+        // Keep all audio while waiting for confirmation, even at the deadline.
+        bool isolated=onset && seen-lastVoice>=6;
+        if(detected && isolated){
+            if(seen-tentative>2)run=0;
+            tentative=seen;
+            detected=++run>=4;
+        }else if(!isolated)run=0;
 #endif
-        if (detected) lastDetection = seen+1;
-        const bool voice = detected || (onset && !checking && seen-lastDetection < 12 &&
-                                        level > std::max(threshold, std::max(40.f, noise*1.7f)));
+        if(detected)lastDetection=seen+1;
+        const bool voice=detected || (onset && !checking && seen-lastDetection<6 &&
+                                level>std::max(threshold,std::max(40.f,noise*1.7f)));
         ++seen;
         votes = ((votes << 1) | unsigned(voice)) & 63U;
         if (checking) {
@@ -180,10 +188,10 @@ public:
         const int deadline = shortOpening() ? shortSilenceFrames :
                              silenceFrames + (decoding ? grace : 0);
 #ifdef K151_ASR12
-        // A possible restart right at the deadline gets two more frames.
-        if (seen - tentative <= 2 && seen - onset < maxVoiceFrames) return Result::More;
+        // A possible restart right at the deadline gets three more frames.
+        if (seen - tentative <= 3 && seen - onset < maxVoiceFrames) return Result::More;
 #endif
-        if (seen - lastVoice >= deadline) return Result::End;
+        if (seen - lastVoice >= deadline + (noise > 55.f ? 4 : 0)) return Result::End;
         return seen - onset >= maxVoiceFrames ? Result::Limit : Result::More;
     }
 
@@ -239,7 +247,8 @@ private:
 #endif
     float lastInput = 0, lastOutput = 0;
     int steady = 0;
-    float steadyLevel = 0;
+    float sum=0, squares=0, bed=0;
+    int run=0;
 #ifdef K151_ASR12
     static constexpr float noisyRoom = 110.f;
     int tentative = -3;

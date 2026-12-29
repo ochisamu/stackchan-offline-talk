@@ -20,6 +20,10 @@ extern "C" void asr_dw256(float *,const float *,const float *,int);
 #include <cstring>
 #include <string>
 
+#ifdef ESP_PLATFORM
+static bool (*call_probe)(int,const float *,int,int)=nullptr;
+extern "C" void asr_call_probe(bool (*fn)(int,const float *,int,int)){call_probe=fn;}
+#endif
 namespace chibi_asr {
 namespace detail {
 
@@ -540,6 +544,10 @@ void run_conformer_encoder(const Recognizer &rec, float *x, int T, int chunk, in
         conformer_conv(rec, p + ".conv", x, x, T, history ? &history->conv_hist : nullptr,
                        history ? &history->conv_len : nullptr);
         conformer_ff(rec, p + ".ff2", x, x, T, 0.5f);
+#ifdef ESP_PLATFORM
+        if(call_probe && cfg.encoder_layers==12 && (l==2 || l==3 || l==5) &&
+            call_probe(l+1,x,T,d))throw Cancelled();
+#endif
 #if defined(K151_DEEP_ASR) || !defined(ESP_PLATFORM)
         if (l == 5 && middle.data())
             layer_norm(x, middle.data(), T, d, rec.tensor("norm.weight").f32(),
