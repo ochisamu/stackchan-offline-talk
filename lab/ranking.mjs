@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {bytes,voices} from './catalog.mjs'
 import {ASR} from './core.mjs'
-import {referenceButton} from './references.mjs'
+import {referenceButton,markAdaptation} from './references.mjs?edition=1'
 import {release} from './releases.mjs'
 import {glyph,icon} from './marks.mjs'
 
@@ -60,8 +60,9 @@ export function ranking({mic=false,recordWith,activate,reorder,initial,reverse})
   const main=document.createElement('button')
   main.className='m'
   main.dataset.pick=item.id
-  main.innerHTML=glyph(item.icon)+'<span class="modelText"><strong></strong><span class="meta"></span></span><span class="rankValue"></span><span class="playRow"></span><span class="meter" aria-hidden="true"><i></i></span>'
+  main.innerHTML=glyph(item.icon)+'<span class="modelText"><span class="editionTitle"><strong></strong></span><span class="meta"></span></span><span class="rankValue"></span><span class="playRow"></span><span class="meter" aria-hidden="true"><i></i></span>'
   main.querySelector('strong').textContent=item.name
+  markAdaptation(main.querySelector('.editionTitle'),item.id)
   main.onclick=()=>activate(item.id)
   row.append(main,referenceButton(item.id))
   if(mic){
@@ -113,7 +114,7 @@ export function ranking({mic=false,recordWith,activate,reorder,initial,reverse})
   for(const [i,v] of order.entries()){
    const r=rows.get(v.id),key=read(v,metric)
    const date=release(v.id)
-   r.querySelector('.meta').textContent=v.speaker+(size||memory?'':' · '+(mic?'モデル ':'データ ')+bytes(v.bytes))
+   r.querySelector('.meta').textContent=v.speaker+(size||memory?'':' · '+bytes(v.bytes).replace(' ','\u00a0'))
    const value=r.querySelector('.rankValue')
    value.textContent=dated?date.date.replaceAll('-','.'):valueLabel(metric,key)
    value.title=dated?date.label:size?storage+' '+v.bytes.toLocaleString('ja-JP')+' B':memory?usage+' '+value.textContent:value.textContent

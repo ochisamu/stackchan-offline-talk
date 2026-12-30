@@ -13,13 +13,23 @@ const lexi=['sizumita · LexiBit-Yomi',hf+'sizumita/lexibit-yomi']
 const awa=repo('sizumita/awa-tts')
 const asr=['Simulacra, Inc. · chibi-asr',hf+'simulacra-inc/chibi-asr']
 const labTts='conditions.html#tts'
+// A badge refers to this project's modified model/configuration, not the upstream work.
+const adaptations=new Set(['4','6','9','46','49','12','kome','hybrid','chibi'])
+export const isAdaptation=id=>adaptations.has(String(id))
+export function markAdaptation(el,id){
+ if(!isAdaptation(id))return
+ const label=document.createElement('span')
+ label.className='unofficial modelEdition'
+ label.textContent='非公式版'
+ el.prepend(label)
+}
 const list={}
 function add(id,original,description,more=[],terms=labTts){
  const voice=lookup(id)
  const name=voice?.name||(id==='ralomi'?'Ralomi':('chibi-asr '+ASR[id].name))
  list[id]={id,name,original,description,more,terms}
 }
-add('kome',kome,'実機版は kome-30k の構成で chibi-tts の mio を教師に再蒸留し、ESP32-S3 用の推論処理をブラウザに移植しました。',[chibi,lexi,repo('kyoro/kome-tts-esp32'),repo('kyoro/awa-tts-esp32')])
+add('kome',kome,'スタックチャン向けに kome-30k の構成で chibi-tts の mio を教師に再蒸留し、ESP32-S3 用の推論処理をブラウザに移植しました。',[chibi,lexi,repo('kyoro/kome-tts-esp32'),repo('kyoro/awa-tts-esp32')])
 add('hybrid',mame,'mame-tts のエンコーダーと、あいろぐさんの蒸留版をもとにしたデコーダーを組み合わせ、mio で再蒸留した実機版です。',[chibi,ailog,lexi])
 add('chibi',chibi,'あいろぐさんの chibi-tts-esp32 を参考に mio を蒸留し、実機版の推論処理を WebAssembly に移植しました。',[ailog,repo('simulacra-inc/chibi-tts'),lexi])
 add('original',chibi,'原版の INT4 モデルから mio を選び、chibi-runtime で合成します。音素の入力には mame-tts の処理を使います。',[repo('simulacra-inc/chibi-tts'),repo('simulacra-inc/chibi-runtime'),mame])
@@ -93,6 +103,10 @@ function openReference(id){
  sheet.innerHTML='<div class="refHeader"><small>モデルの出典</small><button type="button" aria-label="出典を閉じる" autofocus>×</button></div><h2 id="refName"></h2><div class="upstream"></div><p class="refNote"></p><div class="related"></div><div class="refFoot"></div><p class="disclosure">個人制作の非公式デモです。処理時間やメモリはこのラボの実装で測っています。</p>'
  sheet.querySelector('#refName').textContent=v.name
  sheet.querySelector('.upstream').append(referenceLink(v.original))
+ if(isAdaptation(id)){
+  sheet.querySelector('.refHeader small').textContent='スタックチャン向けの非公式版'
+  sheet.querySelector('.upstream').prepend('原作　')
+ }
  sheet.querySelector('.refNote').textContent=v.description
  const related=sheet.querySelector('.related')
  if(v.more.length){

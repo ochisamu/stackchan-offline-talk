@@ -9,8 +9,8 @@
  <link rel="icon" href="../demo/src/icon-192.png">
  <link rel="stylesheet" href="studio.css">
  <script>if(new URLSearchParams(location.search).has('A')||['#detail','#summary','#all','#board','#try'].includes(location.hash))location.replace('compare.html'+location.search+location.hash)</script>
- <script type="module" src="studio.mjs?mic=2"></script>
-<link rel="stylesheet" href="references.css?mic=2">
+ <script type="module" src="studio.mjs?edition=1"></script>
+<link rel="stylesheet" href="references.css?edition=1">
 </head>
 <body>
 <header>
@@ -70,6 +70,7 @@
    <div class="row"><h1>声を選ぶ <small>17 種類</small></h1><div class="rankActions"><button class="plotBtn" disabled><i data-i="scatter"></i>グラフ</button><button class="run" id="run"><i data-i="chart"></i>一括計測</button></div></div>
    <div class="sorting" role="group" aria-label="並べ替え"></div>
    <div class="guide" aria-live="polite"></div>
+   <p class="editionNote">kome-30k 実機版、mame × chibi、chibi-tts 蒸留版は、スタックチャン向けに独自に学習した非公式版です。</p>
    <div class="voices" id="voices"></div>
    <div class="under"><a href="conditions.html#references">全モデルの出典</a>　·　<a href="conditions.html#koyori">Koyori</a>・<a href="conditions.html#sano" target="_blank" rel="noopener">sanoTTSの利用条件</a></div>
   </div>
@@ -77,6 +78,7 @@
    <div class="row"><h1>聞き取り結果 <small>7 種類</small></h1><div class="rankActions"><button class="plotBtn" disabled><i data-i="scatter"></i>グラフ</button><button class="run" id="runAsr"><i data-i="chart"></i>一括認識</button></div></div>
    <div class="sorting" role="group" aria-label="並べ替え"></div>
    <div class="guide" aria-live="polite"></div>
+   <p class="editionNote">chibi-asr は全6構成が非公式版です。4・6・9層への削減や再判定、12層版の3ビット量子化は、このプロジェクトで行いました。</p>
    <p class="asrGuide">マイクで新しく録音。モデル名で同じ音声を認識。</p>
    <div class="voices" id="asrRows"></div>
    <div class="under"><a href="conditions.html#references">全モデルの出典</a>　·　録音は端末内で処理します。</div>

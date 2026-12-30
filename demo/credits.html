@@ -8,13 +8,14 @@
 <h1>スタックチャンの部屋</h1>
 <p><a href="https://github.com/ochisamu/stackchan-offline-talk">StackChan Offline Talk</a> のブラウザ版。<a href="https://github.com/ochisamu/stackchan-offline-talk/releases/tag/v0.10.0">v0.10.0</a> の呼びかけ、認識、対話、音声合成を WebAssembly に移植しました。<a href="licenses/CHANGES-113.md">モデルの変更点</a>をまとめています。3Dの部屋と本体は実機を参考に制作しました。</p>
 <h2>音声認識と対話</h2>
+<p>この部屋で使う chibi-asr は、スタックチャン向けに12層のまま3ビットに量子化した非公式版です。</p>
 <p><a href="https://github.com/simulacra-inc/chibi-asr">chibi-asr</a> · simulacra-inc<br>
 <a href="https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X">Chibi-ASR for M5CoreP4X</a> · nnn112358<br>
 <a href="licenses/libfvad-LICENSE.txt">libfvad / WebRTC VAD</a> · <a href="licenses/libfvad-PATENTS.txt">PATENTS</a><br>
 <a href="licenses/chibi-asr-NOTICE.md">認識モデルの出典</a> · <a href="licenses/dialogue-data-NOTICE.md">対話データの出典</a></p>
 <p>StackChan 日本語対話モデル v5 派生版（ikai） · <a href="licenses/CC-BY-SA-4.0.txt">CC BY-SA 4.0</a><br>山下紗苗ほかの RealPersonaChat を使い、読みへの変換、語彙学習、追加学習と量子化を行いました。<a href="licenses/SLM-LICENSE.md">出典とライセンス</a></p>
 <h2>読みと音声合成</h2>
-<p>公開版の mio を純 kome-30k に再蒸留しました。実機紹介動画で使用した別の声の学習データは<a href="https://amitaro.net/">あみたろの声素材工房</a>です。<br>
+<p>この部屋の kome-30k は、公開版の mio を教師にスタックチャン向けに再蒸留した非公式版です。実機紹介動画で使用した別の声の学習データは<a href="https://amitaro.net/">あみたろの声素材工房</a>です。<br>
 <a href="https://huggingface.co/sizumita/lexibit-yomi">LexiBit-Yomi</a> · sizumita<br>
 <a href="https://github.com/satoru-net/kome-tts">kome-tts</a> · satoru-net · <a href="licenses/kome-NOTICE.txt">NOTICE</a><br>
 <a href="https://github.com/kyoro/kome-tts-esp32">kome-tts-esp32</a> · <a href="https://github.com/kyoro/awa-tts-esp32">awa-tts-esp32</a> · kyoro（移植の参考）<br>

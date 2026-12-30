@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import {sourceFor,referenceButton,referenceLink} from './references.mjs'
-import {valueLabel} from './ranking.mjs'
+import {markAdaptation,sourceFor,referenceButton,referenceLink} from './references.mjs?edition=1'
+import {valueLabel} from './ranking.mjs?edition=1'
 import {icon} from './marks.mjs'
 
 const $=id=>document.getElementById(id)
@@ -87,6 +87,7 @@ export function showPlot(rank,mic,hasInput,axis,play){
  const show=()=>{
   picker.value=focus.id
   $('plotRef').replaceChildren(referenceLink(sourceFor(focus.id).original),referenceButton(focus.id,'出典の詳細'))
+  markAdaptation($('plotRef'),focus.id)
   $('figures').replaceChildren()
   for(const [k,label] of [['size',mic?'認識モデルの容量':'音響データの容量'],['ms','処理時間'],['rtf','RTF'],['memory','メモリ増加量']]){
    const card=document.createElement('div'),title=document.createElement('small'),value=document.createElement('strong')

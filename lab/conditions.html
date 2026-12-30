@@ -9,7 +9,7 @@ main.terms{max-width:780px;width:90%;margin:2rem auto;line-height:1.9}section{ma
 #references td,#references th{font-size:clamp(11px,2.8vw,14px);line-height:1.6}
 #references td:nth-child(2){white-space:nowrap}
 #references h3{margin:1.2em 0 .25em}
-</style><script type="module" src="src/reading-guide.mjs"></script><link rel="stylesheet" href="references.css">
+</style><script type="module" src="src/reading-guide.mjs?edition=1"></script><link rel="stylesheet" href="references.css?edition=1">
 </head>
 <body><main class="terms">
 <a href="./">← 音声ラボに戻る</a>
@@ -42,6 +42,7 @@ main.terms{max-width:780px;width:90%;margin:2rem auto;line-height:1.9}section{ma
 </section>
 <section id="references">
 <h2>各モデルの出典</h2>
+<p><strong>「非公式版」の表示について</strong>　このプロジェクトで変更したモデルや構成を示します。表示した測定値は、その構成での結果です。原作者が公開したモデルは「出典」から確認できます。</p>
 <p>この非公式デモで使っているモデルの原作者と配布元を、モデル名の下に記載しています。「出典」を押すと、移植元や学習に使ったモデルを確認できます。日付を押すと、その構成のリリースや収録履歴が開きます。</p>
 <h3>音声合成</h3>
 <table><thead><tr><th>モデル・配布元</th><th>公開日</th><th>詳細</th></tr></thead><tbody id="ttsDates"></tbody></table>
@@ -93,9 +94,9 @@ main.terms{max-width:780px;width:90%;margin:2rem auto;line-height:1.9}section{ma
 <dt><a href="https://github.com/simulacra-inc/chibi-tts">chibi-tts</a> · 逆瀬川さん / Simulacra, Inc.</dt>
 <dd>原版は chibi-runtime の INT4 音響重みと Wasm を使用。読み・音素は mame の処理で用意します。蒸留版とハイブリッドには、<a href="https://github.com/Corvelis/chibi-tts-esp32">あいろぐさん（ailog）の chibi-tts-esp32</a> の成果を使用しています。<a href="../demo/licenses/chibi-NOTICE.md">変更点</a> · <a href="../demo/licenses/chibi-tts-esp32-NOTICE.txt">権利表示</a></dd>
 <dt><a href="https://github.com/shunmoridev/mame-tts">mame-tts</a> · shunmoridev</dt>
-<dd>音響モデルと漢字入力の mame-yomi を使用。実機版の mame × chibi は mame のエンコーダーと蒸留デコーダーを組み合わせたものです。<a href="voices/mame-tts/NOTICE">NOTICE</a></dd>
+<dd>音響モデルと漢字入力の mame-yomi を使用。mame × chibi はスタックチャン向けの非公式ハイブリッド版で、 mame のエンコーダーと蒸留デコーダーを組み合わせたものです。<a href="voices/mame-tts/NOTICE">NOTICE</a></dd>
 <dt><a href="https://github.com/satoru-net/kome-tts">kome-tts</a> · satoru-net</dt>
-<dd>min、30k、標準は上流の圧縮済みデータとスタンドアロン版を使います。kome-30k 実機版は mio を再蒸留して実機用に変換したものです。サイズには圧縮方法の違いも含まれます。<a href="voices/kome-tts/NOTICE">NOTICE</a></dd>
+<dd>min、30k、標準は上流の圧縮済みデータとスタンドアロン版を使います。「kome-30k 実機版」は、このプロジェクトで mio を再蒸留した非公式版です。サイズには圧縮方法の違いも含まれます。<a href="voices/kome-tts/NOTICE">NOTICE</a></dd>
 <dt><a href="https://github.com/sizumita/awa-tts">awa-tts</a> · sizumita</dt>
 <dd>日本語版の4種類の音声モデルと Wasm を使用。実機用のかな・アクセント処理には同じく sizumita さんの <a href="../demo/licenses/LexiBit-Yomi.md">LexiBit-Yomi</a> を使っています。</dd>
 <dt><a href="https://github.com/852wa/tsubu-tts">tsubu-tts</a> · 852wa</dt>
@@ -105,6 +106,7 @@ main.terms{max-width:780px;width:90%;margin:2rem auto;line-height:1.9}section{ma
 </section>
 <section id="asr">
 <h2>音声認識と3Dの部屋</h2>
+<p>このラボの chibi-asr は全6構成が非公式版です。4・6・9層への削減、4＋6層と4＋9層の再判定、12層の3ビット量子化はスタックチャン向けの独自の変更です。</p>
 <p>chibi-asr の6構成では <a href="https://huggingface.co/simulacra-inc/chibi-asr">Simulacra, Inc. のモデル</a>と <a href="https://github.com/nnn112358/Chibi-ASR_for_M5CoreP4X">nnn112358 さんの C++ 移植</a>を使用しています。量子化や層の構成はこのプロジェクトで調整しました。</p>
 <p><a href="../demo/licenses/chibi-asr-NOTICE.md">chibi-asr と移植元</a> · <a href="../demo/licenses/FLEURS.md">Google FLEURS</a> · <a href="../demo/licenses/three.txt">Three.js</a> · <a href="../demo/credits.html">3Dの部屋のクレジット</a></p>
 <p><a href="../demo/licenses/LICENSE">Apache-2.0</a> · <a href="../demo/licenses/NOTICE">プロジェクトの権利表示</a> · <a href="voices/versions.json">モデルの取得元と版</a> · <a href="https://github.com/ochisamu/stackchan-offline-talk/tree/gh-pages/lab">変更点とソース</a></p>

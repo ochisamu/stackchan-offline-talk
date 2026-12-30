@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import {ASR,TTS,cases} from './core.mjs'
-import {referenceButton} from './references.mjs'
+import {referenceButton,isAdaptation} from './references.mjs?edition=1'
 import {release} from './releases.mjs'
 import {initAudio} from './audio.mjs?vad=1'
 const $=id=>document.getElementById(id)
@@ -28,7 +28,7 @@ const robot=i=>'<svg class="robot" viewBox="0 0 150 130" aria-hidden="true">'+
  '</g><path d="M43 60h8m47 0h8" stroke="var(--tint)" stroke-width="4" stroke-linecap="round"/>'+
  '<circle cx="75" cy="86" r="1.5" stroke="none" fill="currentColor"/></g>'+
  '<path d="'+(i?'M11 35l-7-3m9-5-3-6M137 41l6-4m-5 14h8':'M130 14l4-7m3 13 8-3M12 54l-8-2m8 12-7 3')+'" stroke-linecap="round" stroke-width="3"/></g></svg>'
-const opts=(models,ids,compact)=>ids.map(k=>'<option value="'+k+'">'+models[k].name+(compact?(models===ASR?' '+models[k].note.split(' ')[0]:''):'　'+models[k].note)+'</option>').join('')
+const opts=(models,ids,compact)=>ids.map(k=>'<option value="'+k+'">'+models[k].name+(isAdaptation(k)?'（非公式）':'')+(compact?(models===ASR?' '+models[k].note.split(' ')[0]:''):'　'+models[k].note)+'</option>').join('')
 let pair=[['12','kome'],['46','chibi']],stats,reference,local=false
 let page='summary',busy=false,abort
 const params=new URLSearchParams(location.search)

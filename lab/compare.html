@@ -8,8 +8,8 @@
 <link rel="icon" href="../demo/src/icon-192.png">
 <meta name="description" content="非公式の比較デモです。認識モデル7種類とmio音声合成3種類。スタックチャンの容量、ブラウザでの処理速度と認識結果を、同じ声で比べてみよう。">
 <link rel="stylesheet" href="style.css">
-<script type="module" src="app.mjs?vad=1"></script>
-<link rel="stylesheet" href="references.css?vad=1">
+<script type="module" src="app.mjs?edition=1"></script>
+<link rel="stylesheet" href="references.css?edition=1">
 </head>
 <body>
 <header><div class="wrap top">
@@ -18,7 +18,7 @@
 </div></header>
 <main class="wrap">
  <section class="intro">
-  <div><h1>実機向けの構成を比べる</h1><p>実機に移植した3種類の mio と、7種類の音声認識を比較します。</p></div>
+  <div><h1>実機向けの構成を比べる</h1><p class="editionNote">chibi-asr の各構成と音声合成の3種類は、スタックチャン向けに独自に調整した非公式版です。</p><p>実機に移植した3種類の mio と、7種類の音声認識を比較します。</p></div>
   <div class="actions"><button id="share" class="light">リンクをコピー</button><button id="reset">初期設定に戻す</button></div>
  </section>
  <section aria-label="構成を選ぶ" class="pair configs" id="configs"></section>

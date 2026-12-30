@@ -3,10 +3,10 @@ import {record} from './record.mjs'
 import {ASR,edit,normalize} from './core.mjs'
 import {voices,lookup,bytes,phrases} from './catalog.mjs'
 import {icon} from './marks.mjs'
-import {ranking,ordered,mib,unitTime} from './ranking.mjs?mic=2'
-import {referenceButton} from './references.mjs'
+import {ranking,ordered,mib,unitTime} from './ranking.mjs?edition=1'
+import {referenceButton,markAdaptation} from './references.mjs?edition=1'
 import {release} from './releases.mjs'
-import {showPlot} from './plot.mjs?mic=2'
+import {showPlot} from './plot.mjs?edition=1'
 
 const $=name=>document.getElementById(name)
 const nodes=(q,r=document)=>[...r.querySelectorAll(q)]
@@ -111,10 +111,12 @@ function state(key,text){
   part.textContent=label
   return part
  }))
+ markAdaptation($('spec'),asr?micId:current.id)
  $('play').disabled=asr&&!input&&key==='idle'
  $('timer').textContent=micId?'':duration().toFixed(2)+' s'
  $('sanoCredit').hidden=miniCredit.hidden=!isSano()
  $('shortName').textContent=$('title').textContent
+ markAdaptation($('shortName'),asr?micId:current.id)
  $('shortState').textContent=text===idle?details.join(' · '):text
  if(recorder&&key==='listen')$('play').setAttribute('aria-label','停止して認識')
  $('smallPlay').setAttribute('aria-label',$('play').getAttribute('aria-label'))
@@ -541,7 +543,7 @@ function chart(){
   const tr=document.createElement('tr')
   for(const v of [r.name,bytes(r.bytes),r.error?'未計測':unitTime(r.ms),r.error?'—':r.rtf.toFixed(4),reference?mib(reference[r.id].memory):'—']){
    const td=document.createElement('td')
-   if(!tr.cells.length)td.append(referenceButton(r.id,r.name))
+   if(!tr.cells.length){td.append(referenceButton(r.id,r.name));markAdaptation(td,r.id)}
    else td.textContent=v
    tr.append(td)
   }

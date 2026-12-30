@@ -100,3 +100,14 @@ footer .labNotice{flex-basis:100%;margin:0 0 -8px}
 .listenRow .rowStatus{grid-column:1/-1;padding:0 0 10px 10px;font-size:14px;color:#95351f;font-weight:650;font-variant-numeric:tabular-nums}
 .listenRow.recording:before{background:#fff3eb;box-shadow:inset 4px 0 #be4c2a}
 @media(max-width:370px){.asrGuide{font-size:12px}}
+
+/* The label belongs to a particular adaptation, independent of sort order. */
+.editionNote{margin:8px 0 12px;font-size:13px;line-height:1.65;color:#525f59}
+.modelEdition{font-size:11px;letter-spacing:0;line-height:1.25;padding:2px 5px;align-self:center}
+.modelRow .editionTitle{display:flex;align-items:center;flex-wrap:wrap;gap:2px 5px}
+.editionTitle .modelEdition{order:1;font-size:10px;padding:1px 4px}
+#shortName .modelEdition{margin-right:5px;font-size:10px;padding:1px 3px;vertical-align:1px}
+@media(max-width:450px){.editionTitle .modelEdition{letter-spacing:-.04em;padding:1px 3px}}
+#spec .modelEdition{margin:1px 0}
+td .modelEdition{margin:2px 6px 2px 0}
+#refSheet .refHeader small{color:#795326}
